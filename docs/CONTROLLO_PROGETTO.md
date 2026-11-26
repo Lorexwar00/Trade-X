@@ -390,3 +390,14 @@ Lo stato sopra è stato ritirato nel checkpoint successivo: lo sketch non è acc
 L'audit di traceability Luna ha trovato snapshot storici incoerenti tra documenti. `TECHNICAL_DESIGN_FREEZE.md` diventa checklist di riferimento; il blocco “Stato autoritativo corrente” in testa a questo documento prevale sulle righe storiche. Product scope ratificato, design tecnico NOT_READY. La ricerca OSS è aggiornata al 17 novembre con WorldMirror come candidato concettuale non adottato, Nautilus 2.0.0rc9 pre-release, Lightweight Charts 5.3.0, QuantStats e licenze OpenBB V5/V4. Test A5 frontend NOT_RUN per blocco locale pnpm EPERM e limite review Sol; nessun pacchetto scaricato o file sincronizzato su cloud.
 
 Correzione checkpoint Workspace: lo sketch A5 è stato rimosso dal codice prima dell'accettazione per rispettare il gate design-first. Resta la sola specifica UX. Nessun test/review di implementazione A5 disponibile; tentativo pnpm offline fermato da EPERM, senza download, copia TEMP pulita. La documentazione di mercato è stata aggiornata con prezzi comparabili letti su pagine ufficiali il 17 novembre; WTP e prezzo UE non dedotti.
+
+
+## Aggiornamento — 26 novembre 2026 — import GitHub
+
+Su autorizzazione esplicita dell’utente, lo snapshot Trade-X è stato caricato nel repository privato [Lorexwar00/Trade-X](https://github.com/Lorexwar00/Trade-X), branch `main`. Il commit iniziale è `47fade9f43ea553ffc4963998d749ff9bf3ef98e` (tree `c53f0b7775599c31c3ec5f24f2e7fe6eea33ce0a`), con 82 file. I blob remoti sono stati confrontati con i contenuti sorgente tramite gli hash Git: 82/82 corrispondenti. GitHub Actions CI sul push: PASS, run 45801974841.
+
+Il perimetro è stato costruito con allowlist e revisione indipendente. Include app web/API, lockfile, workflow CI e documentazione di progetto. Sono rimasti su OneDrive i 7 materiali originali XLSX/DOCX; esclusi anche 817 file dell’ambiente virtuale, 12 file `.pyc`/cache e l’area riservata. Nessun file canonico OneDrive è stato modificato. La directory workspace Codex visibile in questa chat resta vuota e distinta dal repository.
+
+La revisione Sol 6.1 ha confermato repository privato, branch e perimetro trasferito. Rischio residuo: il workflow CI usa riferimenti GitHub Actions per tag anziché SHA completi; non è stato modificato in questo incarico. La base rimane non pronta alla produzione secondo il README; nessun servizio Railway è stato creato e nessun deploy è stato eseguito.
+
+Prossimo passo: collegare/sincronizzare il repository nell’ambiente di sviluppo e riprendere la roadmap dal gate di progettazione V1, senza avviare deploy.
