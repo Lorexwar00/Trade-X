@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: API tests (Python 3.12)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: tx-test-only
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/requirements.lock
+      - name: Install hash-locked API dependencies
+        run: python -m pip install --require-hashes -r requirements.lock
+      - name: Bootstrap isolated PostgreSQL roles
+        env:
+          TX_TEST_ADMIN_DATABASE_URL: postgresql://postgres:tx-test-only@localhost:5432/postgres
+        run: |
+          psql "$TX_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0000_bootstrap_roles.sql
+          psql "$TX_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f tests/fixtures/create_test_roles.sql
+      - name: Apply checksum-verified foundation migration
+        env:
+          TX_MIGRATOR_DATABASE_URL: postgresql://trade_x_test_migrator@localhost:5432/postgres
+        run: python -m app.migrate
+      - name: Run API tests
+        env:
+          TX_TEST_ADMIN_DATABASE_URL: postgresql://postgres:tx-test-only@localhost:5432/postgres
+          TX_TEST_API_DATABASE_URL: postgresql://trade_x_test_api@localhost:5432/postgres
+          TX_MIGRATOR_DATABASE_URL: postgresql://trade_x_test_migrator@localhost:5432/postgres
+        run: python -m unittest discover -s tests -v
+
+  web:
+    name: Web typecheck and build (Node 24)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+      - name: Install frozen web dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm run typecheck
+      - name: Build
+        run: pnpm run build

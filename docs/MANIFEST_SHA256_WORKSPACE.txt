@@ -1,0 +1,1 @@
+Questo file non è un manifest verificabile e non va usato come snapshot. Il manifest workspace canonico è [../MANIFEST_SHA256_WORKSPACE.txt](../MANIFEST_SHA256_WORKSPACE.txt), alla radice del progetto; esclude sé stesso, ma include questo indice. Il manifest prova soltanto gli hash della copia workspace locale: non prova sincronizzazione OneDrive né uno SHA Git.

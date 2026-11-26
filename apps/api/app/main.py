@@ -1,0 +1,372 @@
+from datetime import datetime
+from typing import Literal, Optional
+from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from app.auth_boundary import AuthenticatedPrincipal, FailClosedMeMiddleware, get_authenticated_principal, sanitized_validation_errors
+from app.database import (
+    StoreInvalidInput,
+    StoreNotFound,
+    StoreRevisionConflict,
+    StoreUnauthenticated,
+    StoreUnavailable,
+    get_profile as load_profile,
+    list_accounts as load_accounts,
+)
+from app.cursor import CursorKeyUnavailable, InvalidCursor, decode_account_cursor, encode_account_cursor
+
+
+class ErrorField(BaseModel):
+    path: str
+    code: str
+    message: str
+
+
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+    request_id: str
+    field_errors: list[ErrorField] = Field(default_factory=list)
+
+
+class ErrorEnvelope(BaseModel):
+    error: ErrorDetail
+
+
+class ResourceMeta(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    created_at: datetime
+    revision: Optional[int] = None
+    updated_at: Optional[datetime] = None
+
+
+class Profile(ResourceMeta):
+    ui_language: Literal["it-IT"]
+    format_locale: Optional[str] = None
+    timezone_iana: Optional[str] = None
+    profile_display_currency: Optional[str] = None
+
+    @field_validator("profile_display_currency")
+    @classmethod
+    def validate_display_currency(cls, value: Optional[str]) -> Optional[str]:
+        return _currency_code(value)
+
+
+class ProfilePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ui_language: Optional[Literal["it-IT"]] = None
+    format_locale: Optional[str] = None
+    timezone_iana: Optional[str] = None
+    profile_display_currency: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_nonempty_changes(cls, values: object) -> object:
+        if not isinstance(values, dict) or not values:
+            raise ValueError("Almeno una preferenza deve essere specificata.")
+        if "ui_language" in values and values["ui_language"] is None:
+            raise ValueError("La lingua dell’interfaccia non può essere vuota.")
+        return values
+
+    @field_validator("format_locale")
+    @classmethod
+    def validate_format_locale(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and len(value) > 32:
+            raise ValueError("La lingua di formattazione supera la lunghezza consentita.")
+        return value
+
+    @field_validator("timezone_iana")
+    @classmethod
+    def validate_timezone(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and len(value) > 80:
+            raise ValueError("Il fuso orario supera la lunghezza consentita.")
+        if value is not None:
+            try:
+                ZoneInfo(value)
+            except (ZoneInfoNotFoundError, ValueError):
+                raise ValueError("Usare un fuso orario IANA valido.") from None
+        return value
+
+    @field_validator("profile_display_currency")
+    @classmethod
+    def validate_currency(cls, value: Optional[str]) -> Optional[str]:
+        return _currency_code(value)
+
+class AccountCapability(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope: str
+    capability: str
+    status: Literal["verified", "user_declared_unverified", "unknown", "expired"]
+    evidence_ref: Optional[str] = None
+    verified_at: Optional[datetime] = None
+
+class Account(ResourceMeta):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str
+    account_type_declared: Literal["cash", "margin", "derivatives", "unknown"]
+    institution_kind_declared: Optional[Literal["brokerage", "exchange", "wallet", "other", "unknown"]] = None
+    base_currency: Optional[str] = None
+    source_kind: Literal["manual", "csv", "api_read"]
+    source_label: Optional[str] = None
+    status: Literal["active", "archived", "revoked", "error"]
+    capabilities: list[AccountCapability] = Field(default_factory=list)
+
+    @field_validator("base_currency")
+    @classmethod
+    def validate_base_currency(cls, value: Optional[str]) -> Optional[str]:
+        return _currency_code(value)
+
+class AccountPage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[Account]
+    next_cursor: Optional[str] = Field(...)
+    has_more: bool
+
+def _currency_code(value: Optional[str]) -> Optional[str]:
+    if value is not None and (len(value) != 3 or not value.isascii() or not value.isalpha() or value.upper() != value):
+        raise ValueError("Usare un codice valuta ISO di tre lettere maiuscole.")
+    return value
+
+
+def _error(
+    status: int,
+    code: str,
+    message: str,
+    request_id: str,
+    field_errors: Optional[list[dict[str, str]]] = None,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status,
+        content={
+            "error": {
+                "code": code,
+                "message": message,
+                "field_errors": field_errors or [],
+                "request_id": request_id,
+            }
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+api = FastAPI(
+    title="Trade-X API",
+    version="0.1.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+
+
+def require_principal(request: Request) -> AuthenticatedPrincipal:
+    principal = get_authenticated_principal(request.scope)
+    if principal is None:
+        raise HTTPException(status_code=401, detail="unauthenticated")
+    return principal
+
+
+@api.get("/health", tags=["foundation"])
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+def _store_error(request: Request, exc: Exception) -> JSONResponse:
+    request_id = getattr(request.state, "request_id", "unavailable")
+    if isinstance(exc, StoreUnauthenticated):
+        return _error(401, "unauthenticated", "È richiesta una sessione valida.", request_id)
+    if isinstance(exc, StoreNotFound):
+        return _error(404, "not_found", "Risorsa non disponibile.", request_id)
+    if isinstance(exc, StoreRevisionConflict):
+        return _error(412, "revision_conflict", "La risorsa è stata aggiornata.", request_id)
+    if isinstance(exc, StoreInvalidInput):
+        return _error(400, "validation_error", "Richiesta non valida.", request_id)
+    return _error(503, "dependency_unavailable", "Il servizio non è configurato.", request_id)
+
+
+@api.get(
+    "/api/v1/me/profile",
+    response_model=Profile,
+    responses={400: {"model": ErrorEnvelope}, 401: {"model": ErrorEnvelope}, 500: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
+    tags=["foundation"],
+)
+def get_profile(request: Request, principal: AuthenticatedPrincipal = Depends(require_principal)) -> JSONResponse:
+    try:
+        row = load_profile(principal)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    if row is None:
+        return _error(404, "not_found", "Risorsa non disponibile.", getattr(request.state, "request_id", "unavailable"))
+    profile = Profile.model_validate(row)
+    return JSONResponse(
+        status_code=200,
+        content=profile.model_dump(mode="json"),
+        headers={"Cache-Control": "no-store", "ETag": f'"{profile.revision}"'},
+    )
+
+
+@api.patch(
+    "/api/v1/me/profile",
+    response_model=Profile,
+    responses={400: {"model": ErrorEnvelope}, 401: {"model": ErrorEnvelope}, 428: {"model": ErrorEnvelope}, 500: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
+    tags=["foundation"],
+)
+def update_profile(
+    patch: ProfilePatch,
+    request: Request,
+    if_match: str = Header(..., alias="If-Match"),
+    csrf_token: str = Header(..., alias="X-CSRF-Token"),
+    _principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    del patch
+    del if_match
+    del csrf_token
+    # Session/CSRF adapter has not been selected or implemented. Keep all
+    # profile mutations disabled until same-origin and session-bound CSRF
+    # verification are part of the trusted request context.
+    return _error(503, "dependency_unavailable", "Il servizio profilo non è configurato.", getattr(request.state, "request_id", "unavailable"))
+
+
+@api.get(
+    "/api/v1/me/accounts",
+    response_model=AccountPage,
+    responses={400: {"model": ErrorEnvelope}, 401: {"model": ErrorEnvelope}, 500: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
+    tags=["foundation"],
+)
+def list_accounts(
+    request: Request,
+    cursor_token: Optional[str] = Query(default=None, alias="cursor", max_length=3072),
+    limit: int = Query(default=50, ge=1, le=100),
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        position = decode_account_cursor(cursor_token, principal.owner_id, limit) if cursor_token else None
+        rows, has_more = load_accounts(principal, limit, position)
+        next_cursor = (
+            encode_account_cursor(principal.owner_id, rows[-1]["created_at"], rows[-1]["id"], limit)
+            if has_more and rows
+            else None
+        )
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    except InvalidCursor:
+        return _error(400, "invalid_cursor", "Il cursore non è valido.", getattr(request.state, "request_id", "unavailable"))
+    except CursorKeyUnavailable:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    items = [
+        Account.model_validate({**{key: value for key, value in row.items() if key != "has_more"}, "capabilities": []})
+        for row in rows
+    ]
+    page = AccountPage(
+        items=items,
+        next_cursor=next_cursor,
+        has_more=has_more,
+    )
+    return JSONResponse(
+        status_code=200,
+        content=page.model_dump(mode="json"),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.exception_handler(RequestValidationError)
+async def request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    errors = exc.errors()
+    missing_if_match = any(
+        tuple(error.get("loc", ())) == ("header", "If-Match")
+        and error.get("type") in {"missing", "value_error.missing"}
+        for error in errors
+    )
+    if missing_if_match:
+        return _error(
+            428,
+            "precondition_required",
+            "È richiesta la versione corrente della risorsa.",
+            getattr(request.state, "request_id", "unavailable"),
+        )
+    return _error(
+        400,
+        "validation_error",
+        "Richiesta non valida.",
+        getattr(request.state, "request_id", "unavailable"),
+        sanitized_validation_errors(exc.errors()),
+    )
+
+
+@api.exception_handler(StarletteHTTPException)
+async def http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    codes = {
+        400: ("validation_error", "Richiesta non valida."),
+        401: ("unauthenticated", "È richiesta una sessione valida."),
+        404: ("not_found", "Risorsa non disponibile."),
+        409: ("invalid_state", "Operazione non disponibile nello stato corrente."),
+        412: ("revision_conflict", "La risorsa è stata aggiornata."),
+        422: ("unmet_precondition", "Prerequisiti non soddisfatti."),
+        428: ("precondition_required", "È richiesta una precondizione."),
+        429: ("rate_limited", "Troppe richieste."),
+        405: ("method_not_allowed", "Metodo non disponibile."),
+        503: ("dependency_unavailable", "Servizio temporaneamente non disponibile."),
+    }
+    code, message = codes.get(exc.status_code, ("http_error", "Richiesta non completata."))
+    return _error(exc.status_code, code, message, getattr(request.state, "request_id", "unavailable"))
+
+
+@api.exception_handler(Exception)
+async def unexpected_error(request: Request, _exc: Exception) -> JSONResponse:
+    return _error(500, "internal_error", "Si è verificato un errore interno.", getattr(request.state, "request_id", "unavailable"))
+
+
+def foundation_openapi() -> dict:
+    if api.openapi_schema:
+        return api.openapi_schema
+    schema = get_openapi(title=api.title, version=api.version, routes=api.routes)
+    components = schema.setdefault("components", {})
+    components.setdefault("securitySchemes", {})["appSession"] = {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "tx_session",
+    }
+    for path, path_item in schema.get("paths", {}).items():
+        for operation in path_item.values():
+            if not isinstance(operation, dict) or "responses" not in operation:
+                continue
+            operation["responses"].pop("422", None)
+            if path.startswith("/api/v1/me/"):
+                operation["security"] = [{"appSession": []}]
+    profile_patch_schema = components.get("schemas", {}).get("ProfilePatch")
+    if isinstance(profile_patch_schema, dict):
+        profile_patch_schema["minProperties"] = 1
+        for field_name, property_schema in profile_patch_schema.get("properties", {}).items():
+            property_schema.pop("nullable", None)
+            property_schema.pop("default", None)
+            if field_name == "ui_language":
+                for union_key in ("anyOf", "oneOf"):
+                    if union_key in property_schema:
+                        property_schema[union_key] = [
+                            option for option in property_schema[union_key]
+                            if option.get("type") != "null"
+                        ]
+    components.get("schemas", {}).pop("HTTPValidationError", None)
+    components.get("schemas", {}).pop("ValidationError", None)
+    api.openapi_schema = schema
+    return schema
+
+
+api.openapi = foundation_openapi
+
+
+# Documentation and OpenAPI are available only to in-process tooling via `api.openapi()`.
+# They are not exposed as HTTP routes until the foundation spec and CI gate are active.
+app = FailClosedMeMiddleware(api)
