@@ -828,10 +828,10 @@ paths:
         - { name: expected_context_entry_revision, in: query, required: true, schema: { type: integer, minimum: 1 } }
         - { name: instrument_id, in: query, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
         - { name: dataset_revision_id, in: query, required: true, schema: { $ref: '#/components/schemas/Uuid' } }
-        - { name: pre_from, in: query, required: true, description: RFC3339 timestamp with explicit offset; inclusive start of [pre_from, pre_to)., schema: { $ref: '#/components/schemas/Timestamp' } }
-        - { name: pre_to, in: query, required: true, description: RFC3339 timestamp with explicit offset; exclusive end, must be <= event_at., schema: { $ref: '#/components/schemas/Timestamp' } }
-        - { name: post_from, in: query, required: true, description: RFC3339 timestamp with explicit offset; inclusive start, must be >= event_at., schema: { $ref: '#/components/schemas/Timestamp' } }
-        - { name: post_to, in: query, required: true, description: RFC3339 timestamp with explicit offset; exclusive end of [post_from, post_to)., schema: { $ref: '#/components/schemas/Timestamp' } }
+        - { name: pre_from, in: query, required: true, description: 'RFC3339 timestamp with explicit offset; inclusive start of [pre_from, pre_to).', schema: { $ref: '#/components/schemas/Timestamp' } }
+        - { name: pre_to, in: query, required: true, description: 'RFC3339 timestamp with explicit offset; exclusive end, must be <= event_at.', schema: { $ref: '#/components/schemas/Timestamp' } }
+        - { name: post_from, in: query, required: true, description: 'RFC3339 timestamp with explicit offset; inclusive start, must be >= event_at.', schema: { $ref: '#/components/schemas/Timestamp' } }
+        - { name: post_to, in: query, required: true, description: 'RFC3339 timestamp with explicit offset; exclusive end of [post_from, post_to).', schema: { $ref: '#/components/schemas/Timestamp' } }
       responses:
         '200':
           description: Recomputed owner-only descriptive observations; no result is persisted or cached.
@@ -3083,7 +3083,7 @@ components:
         adjustment_evidence_sha256: { type: string, pattern: '^[a-f0-9]{64}$', description: Optional user-supplied hash of an evidence artifact; the artifact itself is not uploaded by this field. }
         adjustment_evidence_covers_from: { $ref: '#/components/schemas/Timestamp' }
         adjustment_evidence_covers_to: { $ref: '#/components/schemas/Timestamp' }
-        adjustment_evidence_review_state: { type: string, enum: [not_provided, owner_accepted, owner_rejected], default: not_provided, description: Explicit owner decision, not independent Trade-X verification. For owner_accepted, methodology, locator or hash, and coverage bounds are required. }
+        adjustment_evidence_review_state: { type: string, enum: [not_provided, owner_accepted, owner_rejected], default: not_provided, description: 'Explicit owner decision, not independent Trade-X verification. For owner_accepted, methodology, locator or hash, and coverage bounds are required.' }
       allOf:
         - if:
             properties:
@@ -3239,7 +3239,7 @@ components:
         - if: { properties: { mode: { enum: [1, 2] } } }
           then: { properties: { bindings: { items: { required: [budget, allocation_fraction] } } } }
     NotificationPatch: { type: object, additionalProperties: false, required: [state], properties: { state: { type: string, enum: [read, archived] } } }
-    ExportRequest: { type: object, additionalProperties: false, required: [scope, format], properties: { scope: { type: array, minItems: 1, uniqueItems: true, items: { type: string, enum: [accounts, fills, cash_movements, trades, journal, strategies, evaluations, geo_cases, report] } }, format: { type: string, enum: [csv, json] }, account_id: { $ref: '#/components/schemas/Uuid' }, report_id: { $ref: '#/components/schemas/Uuid' } }, allOf: [{ if: { properties: { scope: { contains: { const: report } } } }, then: { properties: { scope: { type: array, minItems: 1, maxItems: 1 } }, required: [report_id] }, else: { not: { required: [report_id] } }] }
+    ExportRequest: { type: object, additionalProperties: false, required: [scope, format], properties: { scope: { type: array, minItems: 1, uniqueItems: true, items: { type: string, enum: [accounts, fills, cash_movements, trades, journal, strategies, evaluations, geo_cases, report] } }, format: { type: string, enum: [csv, json] }, account_id: { $ref: '#/components/schemas/Uuid' }, report_id: { $ref: '#/components/schemas/Uuid' } }, allOf: [{ if: { properties: { scope: { contains: { const: report } } } }, then: { properties: { scope: { type: array, minItems: 1, maxItems: 1 } }, required: [report_id] }, else: { not: { required: [report_id] } } }] }
     ProfilePatch: { type: object, additionalProperties: false, minProperties: 1, properties: { ui_language: { type: string, enum: [it-IT] }, format_locale: { type: [string, 'null'], maxLength: 32 }, timezone_iana: { type: [string, 'null'], maxLength: 80 }, profile_display_currency: { anyOf: [ { $ref: '#/components/schemas/Currency' }, { type: 'null' } ] } } }
     OnboardingInput: { type: object, additionalProperties: false, required: [flow_version, step_states], properties: { flow_version: { type: string, maxLength: 80 }, step_states: { type: object, additionalProperties: { type: string, enum: [not_started, in_progress, completed, skipped] } } } }
     DeletionRequestInput: { type: object, additionalProperties: false, required: [reauthenticated_at, confirmation], properties: { reauthenticated_at: { $ref: '#/components/schemas/Timestamp' }, confirmation: { type: boolean, const: true } } }
