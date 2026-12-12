@@ -1,0 +1,106 @@
+Campi con proprietà: 616; con colonna omonima nel DDL: 288; senza colonna: 328
+  AccountCurrencyMetrics: currency, metrics
+  AccountInput: account_type_declared
+  AccountPage: items, next_cursor, has_more
+  AccountPerformance: calculated_at, calculation_version, input_manifest_hash, metrics_by_currency, source_reported_pnl, unallocated_costs, exclusions, limitations
+  CashMovementCorrectionInput: correction_type, replacement_movement, reason
+  CashMovementInput: currency
+  CashMovementPage: items, next_cursor, has_more
+  CashMovementReplacement: currency
+  ComputedValue: currency, sample_count, limitations, numerator, denominator, reason
+  ConnectionPage: items, next_cursor, has_more
+  ContextEntryInput: published_at
+  ContextEntryInstrument: linked_at
+  ContextEntryInstrumentPage: items, next_cursor, has_more
+  ContextEntryMarketMetrics: context_entry_revision, quote_currency, dataset_content_sha256, session_rule_snapshot_id, session_rule_hash, timeframe, adjustment_evidence_covers_to, entitlement_scope_snapshot, calculated_at, pre, post, interpretation_limit
+  ContextEntryPage: items, next_cursor, has_more
+  ContextMetric: limitation_code
+  ContextMetricWindow: requested_from, requested_to, bar_count, coverage_status, coverage_basis, expected_bar_count, coverage_percent, first_bar_start, last_bar_end, first_close, last_close, observed_low, observed_high, close_to_close_return, raw_price_change, observed_range, detected_gaps, warnings
+  ContextWindowGap: from, to, basis
+  DatasetRevision: dataset_id, content_sha256, session_rule_snapshot_id, session_rule_hash, session_rule_snapshot, session_rule_provenance, adjustment_evidence_covers_to, bar_count
+  DatasetRevisionPage: items, next_cursor, has_more
+  DatasetRevisionUploadInput: file, session_rule_snapshot, adjustment_evidence_covers_to
+  DeletionRequestInput: reauthenticated_at, confirmation
+  ErrorEnvelope: error
+  EvaluationPage: items, next_cursor, has_more
+  EvaluationRunInput: mode, run_base_currency, requested_end, bindings
+  EvaluationScorecard: run_status, window_id, exposed, metrics, limitations
+  ExpectationSnapshotInput: content, hypothesis_ids, sources_available, expected_at
+  ExportRequest: format, report_id
+  Fill: currency, import_row_ref, fee_currency
+  FillCorrectionInput: correction_type, replacement_fill, reason
+  FillInput: fee_currency, currency
+  FillPage: items, next_cursor, has_more
+  FillReplacement: fee_currency, currency
+  GeoCaseInput: market_scope
+  GeoCasePage: items, next_cursor, has_more
+  GeoCasePatch: market_scope
+  GeoClaimInput: claim_text, recorded_at, source_revision_ids
+  GeoClassification: case_id, taxonomy_version, items
+  GeoClassificationInput: taxonomy_version, category_ids, rationale
+  GeoClassificationRecord: case_id, taxonomy_version, rationale
+  GeoHypothesisInput: market_factor, affected_instrument_ids, horizon_start, horizon_end
+  GeoPostMortemInput: outcome_verification_ids, observed_error_reason, learning_notes
+  GeoSourceInput: publisher, published_at, notes
+  ImportCashMovementCandidate: currency
+  ImportDuplicateMatch: resource_kind, resource_id
+  ImportFillCandidate: fee_currency, currency
+  ImportJobInput: format, declared_timezone, declared_decimal_separator
+  ImportJobPage: items, next_cursor, has_more
+  ImportMappingInput: row_kind, column_map, decimal_separator, date_format
+  ImportRow: validation_code, duplicate_matches, purged_at
+  ImportRowCorrectionInput: expected_row_revision
+  ImportRowPage: items, next_cursor, has_more
+  ImportUploadResult: job, detected_columns, preview_rows
+  InstrumentInput: quote_currency, session_ref
+  InstrumentPage: items, next_cursor, has_more
+  InvitationAttemptInput: token
+  JournalEntryInput: body, tag_ids, trade_id, strategy_id
+  JournalEntryPage: items, next_cursor, has_more
+  JournalEntryPatch: body, tag_ids, trade_id, strategy_id
+  MarketBarPage: items, next_cursor, has_more
+  MarketDatasetInput: timeframe
+  Metrics: metrics
+  NotificationPage: items, next_cursor, has_more
+  OnboardingInput: step_states
+  OutcomeObservationInput: currency, observed_from, observed_to
+  OutcomeVerificationInput: outcome_at, observations, source_revision_ids
+  Overview: metrics, cards
+  PeriodReviewReportInput: from, to, account_ids
+  PositionCycle: cycle_ref, opened_at, closed_at, open_quantity, closed_quantity, realized_pnl_to_date, net_cycle_pnl, lot_method, source_fill_ids
+  PositionCyclePage: items, next_cursor, has_more, calculation_version, input_manifest_hash
+  ReportExposureRef: event_id, metric_keys, exposed_at
+  ReportPage: items, next_cursor, has_more
+  ReportScopeSnapshot: selector, resolved_resources, formula_versions
+  ReportSection: key, metrics, notes
+  RiskPolicyInput: limits
+  RiskPolicyPage: items, next_cursor, has_more
+  RiskPolicyRevisionInput: limits
+  Session: authenticated, capabilities
+  SessionRuleSnapshotInput: rule_version, weekly_sessions, holiday_dates
+  SourcePnlObservation: etag, position_cycle_ref, currency, period_start, period_end, supersedes_id, correction_reason
+  SourcePnlObservationCorrectionInput: observation, correction_reason
+  SourcePnlObservationInput: position_cycle_ref, currency, period_start, period_end
+  SourcePnlObservationPage: items, next_cursor, has_more
+  StrategyInput: description
+  StrategyPage: items, next_cursor, has_more
+  StrategyValidationInput: strategy_version_id
+  StrategyVersionInput: source_dsl, parameter_values
+  StrategyVersionPage: items, next_cursor, has_more
+  TradeCsvUploadInput: file
+  TradeGroupingInput: fill_ids
+  TradeGroupingPatch: fill_ids
+  TradePage: items, next_cursor, has_more
+  ValidationDiagnostic: code, message, severity, line, column, end_line, end_column, path, hint
+  ValidationResult: valid, diagnostics, ast_hash, compiler_version
+  WatchlistInput: display_order
+  WatchlistItemPage: items, next_cursor, has_more
+  WhatIfAggregateResult: measure, valuation_currency, net_marked_value_before, net_marked_value_after, delta, delta_percent, included_rows, total_rows, excluded_rows
+  WhatIfCurrencyShock: affected_currency
+  WhatIfPositionPriceShock: position_snapshot_id, currency
+  WhatIfResultLine: row_kind, snapshot_row_id, metric, reason, currency, baseline_value, scenario_value, delta, fx_observed_at, fx_direction
+  WhatIfRunInput: valuation_currency, shocks
+  WindowExposureResult: exposure, metrics
+  WorkspaceItemInput: body, due_at
+  WorkspaceItemPage: items, next_cursor, has_more
+  WorkspaceItemPatch: body, due_at
