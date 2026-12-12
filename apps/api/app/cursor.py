@@ -11,6 +11,10 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 
+# Matches the Cursor query parameter (maxLength 2048) in docs/openapi-v1-candidate.yaml.
+MAX_CURSOR_LENGTH = 2048
+
+
 class InvalidCursor(ValueError):
     pass
 
@@ -35,7 +39,7 @@ def _b64encode(value: bytes) -> str:
 
 
 def _b64decode(value: str) -> bytes:
-    if not value or len(value) > 2048 or any(char not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" for char in value):
+    if not value or len(value) > MAX_CURSOR_LENGTH or any(char not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" for char in value):
         raise InvalidCursor
     try:
         return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
@@ -63,7 +67,7 @@ def encode_account_cursor(owner_id: UUID, created_at: datetime, account_id: UUID
 def decode_account_cursor(token: str, owner_id: UUID, limit: int) -> tuple[datetime, UUID]:
     try:
         key = _key()
-        if not isinstance(token, str) or len(token) > 3072 or token.count(".") != 1:
+        if not isinstance(token, str) or len(token) > MAX_CURSOR_LENGTH or token.count(".") != 1:
             raise InvalidCursor
         encoded, signature = token.split(".", 1)
         raw = _b64decode(encoded)

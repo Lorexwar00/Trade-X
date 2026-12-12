@@ -63,6 +63,28 @@ def sanitized_validation_errors(errors: Iterable[Mapping[str, Any]]) -> list[dic
     return result
 
 
+_REQUEST_ID_HEADER = b"x-request-id"
+
+
+def _with_request_id_header(send: Callable[..., Awaitable[Any]], request_id: str) -> Callable[..., Awaitable[Any]]:
+    """Wrap send so every HTTP response start carries exactly one X-Request-ID."""
+
+    encoded = request_id.encode("ascii")
+
+    async def send_with_request_id(message: dict[str, Any]) -> None:
+        if message.get("type") == "http.response.start":
+            headers = [
+                (name, value)
+                for name, value in message.get("headers", [])
+                if name.lower() != _REQUEST_ID_HEADER
+            ]
+            headers.append((_REQUEST_ID_HEADER, encoded))
+            message = {**message, "headers": headers}
+        await send(message)
+
+    return send_with_request_id
+
+
 class FailClosedMeMiddleware:
     """Reject owner-scoped HTTP requests unless trusted middleware set identity."""
 
@@ -71,12 +93,14 @@ class FailClosedMeMiddleware:
 
     async def __call__(self, scope: dict[str, Any], receive: Callable[..., Awaitable[Any]], send: Callable[..., Awaitable[Any]]) -> None:
         if scope.get("type") == "http":
+            # Always a fresh server-generated UUID; never derived from client input.
+            request_id = str(uuid4())
             state = scope.setdefault("state", {})
             if isinstance(state, dict):
-                state.setdefault("request_id", uuid4().hex)
+                state["request_id"] = request_id
+            send = _with_request_id_header(send, request_id)
 
             if _is_owner_scoped_path(scope.get("path", "")) and get_authenticated_principal(scope) is None:
-                request_id = state["request_id"] if isinstance(state, dict) else uuid4().hex
                 body = json.dumps(
                     {
                         "error": {

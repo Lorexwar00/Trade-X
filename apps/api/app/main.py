@@ -20,7 +20,7 @@ from app.database import (
     get_profile as load_profile,
     list_accounts as load_accounts,
 )
-from app.cursor import CursorKeyUnavailable, InvalidCursor, decode_account_cursor, encode_account_cursor
+from app.cursor import MAX_CURSOR_LENGTH, CursorKeyUnavailable, InvalidCursor, decode_account_cursor, encode_account_cursor
 
 
 class ErrorField(BaseModel):
@@ -247,7 +247,7 @@ def update_profile(
 )
 def list_accounts(
     request: Request,
-    cursor_token: Optional[str] = Query(default=None, alias="cursor", max_length=3072),
+    cursor_token: Optional[str] = Query(default=None, alias="cursor", max_length=MAX_CURSOR_LENGTH),
     limit: int = Query(default=50, ge=1, le=100),
     principal: AuthenticatedPrincipal = Depends(require_principal),
 ) -> JSONResponse:
