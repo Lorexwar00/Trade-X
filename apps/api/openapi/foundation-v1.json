@@ -440,7 +440,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "maxLength": 3072,
+                  "maxLength": 2048,
                   "type": "string"
                 },
                 {
