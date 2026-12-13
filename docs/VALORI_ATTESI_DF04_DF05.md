@@ -1,6 +1,6 @@
 # Valori attesi DF-04 e DF-05 — da confermare
 
-Stato: **da confermare dal responsabile**. Ogni valore è preso da un esempio già scritto nei documenti di progetto e ricalcolato in modo indipendente da `tools/verification/df04_df05_expected_values.py` (35/35 PASS). Il ricalcolo verifica l'aritmetica, non la scelta di business: quella resta una decisione tua.
+Stato: **confermato dal responsabile il 13 dicembre 2026** ("confermo", thread di progetto). Ogni valore è preso da un esempio già scritto nei documenti di progetto e ricalcolato in modo indipendente da `tools/verification/df04_df05_expected_values.py` (35/35 PASS). Il ricalcolo verifica l'aritmetica, non la scelta di business: quella resta una decisione tua.
 
 ## DF-04 — Contabilità
 
@@ -27,9 +27,9 @@ Stato: **da confermare dal responsabile**. Ogni valore è preso da un esempio gi
 | ATR3 | Barre (massimo, minimo, chiusura): (2,0,1), (3,1,2), (4,2,3), (3,1,2), (5,3,4) | True range **2, 2, 2, 2, 3**; ATR delle barre 3, 4, 5: **2**, **2**, **7/3** | STRATEGY_DSL golden 2 |
 | Crossing | a = 1, 1, 2; b = 1, 1, 1 | sopra: **na, falso, vero** | STRATEGY_DSL golden 3 |
 
-## Da confermare
+## Conferma
 
-1. Accetti questi valori come riferimento per i test? Se sì, la conferma va scritta qui con data.
-2. Le convenzioni di arrotondamento (due decimali per i valori monetari, frazioni esatte per indicatori) sono quelle che vuoi?
+- Valori di riferimento confermati dal responsabile il 13 dicembre 2026.
+- Convenzione: due decimali per i valori monetari, frazioni esatte per gli indicatori, come nel documento di origine.
 
 Non sono coperti: i casi avversi di DF-04 (duplicati, revisioni, cash flow), i casi di Strategy Lab con più strumenti e le modalità FX margin/CFD.
