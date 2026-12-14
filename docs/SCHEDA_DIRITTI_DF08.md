@@ -21,13 +21,17 @@ Stato: **revisore registrato, dataset non ancora autorizzato**.
 
 Fino a quel momento il flusso grafici resta disabilitato e usa solo dati sintetici marcati.
 
-## Verifica fonte: Alpaca (piano Free e condizioni d'uso)
+## Verifica fonte: Alpaca (sito ufficiale, 14-12-2026)
 
-Stato: **non verificato sulle fonti ufficiali**. I domini `alpaca.markets` e `docs.alpaca.markets` non sono raggiungibili dall'ambiente di lavoro: vanno aggiunti alla rete consentita della sessione.
+Verificato sulla documentazione ufficiale (`docs.alpaca.markets/us/docs/about-market-data-api`):
+- Piano **Basic** gratuito per i conti Trading API (paper e live): azioni e ETF USA; tempo reale solo IEX; websocket 30 simboli; storico dal 2016; **storico limitato agli ultimi 15 minuti**; 200 chiamate API storiche al minuto.
+- Piano Algo Trader Plus a 99 USD/mese: copertura completa di tutte le borse USA, nessuna limitazione storica, 10.000 chiamate al minuto.
+- Opzioni nel Basic: feed indicativo, 200 quote websocket, storico con ritardo di 15 minuti.
+- I piani Broker API sono per partner che integrano Alpaca come backend: non si applicano a un uso personale.
 
-Da una ricerca web (fonti secondarie, da confermare sul sito ufficiale):
-- Piano Basic gratuito per azioni e ETF USA, dati in tempo reale solo IEX, dati storici con ritardo di 15 minuti, circa 200 chiamate al minuto.
-- Le condizioni d'uso per uso personale e per la ridistribuzione non sono state trovate nei risultati. Un riassunto di terze parti parla di licenza individuale senza ridistribuzione. Un memo interno non verificato segnala restrizioni su ridistribuzione e visualizzazione pubblica: non è una fonte ufficiale.
-- Le licenze dei dati di borsa sottostanti hanno regole proprie per uso personale e non-display: vanno confermate con il CLO.
+Documenti legali presenti sulla pagina ufficiale `alpaca.markets/disclosures`, sezione Securities Agreements: "Alpaca Terms & Conditions", "NASDAQ OMX Global Subscriber Agreement", "NYSE Market Data Display Services Agreement". Non ancora letti: il contenuto dei termini su uso personale, ridistribuzione e visualizzazione. Senza quella lettura non posso dire se l'uso personale di un file esportato sia consentito.
 
-Prossimo passo: confermare il piano e i termini sul sito ufficiale Alpaca e sottoporli al CLO prima della clearance.
+**Da fare prima della clearance del CLO:**
+1. Leggere "Alpaca Terms & Conditions" e il capitolo sui dati di mercato, con citazioni testuali.
+2. Leggere i due accordi di sottoscrizione delle borse (NASDAQ e NYSE) e verificare le condizioni per uso personale e visualizzazione.
+3. Confermare se l'export manuale CSV è coperto dalle stesse condizioni o richiede un piano diverso.
