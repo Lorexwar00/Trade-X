@@ -6,8 +6,8 @@ import unittest
 from app.strategy_lab.core import Bar, CostModel, Rule, StrategyVersion
 from app.strategy_lab.evaluation import (
     ContextObservation, EvaluationResult, ExecutionPolicy, ForwardCheckpointStore,
-    RunDeduplicator, RunManifest, TradeSpec, bootstrap_mean, contextual_evidence,
-    cost_model_hash, deduplicate_bars, evaluate_run, walk_forward_windows,
+    CalendarGap, RunDeduplicator, RunManifest, TradeSpec, bootstrap_mean, contextual_evidence,
+    cost_model_hash, dataset_snapshot_hash, deduplicate_bars, evaluate_run, walk_forward_windows,
 )
 
 
@@ -75,6 +75,7 @@ def make_fixture(
         "cost-v1", D("0"), D("0"), D("0.5"), D("0")
     )
     all_end = bars[-1].bar_end
+    as_of = all_end + timedelta(seconds=60)
     manifest = RunManifest(
         run_id=f"run-{direction}-{run_kind}",
         run_kind=run_kind,
@@ -82,9 +83,12 @@ def make_fixture(
         strategy_version_hash=version.content_hash,
         requested_start=T0,
         requested_end=all_end + timedelta(seconds=1),
-        as_of=all_end + timedelta(seconds=60),
+        as_of=as_of,
         expected_interval=INTERVAL,
         dataset_revisions=(("TEST", "rev1"),),
+        dataset_snapshot_hash=dataset_snapshot_hash(
+            bars, as_of=as_of, expected_interval=INTERVAL,
+        ),
         calendar_version="fixture-calendar-v1",
         calendar_gaps=(),
         cost_model_version=costs.version,
@@ -104,6 +108,15 @@ def make_fixture(
     )
     expected = {("TEST", bars[20].bar_end): entry_bar.bar_start}
     return manifest, version, bars, costs, expected
+
+
+def rehash(manifest: RunManifest, bars: list[Bar]) -> RunManifest:
+    return replace(
+        manifest,
+        dataset_snapshot_hash=dataset_snapshot_hash(
+            bars, as_of=manifest.as_of, expected_interval=manifest.expected_interval,
+        ),
+    )
 
 
 class EvaluationTests(unittest.TestCase):
@@ -174,6 +187,7 @@ class EvaluationTests(unittest.TestCase):
         changed_entry = bar(21, "15", "15.2", "14.8", "15")
         bars = [item for item in bars if item.bar_start != changed_entry.bar_start]
         bars.append(changed_entry)
+        manifest = rehash(manifest, bars)
         result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
         self.assertTrue(any(x.reason == "entry_gap_unmodeled_or_limit" for x in result.skipped))
         self.assertFalse(result.closed_cycles)
@@ -223,8 +237,11 @@ class EvaluationTests(unittest.TestCase):
         baseline = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
         changed = list(bars)
         changed[21] = bar(21, "11", "11.2", "10.8", "11", volume=None)
-        result = evaluate_run(manifest, version, changed, costs, expected_next_open=expected)
-        self.assertEqual(result, baseline)
+        changed_manifest = rehash(manifest, changed)
+        result = evaluate_run(
+            changed_manifest, version, changed, costs, expected_next_open=expected
+        )
+        self.assertEqual(result.closed_cycles, baseline.closed_cycles)
         self.assertTrue(result.closed_cycles)
 
     def test_open_fill_requires_a_declared_full_quantity_assumption(self):
@@ -240,19 +257,70 @@ class EvaluationTests(unittest.TestCase):
         ))
         self.assertFalse(result.closed_cycles)
 
-    def test_delayed_exit_is_recorded_when_its_bar_becomes_available(self):
+    def test_delayed_exit_after_requested_end_remains_open(self):
         manifest, version, bars, costs, expected = make_fixture(exit_delay_seconds=30)
         result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
-        self.assertTrue(result.closed_cycles)
-        self.assertEqual(result.closed_cycles[0].exit.fill_time, bars[-1].available_at)
+        self.assertFalse(result.closed_cycles)
+        self.assertTrue(result.open_cycles)
+
+        in_window = replace(
+            manifest, requested_end=bars[-1].available_at + timedelta(seconds=1)
+        )
+        settled = evaluate_run(
+            in_window, version, bars, costs, expected_next_open=expected
+        )
+        self.assertTrue(settled.closed_cycles)
+        self.assertEqual(settled.closed_cycles[0].exit.fill_time, bars[-1].available_at)
 
     def test_open_through_target_precedes_later_intrabar_stop(self):
         manifest, version, bars, costs, expected = make_fixture()
         changed = list(bars)
         changed[-1] = bar(22, "12.5", "12.5", "10.4", "11")
+        manifest = rehash(manifest, changed)
         result = evaluate_run(manifest, version, changed, costs, expected_next_open=expected)
         self.assertEqual(result.closed_cycles[0].exit_reason, "target")
         self.assertEqual(result.closed_cycles[0].exit.fill_price, D("12.5"))
+
+    def test_manifest_hash_binds_bar_content(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        changed = list(bars)
+        changed[20] = bar(20, "10", "12", "10", "12")
+        with self.assertRaisesRegex(ValueError, "snapshot hash"):
+            evaluate_run(manifest, version, changed, costs, expected_next_open=expected)
+
+    def test_later_next_open_requires_calendar_gap_and_cannot_skip_known_bar(self):
+        manifest, version, bars, costs, _ = make_fixture()
+        later_start = bars[22].bar_start
+        later_opens = (("TEST", bars[20].bar_end, later_start),)
+        with self.assertRaisesRegex(ValueError, "calendar gap"):
+            replace(manifest, expected_next_opens=later_opens)
+
+        gap = CalendarGap("TEST", bars[20].bar_end, later_start)
+        later_manifest = replace(
+            manifest, expected_next_opens=later_opens, calendar_gaps=(gap,)
+        )
+        result = evaluate_run(later_manifest, version, bars, costs)
+        self.assertTrue(any(
+            item.reason == "expected_next_open_not_immediate"
+            for item in result.skipped
+        ))
+        self.assertFalse(result.closed_cycles)
+
+    def test_exit_uses_earliest_available_trigger_not_latest_bar_order(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        target_bar = bar(22, "11", "12.2", "10.6", "11", delay_seconds=480)
+        earlier_stop = bar(23, "11", "11.2", "10.4", "10.8")
+        changed = [*bars[:-1], target_bar, earlier_stop]
+        end = target_bar.available_at + timedelta(seconds=1)
+        manifest = rehash(
+            replace(manifest, requested_end=end, as_of=end), changed
+        )
+        result = evaluate_run(manifest, version, changed, costs, expected_next_open=expected)
+        self.assertTrue(result.closed_cycles)
+        cycle = result.closed_cycles[0]
+        self.assertEqual(cycle.exit_reason, "stop")
+        self.assertEqual(cycle.exit.fill_bar_end, earlier_stop.bar_end)
+        self.assertEqual(cycle.exit.fill_time, earlier_stop.available_at)
 
     def test_manifest_freezes_nested_revisions_and_next_open_map(self):
         manifest, version, bars, costs, expected = make_fixture()
@@ -271,7 +339,9 @@ class EvaluationTests(unittest.TestCase):
             D("0"), D("0.20000021"), D("1000"),
             open_fill_assumption="quantity_fully_filled",
         )
-        manifest = replace(manifest, trade_spec=spec, execution_policy=policy)
+        manifest = rehash(
+            replace(manifest, trade_spec=spec, execution_policy=policy), changed
+        )
         normal = evaluate_run(manifest, version, changed, costs, expected_next_open=expected)
         with localcontext() as context:
             context.prec = 4
@@ -290,6 +360,11 @@ class EvaluationTests(unittest.TestCase):
         wrong = EvaluationResult("other-run", manifest.manifest_hash, (), (), ())
         with self.assertRaisesRegex(ValueError, "identity"):
             RunDeduplicator().commit(manifest, wrong)
+        conflicting = EvaluationResult(
+            manifest.run_id, manifest.manifest_hash, (), (), (),
+        )
+        with self.assertRaisesRegex(ValueError, "conflicts"):
+            store.commit(manifest, conflicting)
 
     def test_forward_checkpoint_requires_active_version_and_is_idempotent(self):
         store = ForwardCheckpointStore()
