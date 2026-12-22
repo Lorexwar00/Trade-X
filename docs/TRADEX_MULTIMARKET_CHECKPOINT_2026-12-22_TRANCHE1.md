@@ -3,7 +3,7 @@
 **Data:** 2026-12-22  
 **Esito:** PARTIAL — deterministic core validated; synthetic market registry and offline Alpaca-shaped parser added; no API, UI, DB persistence, or provider transport yet.  
 **Branch:** codex/multimarket-strategy-lab-20261222, from baseline main commit 8f1309da87f9964f7c0c15b74a1f3916603d96db.  
-**Head at checkpoint:** ef13bff8a68f993671eec1c2daf6eeb4a7a1b56e.  
+**Head at checkpoint:** 924d7a2e0b493b5260856e7aab900b7204697587.  
 **PR:** not opened; implementation and feature acceptance are incomplete.  
 **Roles/model selection recorded:** coordinator GPT-6 (runtime does not expose a verifiable Luna Max variant); baseline/markets subagent GPT-6 Luna Max; upstream/evaluation subagent GPT-6 Luna High; one independent reviewer GPT-6.2 Sol High. Only the core has passed independent review so far.
 
@@ -16,7 +16,7 @@ Core includes validated UTC OHLCV bars with availability cutoff; deterministic b
 
 The Sol reviewer reviewed exact commit 6a77fc3ea53c1903e8e4a51a484199a1d24235e4 and independently ran 21/21 core tests in memory. Previous findings were fixed: ORB continuity across intermediate bars; Wilder RSI history and reset at unrecognized gaps; Decimal contexts independent from caller traps; invalid parameter types; stale, wrong-duration and volume cases. The review did not cover later market files.
 
-GitHub Actions run 51119733966 was still in progress at the last status check (Web and API contract jobs passed; API/PostgreSQL test job had not finished). The earlier exact run 51117861557 passed 3/3 workflow jobs and the then-current 59 API tests, before the final core corrections. Do not treat either earlier run as final proof for current HEAD.
+GitHub Actions run 51121500391 for the exact code HEAD 924d7a2e0b493b5260856e7aab900b7204697587 passed 3/3 workflow jobs: API tests (Python 3.12), Web typecheck/build (Node 24) and API contract gates/OpenAPI/schema on PostgreSQL 17. The API job reported 82 tests, OK. Earlier run 51120662463 failed only because one new test expected different wording; the assertion was corrected in the tested commit. This is CI evidence, not local execution.
 
 ### Market registry and read-only provider contract
 Files: apps/api/app/strategy_lab/markets.py and apps/api/tests/test_strategy_lab_markets.py, commits 0b6be158440030ed52645c0934b291c317d6d124 and ef13bff8a68f993671eec1c2daf6eeb4a7a1b56e.
@@ -25,7 +25,7 @@ Registry fixtures cover XNAS, XMIL, XETR, XHKG, XSHG and XSHE. Session splits, I
 
 The Alpaca-shaped v2 parser accepts only an already supplied payload and requires explicit per-bar availability. It has no HTTP transport, pagination loop, credential lookup, network use or entitlement. The contract denies provider data by default for unknown provider status, rights, credentials, network, coverage and timestamp mapping. No Alpaca account or provider was contacted. Rights, history, quota, latency and non-US provider coverage are not established; no live global coverage is claimed.
 
-GitHub Actions run 51120662463 was queued at the last status check for commit ef13bff8a68f993671eec1c2daf6eeb4a7a1b56e. Market tests are not yet reported as passing.
+The market tests are included in run 51121500391 and all 82 API tests passed. An independent Sol review of this market tranche is pending.
 
 ## Compatibility and unresolved scope
 
