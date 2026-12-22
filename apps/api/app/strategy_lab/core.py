@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
+from decimal import Context, Decimal, DivisionByZero, InvalidOperation, Overflow, ROUND_HALF_EVEN, localcontext
 from enum import StrEnum
 import hashlib
 import json
@@ -11,6 +11,14 @@ from typing import Callable, Mapping, Sequence
 
 D = Decimal
 _BPS = D("10000")
+
+
+def _decimal_context() -> Context:
+    """Return a fresh fixed arithmetic context, independent of caller traps."""
+    context = Context(prec=34, rounding=ROUND_HALF_EVEN)
+    for signal in context.traps:
+        context.traps[signal] = signal in {InvalidOperation, DivisionByZero, Overflow}
+    return context
 
 
 def _utc(value: datetime) -> datetime:
@@ -231,7 +239,7 @@ def _continuous(
 def _sma(values: Sequence[Decimal], length: int) -> Decimal:
     if length <= 0 or len(values) < length:
         raise ValueError("insufficient SMA observations")
-    with localcontext() as ctx:
+    with localcontext(_decimal_context()) as ctx:
         ctx.prec = 34
         ctx.rounding = ROUND_HALF_EVEN
         return sum(values[-length:], D("0")) / D(length)
@@ -293,7 +301,7 @@ def evaluate(
         raise ValueError("expected_interval must be a positive timedelta")
     if scheduled_gap is not None and not callable(scheduled_gap):
         raise ValueError("scheduled_gap must be callable")
-    params = params or {}
+    params = {} if params is None else params
     _validate_rule_params(rule, params)
     cutoff = _utc(as_of)
     expected_end = _utc(expected_bar_end)
@@ -348,12 +356,12 @@ def evaluate(
         window = series[-period - 2:]
         if not _continuous(window, expected_interval, scheduled_gap):
             return None
-        rsi = _wilder_rsi(closes[-period - 2:], period)
-        if rsi[-2] is None or rsi[-1] is None:
+        rsi_series = _wilder_rsi(closes, period)
+        if rsi_series[-2] is None or rsi_series[-1] is None:
             return None
-        if not (rsi[-2] <= oversold and rsi[-1] > oversold):
+        if not (rsi_series[-2] <= oversold and rsi_series[-1] > oversold):
             return None
-        evidence = {"previous_rsi": str(rsi[-2]), "rsi": str(rsi[-1]),
+        evidence = {"previous_rsi": str(rsi_series[-2]), "rsi": str(rsi_series[-1]),
                     "oversold": str(oversold), "period": str(period)}
 
     elif rule is Rule.ORB:
@@ -380,7 +388,13 @@ def evaluate(
             expected_start = session_open + interval * index
             if bar.bar_start != expected_start or bar.bar_end != expected_start + interval:
                 return None
-        if not _continuous((*range_bars, current), expected_interval, scheduled_gap):
+        session_bars = [
+            bar for bar in series
+            if session_open <= bar.bar_start and bar.bar_end <= current.bar_end
+        ]
+        if not session_bars or session_bars[0] != range_bars[0] or session_bars[-1] != current:
+            return None
+        if not _continuous(session_bars, expected_interval, scheduled_gap):
             return None
         if current.volume is None or current.volume < min_volume:
             return None
