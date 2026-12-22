@@ -251,6 +251,7 @@ class AlpacaContractTests(unittest.TestCase):
         self.assertIn("read_only_contract_required", malformed.authorize_read("XNAS").reasons)
         self.assertFalse(approved.authorize_read("ZZZZ").allowed)
         self.assertIn("market_unknown", approved.authorize_read("ZZZZ").reasons)
+        self.assertTrue(approved.authorize_read("XNAS").allowed)
 
     def test_parser_binds_payload_symbol_and_currency_to_instrument(self):
         base = {"symbol": INSTRUMENT.symbol, "bars": [], "next_page_token": None}
@@ -296,6 +297,16 @@ class AlpacaContractTests(unittest.TestCase):
                 {"symbol": INSTRUMENT.symbol, "bars": [], "next_page_token": None},
                 INSTRUMENT, interval=INTERVAL, available_at_by_start={},
                 feed="unknown", adjustment="unknown", provenance=provider,
+            )
+        denied = Provenance(
+            "alpaca:denied-fixture", DataOrigin.PROVIDER,
+            Verification.VERIFIED, GateState.DENIED, live=False,
+        )
+        with self.assertRaisesRegex(PermissionError, "rights are not approved"):
+            normalize_alpaca_v2_payload(
+                {"symbol": INSTRUMENT.symbol, "bars": [], "next_page_token": None},
+                INSTRUMENT, interval=INTERVAL, available_at_by_start={},
+                feed="unknown", adjustment="unknown", provenance=denied,
             )
 
 
