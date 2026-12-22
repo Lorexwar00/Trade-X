@@ -58,6 +58,6 @@ Questi PASS verificano i rispettivi commit base/documentale, non una funzionalit
 
 ## Blocco locale e ripresa
 
-Computer collegato: `ccarenv_b64_Y2NhcmVudl82YjEwN2M4NjdkZmM4MTkxYWE1NGEwZWUzMzViY2JiOQ`. La policy dell'ambiente consente letture soltanto: non posso creare/checkout file locali, modificare sorgenti locali o lanciare localmente test con output temporanei. Questo limita il checkout e il collaudo locale, ma non impedisce modifiche isolate tramite connettore GitHub: branch remoto e checkpoint sono stati creati e CI è disponibile.
+Computer collegato in questa task (ID omesso in questo documento per minimizzazione). La policy dell'ambiente consente letture soltanto: non posso creare/checkout file locali, modificare sorgenti locali o lanciare localmente test con output temporanei. Questo limita il checkout e il collaudo locale, ma non impedisce modifiche isolate tramite connettore GitHub: branch remoto e checkpoint sono stati creati e CI è disponibile.
 
 **Prossimo passo:** implementare tranche isolate direttamente nel branch con il connettore GitHub, poi verificare il candidato con GitHub Actions e review indipendente. Dichiarare separatamente i controlli CI e quelli locali non eseguibili. Restano esclusi main, merge, produzione, credenziali Alpaca, broker, ordini reali, provider non approvati e deploy Railway.
