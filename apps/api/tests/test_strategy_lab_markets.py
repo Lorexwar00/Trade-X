@@ -216,9 +216,12 @@ class AlpacaContractTests(unittest.TestCase):
 
     def test_parser_requires_explicit_availability_and_rejects_bad_payload(self):
         payload = {
+            "symbol": INSTRUMENT.symbol,
+            "currency": INSTRUMENT.currency,
             "bars": [{
                 "t": "2026-07-15T13:30:00Z",
-                "o": "10", "h": "11", "l": "9", "c": "10", "v": 100,
+                "o": "10", "h": "11", "l": "9", "c": "10",
+                "v": 100, "n": 5, "vw": "10.1",
             }],
             "next_page_token": None,
         }
