@@ -1,0 +1,265 @@
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal as D
+import unittest
+
+from app.strategy_lab.core import Bar, CostModel, Rule, StrategyVersion
+from app.strategy_lab.evaluation import (
+    ContextObservation, ExecutionPolicy, ForwardCheckpointStore,
+    RunDeduplicator, RunManifest, TradeSpec, bootstrap_mean, contextual_evidence,
+    cost_model_hash, deduplicate_bars, evaluate_run, walk_forward_windows,
+)
+
+
+UTC = timezone.utc
+T0 = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
+INTERVAL = timedelta(minutes=5)
+
+
+class FixtureMarketBar(Bar):
+    __slots__ = ()
+
+
+def bar(
+    index: int, open_: str, high: str, low: str, close: str,
+    *, volume: int | None = 100, delay_seconds: int = 0,
+    symbol: str = "TEST", market_type=Bar,
+) -> Bar:
+    start = T0 + index * INTERVAL
+    end = start + INTERVAL
+    return market_type(
+        symbol, start, end, end + timedelta(seconds=delay_seconds),
+        D(open_), D(high), D(low), D(close), volume,
+    )
+
+
+def make_fixture(
+    *,
+    direction: str = "long",
+    exit_high: str = "12.2",
+    exit_low: str = "10.4",
+    delayed_signal: bool = False,
+    omit_entry: bool = False,
+    gap_after_entry: bool = False,
+    cost_model: CostModel | None = None,
+    run_kind: str = "backtest",
+    freeze_at: datetime | None = None,
+):
+    version = StrategyVersion(
+        version_id="v1", strategy_id="s1", version_number=1,
+        created_at=T0, rule=Rule.BREAKOUT_20_CLOSES,
+        parameters=(("lookback", "20"),), engine_version="engine-v1",
+    )
+    bars = [bar(i, "10", "10", "9", "10") for i in range(20)]
+    bars.append(bar(
+        20, "10", "11", "10", "11",
+        delay_seconds=60 if delayed_signal else 0,
+    ))
+    entry_bar = bar(21, "11", "11.2", "10.8", "11")
+    if not omit_entry:
+        bars.append(entry_bar)
+    if gap_after_entry:
+        # This missing interval is intentionally absent from the calendar fixture.
+        bars.append(bar(23, "11", exit_high, exit_low, "10.8"))
+    else:
+        bars.append(bar(22, "11", exit_high, exit_low, "10.8"))
+
+    costs = cost_model or CostModel(
+        "cost-v1", D("0"), D("0"), D("0.5"), D("0")
+    )
+    all_end = bars[-1].bar_end
+    manifest = RunManifest(
+        run_id=f"run-{direction}-{run_kind}",
+        run_kind=run_kind,
+        strategy_version_id=version.version_id,
+        strategy_version_hash=version.content_hash,
+        requested_start=T0,
+        requested_end=all_end + timedelta(seconds=1),
+        as_of=all_end + timedelta(seconds=60),
+        expected_interval=INTERVAL,
+        dataset_revisions=(("TEST", "rev1"),),
+        calendar_version="fixture-calendar-v1",
+        calendar_gaps=(),
+        cost_model_version=costs.version,
+        cost_model_hash=cost_model_hash(costs),
+        execution_policy=ExecutionPolicy(
+            spread_bps=D("0"),
+            max_volume_participation=D("1"),
+            max_entry_gap_bps=D("1000"),
+        ),
+        trade_spec=TradeSpec(
+            direction=direction, quantity=D("1"),
+            stop_distance=D("0.5"), target_distance=D("1"),
+        ),
+        freeze_at=freeze_at,
+    )
+    expected = {("TEST", bars[20].bar_end): entry_bar.bar_start}
+    return manifest, version, bars, costs, expected
+
+
+class EvaluationTests(unittest.TestCase):
+    def test_marketbar_subclass_is_accepted(self):
+        item = bar(0, "10", "10", "9", "10", market_type=FixtureMarketBar)
+        result = deduplicate_bars([item], expected_interval=INTERVAL)
+        self.assertIsInstance(result[0], FixtureMarketBar)
+
+    def test_long_target_and_commissions_are_applied_once(self):
+        manifest, version, bars, costs, expected = make_fixture(
+            exit_high="12.2", exit_low="10.6"
+        )
+        result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
+        cycle = result.closed_cycles[0]
+        self.assertEqual(cycle.exit_reason, "target")
+        self.assertEqual(cycle.entry.fill_time, bars[21].bar_start)
+        self.assertEqual(cycle.exit.fill_price, D("12"))
+        self.assertEqual(cycle.gross_pnl, D("1"))
+        self.assertEqual(cycle.net_pnl, D("0"))
+        self.assertTrue(result.simulated_ledger_only)
+
+    def test_long_stop_wins_when_same_bar_hits_both_barriers(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
+        cycle = result.closed_cycles[0]
+        self.assertEqual(cycle.exit_reason, "stop")
+        self.assertEqual(cycle.exit.fill_price, D("10.5"))
+        self.assertEqual(cycle.net_pnl, D("-1.5"))
+
+    def test_short_target(self):
+        manifest, version, bars, costs, expected = make_fixture(
+            direction="short", exit_high="11.2", exit_low="9.8"
+        )
+        result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
+        cycle = result.closed_cycles[0]
+        self.assertEqual(cycle.exit_reason, "target")
+        self.assertEqual(cycle.exit.fill_price, D("10"))
+        self.assertEqual(cycle.net_pnl, D("0"))
+
+    def test_missing_expected_open_skips_entry(self):
+        manifest, version, bars, costs, _ = make_fixture(omit_entry=True)
+        result = evaluate_run(manifest, version, bars, costs, expected_next_open={})
+        self.assertFalse(result.closed_cycles)
+        self.assertTrue(any(x.reason == "expected_next_open_unresolved" for x in result.skipped))
+
+    def test_late_signal_is_not_used_at_its_decision_time(self):
+        manifest, version, bars, costs, expected = make_fixture(delayed_signal=True)
+        result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
+        self.assertFalse(result.closed_cycles)
+        self.assertTrue(any(x.reason == "bar_unavailable_at_decision" for x in result.skipped))
+
+    def test_unlisted_gap_after_entry_fails_closed_for_exit(self):
+        manifest, version, bars, costs, expected = make_fixture(gap_after_entry=True)
+        result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
+        self.assertTrue(result.open_cycles)
+        self.assertTrue(any(x.reason == "uncalendarized_exit_gap" for x in result.skipped))
+
+    def test_unmodeled_costs_do_not_become_zero(self):
+        costs = CostModel("cost-v1", None, D("0"), D("0"), D("0"))
+        manifest, version, bars, _, expected = make_fixture(cost_model=costs)
+        result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
+        self.assertFalse(result.closed_cycles)
+        self.assertTrue(any(x.reason == "cost_model_unmodeled" for x in result.skipped))
+
+    def test_entry_gap_limit_blocks_fill(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        changed_entry = bar(21, "15", "15.2", "14.8", "15")
+        bars = [item for item in bars if item.bar_start != changed_entry.bar_start]
+        bars.append(changed_entry)
+        result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
+        self.assertTrue(any(x.reason == "entry_gap_unmodeled_or_limit" for x in result.skipped))
+        self.assertFalse(result.closed_cycles)
+
+    def test_conflicting_duplicate_bar_is_rejected(self):
+        _, _, bars, _, _ = make_fixture()
+        with self.assertRaises(ValueError):
+            deduplicate_bars(
+                bars + [bar(20, "10", "12", "9", "11")],
+                expected_interval=INTERVAL,
+            )
+
+    def test_future_snapshot_revision_does_not_change_base_run(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        baseline = evaluate_run(
+            manifest, version, bars, costs, expected_next_open=expected
+        )
+        self.assertTrue(baseline.closed_cycles)
+
+        future_revision = bar(
+            20, "10", "20", "9", "20", delay_seconds=7200
+        )
+        with_revision = evaluate_run(
+            manifest, version, bars + [future_revision], costs,
+            expected_next_open=expected,
+        )
+        self.assertEqual(with_revision, baseline)
+
+    def test_forward_run_requires_active_version_and_new_decision_data(self):
+        freeze = T0 + timedelta(minutes=90)
+        manifest, version, bars, costs, expected = make_fixture(
+            run_kind="forward", freeze_at=freeze
+        )
+        with self.assertRaises(ValueError):
+            evaluate_run(
+                manifest, version, bars, costs,
+                expected_next_open=expected, active_version_id="v2",
+            )
+        result = evaluate_run(
+            manifest, version, bars, costs,
+            expected_next_open=expected, active_version_id="v1",
+        )
+        self.assertTrue(result.simulated_ledger_only)
+
+    def test_run_deduplication(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
+        store = RunDeduplicator()
+        self.assertIs(store.commit(manifest, result), result)
+        self.assertIs(store.commit(manifest, result), result)
+
+    def test_forward_checkpoint_requires_active_version_and_is_idempotent(self):
+        store = ForwardCheckpointStore()
+        args = dict(
+            strategy_id="s1", version_id="v1", active_version_id="v1",
+            stable_window_key="2026-01", result_hash="abc",
+        )
+        self.assertTrue(store.record(**args))
+        self.assertFalse(store.record(**args))
+        with self.assertRaises(ValueError):
+            store.record(**{**args, "active_version_id": "v2"})
+
+    def test_walk_forward_overlap_is_labelled_dependent(self):
+        windows = walk_forward_windows(
+            T0, T0 + timedelta(days=40),
+            train=timedelta(days=10), test=timedelta(days=10), step=timedelta(days=5),
+        )
+        self.assertTrue(windows)
+        self.assertTrue(all(window.dependent for window in windows))
+
+    def test_seeded_bootstrap_is_reproducible(self):
+        outcomes = (D("-1"), D("2"), D("3"))
+        self.assertEqual(
+            bootstrap_mean(outcomes, seed=19, iterations=20),
+            bootstrap_mean(outcomes, seed=19, iterations=20),
+        )
+
+    def test_context_is_as_of_and_version_scoped(self):
+        observations = (
+            ContextObservation("v1", T0, "2026-01", "regular", "US", "trend", D("2")),
+            ContextObservation("v1", T0 + timedelta(days=1), "2026-01", "regular", "US", "trend", D("-1")),
+            ContextObservation("v2", T0, "2026-01", "regular", "US", "trend", D("99")),
+            ContextObservation("v1", T0 + timedelta(days=2), "2026-02", "regular", "US", "trend", D("8")),
+        )
+        evidence = contextual_evidence(
+            observations, version_id="v1", as_of=T0 + timedelta(days=1)
+        )
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0].sample_count, 2)
+        self.assertEqual(evidence[0].mean, D("0.5"))
+
+    def test_strict_decimal_rejects_float_and_bool(self):
+        with self.assertRaises(ValueError):
+            TradeSpec("long", 1.0, D("1"), D("2"))  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            ExecutionPolicy(D("0"), True, D("10"))  # type: ignore[arg-type]
+
+
+if __name__ == "__main__":
+    unittest.main()
