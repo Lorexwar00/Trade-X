@@ -68,7 +68,7 @@ class Bar:
             raise ValueError("inconsistent OHLC")
         if self.low > self.high:
             raise ValueError("low must not exceed high")
-        if self.volume is not None and (isinstance(self.volume, bool) or self.volume < 0):
+        if self.volume is not None and (type(self.volume) is not int or self.volume < 0):
             raise ValueError("volume must be a non-negative integer or unavailable")
 
 
