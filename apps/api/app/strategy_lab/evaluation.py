@@ -182,6 +182,7 @@ class RunManifest:
     as_of: datetime
     expected_interval: timedelta
     dataset_revisions: tuple[tuple[str, str], ...]
+    dataset_snapshot_hash: str
     calendar_version: str
     calendar_gaps: tuple[CalendarGap, ...]
     cost_model_version: str
@@ -206,7 +207,7 @@ class RunManifest:
             raise ValueError("expected interval must be a positive timedelta")
         for name in (
             "run_id", "strategy_version_id", "strategy_version_hash",
-            "calendar_version", "cost_model_version", "cost_model_hash",
+            "dataset_snapshot_hash", "calendar_version", "cost_model_version", "cost_model_hash",
         ):
             if type(getattr(self, name)) is not str or not getattr(self, name):
                 raise ValueError(f"{name} is required")
@@ -224,6 +225,11 @@ class RunManifest:
             or len(set(self.dataset_revisions)) != len(self.dataset_revisions)
         ):
             raise ValueError("dataset revisions must be sorted and unique")
+        if (
+            len(self.dataset_snapshot_hash) != 64
+            or any(character not in "0123456789abcdef" for character in self.dataset_snapshot_hash)
+        ):
+            raise ValueError("dataset snapshot hash must be lowercase SHA-256 hex")
         if type(self.calendar_gaps) is not tuple:
             raise ValueError("calendar gaps must be immutable")
         if any(type(gap) is not CalendarGap for gap in self.calendar_gaps):
@@ -258,6 +264,13 @@ class RunManifest:
         ):
             raise ValueError("expected next opens must be sorted and unique")
         object.__setattr__(self, "expected_next_opens", frozen_next)
+        gap_lookup = set(gap_keys)
+        if any(
+            open_start > signal_end
+            and (symbol, signal_end, open_start) not in gap_lookup
+            for symbol, signal_end, open_start in frozen_next
+        ):
+            raise ValueError("non-contiguous expected next opens require a calendar gap")
         if self.run_kind == "forward" and self.freeze_at is None:
             raise ValueError("forward run requires freeze_at")
 
@@ -275,6 +288,7 @@ class RunManifest:
             "as_of": self.as_of,
             "expected_interval": self.expected_interval,
             "dataset_revisions": self.dataset_revisions,
+            "dataset_snapshot_hash": self.dataset_snapshot_hash,
             "calendar_version": self.calendar_version,
             "calendar_gaps": tuple(
                 (gap.symbol, gap.previous_bar_end, gap.next_bar_start)
@@ -433,6 +447,50 @@ def deduplicate_bars(
     return tuple(sorted(ordered, key=lambda item: (item.bar_end, item.symbol)))
 
 
+def dataset_snapshot_hash(
+    bars: Sequence[Bar], *, as_of: datetime, expected_interval: timedelta,
+) -> str:
+    """Hash the validated, point-in-time bar snapshot used by an evaluation."""
+    if not isinstance(bars, (list, tuple)):
+        raise ValueError("bars must be a list or tuple")
+    cutoff = _utc(as_of)
+    visible = tuple(item for item in bars if _utc(item.available_at) <= cutoff)
+    ordered = deduplicate_bars(visible, expected_interval=expected_interval)
+    records: list[dict[str, object]] = []
+    for item in ordered:
+        record: dict[str, object] = {
+            "symbol": item.symbol,
+            "bar_start": _utc(item.bar_start).isoformat(),
+            "bar_end": _utc(item.bar_end).isoformat(),
+            "available_at": _utc(item.available_at).isoformat(),
+            "open": str(item.open),
+            "high": str(item.high),
+            "low": str(item.low),
+            "close": str(item.close),
+            "volume": item.volume,
+        }
+        provenance = getattr(item, "provenance", None)
+        if provenance is not None:
+            record["provenance"] = {
+                name: getattr(getattr(provenance, name), "value",
+                              getattr(provenance, name, None))
+                for name in ("source_id", "origin", "verification", "rights", "live")
+            }
+        for name in ("instrument_id", "mic", "interval", "feed", "adjustment"):
+            if hasattr(item, name):
+                value = getattr(item, name)
+                if isinstance(value, timedelta):
+                    value = value.total_seconds()
+                else:
+                    value = getattr(value, "value", value)
+                record[name] = value
+        records.append(record)
+    raw = json.dumps(
+        records, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
 def _fill(
     *,
     symbol: str,
@@ -560,6 +618,11 @@ def evaluate_run(
     # Filter by the frozen snapshot first; post-snapshot revisions are invisible.
     snapshot = tuple(item for item in bars if _utc(item.available_at) <= manifest.as_of)
     known_bars = deduplicate_bars(snapshot, expected_interval=manifest.expected_interval)
+    actual_snapshot_hash = dataset_snapshot_hash(
+        bars, as_of=manifest.as_of, expected_interval=manifest.expected_interval,
+    )
+    if actual_snapshot_hash != manifest.dataset_snapshot_hash:
+        raise ValueError("dataset snapshot hash mismatch")
     by_symbol: dict[str, list[Bar]] = {}
     by_symbol_start: dict[tuple[str, datetime], Bar] = {}
     for item in known_bars:
@@ -653,6 +716,15 @@ def evaluate_run(
                 signal.symbol, signal.bar_end, "expected_next_open_unresolved"
             ))
             continue
+        intervening_bar = any(
+            item.bar_start >= signal.bar_end and item.bar_start < entry_start
+            for item in by_symbol[signal.symbol]
+        )
+        if intervening_bar:
+            skipped.append(SkippedSignal(
+                signal.symbol, signal.bar_end, "expected_next_open_not_immediate"
+            ))
+            continue
         entry_bar = by_symbol_start.get((signal.symbol, entry_start))
         if entry_bar is None or entry_bar.available_at > manifest.as_of:
             skipped.append(SkippedSignal(
@@ -698,22 +770,26 @@ def evaluate_run(
 
         # The entry bar is deliberately excluded. It provides only the opening
         # price; its earlier/intrabar OHLC cannot also trigger an exit.
+        exit_candidates: list[tuple[datetime, datetime, Bar, str, Decimal]] = []
+        continuity_end = entry_bar.bar_end
+        # Validate market-time continuity first, but choose the earliest
+        # point-in-time observation among triggered bars below.
         for exit_bar in symbol_bars[entry_index + 1:]:
-            if exit_bar.bar_end > manifest.requested_end:
-                break
-            if exit_bar.available_at > manifest.as_of:
-                continue
             if (
-                exit_bar.bar_start != previous_end
-                and not symbol_gaps(previous_end, exit_bar.bar_start)
+                exit_bar.bar_start != continuity_end
+                and not symbol_gaps(continuity_end, exit_bar.bar_start)
             ):
                 skipped.append(SkippedSignal(
                     signal.symbol, signal.bar_end, "uncalendarized_exit_gap"
                 ))
                 blocked_by_gap = True
                 break
-            previous_end = exit_bar.bar_end
-
+            continuity_end = exit_bar.bar_end
+            if (
+                exit_bar.available_at > manifest.as_of
+                or exit_bar.available_at >= manifest.requested_end
+            ):
+                continue
             trigger = _exit_trigger(
                 exit_bar, direction=manifest.trade_spec.direction,
                 stop=stop, target=target,
@@ -721,6 +797,14 @@ def evaluate_run(
             if trigger is None:
                 continue
             reason, exit_reference = trigger
+            exit_candidates.append((
+                exit_bar.available_at, exit_bar.bar_end, exit_bar, reason, exit_reference
+            ))
+
+        if exit_candidates:
+            _, _, exit_bar, reason, exit_reference = min(
+                exit_candidates, key=lambda item: (item[0], item[1])
+            )
             exit_side: Literal["buy", "sell"] = "sell" if entry_side == "buy" else "buy"
             exit_fill, error = _fill(
                 symbol=signal.symbol, phase="exit", side=exit_side, bar=exit_bar,
@@ -732,9 +816,8 @@ def evaluate_run(
                 skipped.append(SkippedSignal(
                     signal.symbol, signal.bar_end, error or "exit_blocked"
                 ))
-                break
-            exit_reason = reason
-            break
+            else:
+                exit_reason = reason
 
         if exit_fill is None:
             open_cycles.append(OpenCycle(
@@ -783,6 +866,8 @@ class RunDeduplicator:
             old_hash, old_result = previous
             if old_hash != manifest.manifest_hash:
                 raise ValueError("run_id reused with a different manifest")
+            if old_result != result:
+                raise ValueError("run retry conflicts with the saved result")
             return old_result
         self._runs[manifest.run_id] = (manifest.manifest_hash, result)
         return result
