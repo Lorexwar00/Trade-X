@@ -236,6 +236,32 @@ def _continuous(
     return True
 
 
+def _continuous_suffix(
+    bars: Sequence[Bar],
+    interval: timedelta,
+    scheduled_gap: Callable[[datetime, datetime], bool] | None,
+) -> Sequence[Bar]:
+    """Return only the newest series segment with known bar continuity."""
+    if not bars or interval <= timedelta(0):
+        return ()
+    if bars[-1].bar_end - bars[-1].bar_start != interval:
+        return ()
+    start = len(bars) - 1
+    for index in range(len(bars) - 1, 0, -1):
+        previous, current = bars[index - 1], bars[index]
+        if (previous.bar_end - previous.bar_start != interval
+                or current.bar_end - current.bar_start != interval):
+            break
+        if current.bar_start == previous.bar_end:
+            start = index - 1
+            continue
+        if scheduled_gap is not None and scheduled_gap(previous.bar_end, current.bar_start):
+            start = index - 1
+            continue
+        break
+    return bars[start:]
+
+
 def _sma(values: Sequence[Decimal], length: int) -> Decimal:
     if length <= 0 or len(values) < length:
         raise ValueError("insufficient SMA observations")
@@ -353,10 +379,10 @@ def evaluate(
         oversold = _decimal(params["oversold"])  # type: ignore[arg-type]
         if len(closes) < period + 2:
             return None
-        window = series[-period - 2:]
-        if not _continuous(window, expected_interval, scheduled_gap):
+        continuous = _continuous_suffix(series, expected_interval, scheduled_gap)
+        if len(continuous) < period + 2:
             return None
-        rsi_series = _wilder_rsi(closes, period)
+        rsi_series = _wilder_rsi([bar.close for bar in continuous], period)
         if rsi_series[-2] is None or rsi_series[-1] is None:
             return None
         if not (rsi_series[-2] <= oversold and rsi_series[-1] > oversold):
