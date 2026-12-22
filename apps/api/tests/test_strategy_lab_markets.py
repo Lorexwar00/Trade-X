@@ -97,7 +97,7 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tick_size"):
             Instrument("XNAS:SYN", "XNAS", "SYN", None, AssetClass.EQUITY,
                        "USD", "America/New_York", Decimal("NaN"), Decimal("1"))
-        with self.assertRaisesRegex(ValueError, "positive ratio"):
+        with self.assertRaisesRegex(ValueError, "finite"):
             CorporateAction(CorporateActionKind.SPLIT, date(2026, 1, 1),
                             "bad-split", split_ratio=Decimal("NaN"))
 
