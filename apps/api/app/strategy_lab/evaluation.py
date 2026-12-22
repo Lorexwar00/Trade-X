@@ -1,0 +1,843 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import (
+    Context, Decimal, DivisionByZero, InvalidOperation, Overflow,
+    ROUND_HALF_EVEN, localcontext,
+)
+import hashlib
+import json
+import random
+from typing import Literal, Mapping, Sequence
+
+from app.strategy_lab.core import Bar, CostModel, Rule, Signal, StrategyVersion, evaluate
+
+
+D = Decimal
+_BPS = D("10000")
+_DECIMAL_CONTEXT = Context(prec=34, rounding=ROUND_HALF_EVEN)
+_DECIMAL_CONTEXT.traps[InvalidOperation] = True
+_DECIMAL_CONTEXT.traps[DivisionByZero] = True
+_DECIMAL_CONTEXT.traps[Overflow] = True
+
+
+def _utc(value: datetime) -> datetime:
+    if type(value) is not datetime or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("timestamp must be a timezone-aware datetime")
+    return value.astimezone(timezone.utc)
+
+
+def _decimal(value: object, name: str) -> Decimal:
+    # Integers are exact; bool and float are rejected even though bool is an int.
+    if type(value) is Decimal:
+        result = value
+    elif type(value) is int or type(value) is str:
+        try:
+            result = D(value)
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError(f"{name} must be a finite decimal") from exc
+    else:
+        raise ValueError(f"{name} must be Decimal, integer, or decimal text")
+    if not result.is_finite():
+        raise ValueError(f"{name} must be finite")
+    return result
+
+
+def _jsonable(value: object) -> object:
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, datetime):
+        return _utc(value).isoformat()
+    if isinstance(value, timedelta):
+        return value.total_seconds()
+    if isinstance(value, tuple):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): _jsonable(item)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+    return value
+
+
+def cost_model_hash(model: CostModel) -> str:
+    fields = (
+        model.buy_slippage_bps, model.sell_slippage_bps,
+        model.commission_per_unit, model.commission_bps,
+    )
+    normalized: list[str | None] = []
+    for index, value in enumerate(fields):
+        name = ("buy slippage", "sell slippage", "commission per unit", "commission bps")[index]
+        if value is None:
+            normalized.append(None)
+            continue
+        amount = _decimal(value, name)
+        if amount < 0:
+            raise ValueError(f"{name} must be non-negative")
+        normalized.append(str(amount))
+    if type(model.version) is not str or not model.version:
+        raise ValueError("cost model version is required")
+    raw = json.dumps(
+        {"version": model.version, "values": normalized},
+        sort_keys=True, separators=(",", ":"),
+    ).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _validate_bar(bar: Bar, expected_interval: timedelta) -> None:
+    # MarketBar subclasses Bar, so exact type equality is intentionally avoided.
+    if not isinstance(bar, Bar):
+        raise ValueError("dataset entries must be Bar instances")
+    if type(bar.symbol) is not str or not bar.symbol.strip():
+        raise ValueError("bar symbol is required")
+    for name in ("bar_start", "bar_end", "available_at"):
+        _utc(getattr(bar, name))
+    if bar.bar_end <= bar.bar_start or bar.available_at < bar.bar_end:
+        raise ValueError("invalid bar timestamps")
+    if bar.bar_end - bar.bar_start != expected_interval:
+        raise ValueError("bar interval differs from the frozen run cadence")
+    for name in ("open", "high", "low", "close"):
+        value = getattr(bar, name)
+        # Bar's core constructor normalizes some raw values. This validates the
+        # stored representation but cannot recover the input's original type.
+        if type(value) is not Decimal or not value.is_finite() or value <= 0:
+            raise ValueError(f"bar {name} must be a positive finite Decimal")
+    if bar.volume is not None and (type(bar.volume) is not int or bar.volume < 0):
+        raise ValueError("bar volume must be a non-negative integer or None")
+    if bar.low > min(bar.open, bar.close) or bar.high < max(bar.open, bar.close):
+        raise ValueError("inconsistent OHLC")
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarGap:
+    symbol: str
+    previous_bar_end: datetime
+    next_bar_start: datetime
+
+    def __post_init__(self) -> None:
+        if type(self.symbol) is not str or not self.symbol.strip():
+            raise ValueError("calendar gap symbol is required")
+        object.__setattr__(self, "previous_bar_end", _utc(self.previous_bar_end))
+        object.__setattr__(self, "next_bar_start", _utc(self.next_bar_start))
+        if self.previous_bar_end >= self.next_bar_start:
+            raise ValueError("calendar gap bounds must be increasing")
+
+
+@dataclass(frozen=True, slots=True)
+class TradeSpec:
+    direction: Literal["long", "short"]
+    quantity: Decimal
+    stop_distance: Decimal
+    target_distance: Decimal
+
+    def __post_init__(self) -> None:
+        if self.direction not in {"long", "short"}:
+            raise ValueError("direction must be long or short")
+        for name in ("quantity", "stop_distance", "target_distance"):
+            amount = _decimal(getattr(self, name), name)
+            if amount <= 0:
+                raise ValueError(f"{name} must be positive")
+            object.__setattr__(self, name, amount)
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionPolicy:
+    # Zero is explicit. None means unknown and blocks the affected fill.
+    spread_bps: Decimal | None
+    max_volume_participation: Decimal | None
+    max_entry_gap_bps: Decimal | None
+
+    def __post_init__(self) -> None:
+        for name in ("spread_bps", "max_volume_participation", "max_entry_gap_bps"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            amount = _decimal(value, name)
+            if amount < 0:
+                raise ValueError(f"{name} must be non-negative")
+            object.__setattr__(self, name, amount)
+        if (
+            self.max_volume_participation is not None
+            and self.max_volume_participation > 1
+        ):
+            raise ValueError("volume participation cannot exceed 1")
+
+
+@dataclass(frozen=True, slots=True)
+class RunManifest:
+    run_id: str
+    run_kind: Literal["backtest", "forward"]
+    strategy_version_id: str
+    strategy_version_hash: str
+    requested_start: datetime
+    requested_end: datetime
+    as_of: datetime
+    expected_interval: timedelta
+    dataset_revisions: tuple[tuple[str, str], ...]
+    calendar_version: str
+    calendar_gaps: tuple[CalendarGap, ...]
+    cost_model_version: str
+    cost_model_hash: str
+    execution_policy: ExecutionPolicy
+    trade_spec: TradeSpec
+    freeze_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("requested_start", "requested_end", "as_of"):
+            object.__setattr__(self, name, _utc(getattr(self, name)))
+        if self.freeze_at is not None:
+            object.__setattr__(self, "freeze_at", _utc(self.freeze_at))
+        if self.run_kind not in {"backtest", "forward"}:
+            raise ValueError("unsupported run kind")
+        if self.requested_start >= self.requested_end:
+            raise ValueError("requested interval must be non-empty")
+        if self.as_of < self.requested_end:
+            raise ValueError("as_of must cover the requested interval")
+        if type(self.expected_interval) is not timedelta or self.expected_interval <= timedelta(0):
+            raise ValueError("expected interval must be a positive timedelta")
+        for name in (
+            "run_id", "strategy_version_id", "strategy_version_hash",
+            "calendar_version", "cost_model_version", "cost_model_hash",
+        ):
+            if type(getattr(self, name)) is not str or not getattr(self, name):
+                raise ValueError(f"{name} is required")
+        if type(self.dataset_revisions) is not tuple:
+            raise ValueError("dataset revisions must be immutable")
+        if tuple(sorted(self.dataset_revisions)) != self.dataset_revisions:
+            raise ValueError("dataset revisions must be sorted")
+        if type(self.calendar_gaps) is not tuple:
+            raise ValueError("calendar gaps must be immutable")
+        gap_keys = tuple(
+            (gap.symbol, gap.previous_bar_end, gap.next_bar_start)
+            for gap in self.calendar_gaps
+        )
+        if tuple(sorted(gap_keys)) != gap_keys or len(set(gap_keys)) != len(gap_keys):
+            raise ValueError("calendar gaps must be sorted and unique")
+        if self.run_kind == "forward" and self.freeze_at is None:
+            raise ValueError("forward run requires freeze_at")
+
+    @property
+    def manifest_hash(self) -> str:
+        policy = self.execution_policy
+        spec = self.trade_spec
+        payload = {
+            "run_id": self.run_id,
+            "run_kind": self.run_kind,
+            "strategy_version_id": self.strategy_version_id,
+            "strategy_version_hash": self.strategy_version_hash,
+            "requested_start": self.requested_start,
+            "requested_end": self.requested_end,
+            "as_of": self.as_of,
+            "expected_interval": self.expected_interval,
+            "dataset_revisions": self.dataset_revisions,
+            "calendar_version": self.calendar_version,
+            "calendar_gaps": tuple(
+                (gap.symbol, gap.previous_bar_end, gap.next_bar_start)
+                for gap in self.calendar_gaps
+            ),
+            "cost_model_version": self.cost_model_version,
+            "cost_model_hash": self.cost_model_hash,
+            "execution_policy": (
+                policy.spread_bps,
+                policy.max_volume_participation,
+                policy.max_entry_gap_bps,
+            ),
+            "trade_spec": (
+                spec.direction, spec.quantity, spec.stop_distance, spec.target_distance,
+            ),
+            "freeze_at": self.freeze_at,
+        }
+        raw = json.dumps(
+            _jsonable(payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode()
+        return hashlib.sha256(raw).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class SimulatedFill:
+    symbol: str
+    phase: Literal["entry", "exit"]
+    side: Literal["buy", "sell"]
+    quantity: Decimal
+    reference_price: Decimal
+    spread_adjusted_reference: Decimal
+    fill_price: Decimal
+    commission: Decimal
+    fill_time: datetime
+    fill_bar_end: datetime
+    gap_bps: Decimal
+    timing: Literal["next_open", "intrabar_bar_end"]
+
+
+@dataclass(frozen=True, slots=True)
+class ClosedCycle:
+    symbol: str
+    direction: Literal["long", "short"]
+    entry: SimulatedFill
+    exit: SimulatedFill
+    stop_price: Decimal
+    target_price: Decimal
+    gross_pnl: Decimal
+    net_pnl: Decimal
+    exit_reason: Literal["stop", "target"]
+
+
+@dataclass(frozen=True, slots=True)
+class OpenCycle:
+    symbol: str
+    direction: Literal["long", "short"]
+    entry: SimulatedFill
+    stop_price: Decimal
+    target_price: Decimal
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedSignal:
+    symbol: str
+    signal_bar_end: datetime
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationResult:
+    run_id: str
+    manifest_hash: str
+    closed_cycles: tuple[ClosedCycle, ...]
+    open_cycles: tuple[OpenCycle, ...]
+    skipped: tuple[SkippedSignal, ...]
+    simulated_ledger_only: bool = True
+    limitations: tuple[str, ...] = (
+        "in-memory only",
+        "no account ledger or provider access",
+        "no FX, tick/lot, portfolio cash, or MTM accounting",
+        "OHLC stop/target ambiguity resolves stop-first",
+    )
+
+
+def _validate_cost_model(model: CostModel) -> None:
+    if not isinstance(model, CostModel):
+        raise ValueError("cost model must be a CostModel")
+    if type(model.version) is not str or not model.version:
+        raise ValueError("cost model version is required")
+    for name in (
+        "buy_slippage_bps", "sell_slippage_bps",
+        "commission_per_unit", "commission_bps",
+    ):
+        value = getattr(model, name)
+        if value is None:
+            continue
+        amount = _decimal(value, name)
+        if amount < 0:
+            raise ValueError(f"{name} must be non-negative")
+
+
+def _version_params(version: StrategyVersion) -> dict[str, object]:
+    result: dict[str, object] = {}
+    integer_keys = {
+        "lookback", "period", "range_minutes", "bar_minutes", "min_volume",
+        "impulse_bars", "flag_bars",
+    }
+    decimal_keys = {
+        "oversold", "min_impulse_pct", "max_retrace_pct",
+        "max_flag_volume_ratio", "breakout_volume_multiple",
+    }
+    datetime_keys = {"session_open", "session_end"}
+    for key, value in version.parameters:
+        if type(value) is not str:
+            raise ValueError("version parameters must be canonical strings")
+        if key in integer_keys:
+            parsed = int(value)
+            if str(parsed) != value:
+                raise ValueError(f"{key} must be a canonical integer")
+            result[key] = parsed
+        elif key in decimal_keys:
+            result[key] = _decimal(value, key)
+        elif key in datetime_keys:
+            result[key] = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        else:
+            raise ValueError(f"unsupported strategy parameter: {key}")
+    return result
+
+
+def deduplicate_bars(
+    bars: Sequence[Bar], *, expected_interval: timedelta,
+) -> tuple[Bar, ...]:
+    if not isinstance(bars, (list, tuple)):
+        raise ValueError("bars must be a list or tuple")
+    if type(expected_interval) is not timedelta or expected_interval <= timedelta(0):
+        raise ValueError("expected interval must be positive")
+    by_key: dict[tuple[str, datetime], Bar] = {}
+    for item in bars:
+        _validate_bar(item, expected_interval)
+        key = (item.symbol, item.bar_end)
+        previous = by_key.get(key)
+        if previous is not None and previous != item:
+            raise ValueError(f"conflicting duplicate bar: {key}")
+        by_key[key] = item
+
+    ordered = sorted(by_key.values(), key=lambda item: (item.symbol, item.bar_end))
+    previous_by_symbol: dict[str, Bar] = {}
+    for item in ordered:
+        previous = previous_by_symbol.get(item.symbol)
+        if previous is not None and item.bar_start < previous.bar_end:
+            raise ValueError("overlapping bars")
+        previous_by_symbol[item.symbol] = item
+    return tuple(sorted(ordered, key=lambda item: (item.bar_end, item.symbol)))
+
+
+def _fill(
+    *,
+    symbol: str,
+    phase: Literal["entry", "exit"],
+    side: Literal["buy", "sell"],
+    bar: Bar,
+    reference: Decimal,
+    gap_reference: Decimal,
+    quantity: Decimal,
+    policy: ExecutionPolicy,
+    cost_model: CostModel,
+    timing: Literal["next_open", "intrabar_bar_end"],
+) -> tuple[SimulatedFill | None, str | None]:
+    reference = _decimal(reference, "fill reference")
+    gap_reference = _decimal(gap_reference, "gap reference")
+    quantity = _decimal(quantity, "quantity")
+    if reference <= 0 or gap_reference <= 0 or quantity <= 0:
+        raise ValueError("fill inputs must be positive")
+    if policy.spread_bps is None:
+        return None, "spread_unmodeled"
+    if policy.max_volume_participation is None:
+        return None, "liquidity_unmodeled"
+    if bar.volume is None:
+        return None, "volume_unavailable"
+    if bar.volume == 0 or quantity > D(bar.volume) * policy.max_volume_participation:
+        return None, "liquidity_limit"
+
+    with localcontext(_DECIMAL_CONTEXT):
+        gap_bps = abs((reference - gap_reference) / gap_reference * _BPS)
+        if phase == "entry" and (
+            policy.max_entry_gap_bps is None
+            or gap_bps > policy.max_entry_gap_bps
+        ):
+            return None, "entry_gap_unmodeled_or_limit"
+
+        direction = D("1") if side == "buy" else D("-1")
+        spread_adjusted = reference + direction * reference * policy.spread_bps / (D("2") * _BPS)
+        # CostModel.apply uses a nested localcontext. The safe context above
+        # prevents caller-modified precision/traps from changing its result.
+        cost = cost_model.apply(side, spread_adjusted, quantity)
+        if cost.status != "valid" or cost.fill_price is None or cost.commission is None:
+            return None, "cost_model_unmodeled"
+        fill_price = _decimal(cost.fill_price, "fill price")
+        commission = _decimal(cost.commission, "commission")
+        if fill_price <= 0 or commission < 0:
+            raise ValueError("invalid computed fill or commission")
+
+    fill_time = bar.bar_start if timing == "next_open" else bar.bar_end
+    return SimulatedFill(
+        symbol, phase, side, quantity, reference, spread_adjusted,
+        fill_price, commission, fill_time, bar.bar_end, gap_bps, timing,
+    ), None
+
+
+def _stop_target(entry_price: Decimal, spec: TradeSpec) -> tuple[Decimal, Decimal]:
+    with localcontext(_DECIMAL_CONTEXT):
+        if spec.direction == "long":
+            stop, target = entry_price - spec.stop_distance, entry_price + spec.target_distance
+        else:
+            stop, target = entry_price + spec.stop_distance, entry_price - spec.target_distance
+        if min(stop, target) <= 0:
+            raise ValueError("stop or target is non-positive")
+        return stop, target
+
+
+def _exit_trigger(
+    item: Bar, *, direction: str, stop: Decimal, target: Decimal,
+) -> tuple[Literal["stop", "target"], Decimal] | None:
+    # Stop first if one OHLC candle touches both stop and target.
+    if direction == "long":
+        stop_hit = item.open <= stop or item.low <= stop
+        target_hit = item.open >= target or item.high >= target
+        if stop_hit:
+            return "stop", item.open if item.open <= stop else stop
+        if target_hit:
+            return "target", target
+    else:
+        stop_hit = item.open >= stop or item.high >= stop
+        target_hit = item.open <= target or item.low <= target
+        if stop_hit:
+            return "stop", item.open if item.open >= stop else stop
+        if target_hit:
+            return "target", target
+    return None
+
+
+def evaluate_run(
+    manifest: RunManifest,
+    version: StrategyVersion,
+    bars: Sequence[Bar],
+    cost_model: CostModel,
+    *,
+    expected_next_open: Mapping[tuple[str, datetime], datetime],
+    active_version_id: str | None = None,
+) -> EvaluationResult:
+    if not isinstance(manifest, RunManifest) or not isinstance(version, StrategyVersion):
+        raise ValueError("manifest and version types are invalid")
+    _validate_cost_model(cost_model)
+    if manifest.strategy_version_id != version.version_id:
+        raise ValueError("manifest/version mismatch")
+    if manifest.strategy_version_hash != version.content_hash:
+        raise ValueError("manifest/version hash mismatch")
+    if manifest.cost_model_version != cost_model.version:
+        raise ValueError("manifest/cost version mismatch")
+    if manifest.cost_model_hash != cost_model_hash(cost_model):
+        raise ValueError("manifest/cost hash mismatch")
+
+    if manifest.run_kind == "forward":
+        if manifest.freeze_at is None or version.created_at > manifest.freeze_at:
+            raise ValueError("forward run requires a pre-freeze version")
+        if active_version_id != version.version_id:
+            raise ValueError("forward run must use the active version")
+
+    # Filter by the frozen snapshot first; post-snapshot revisions are invisible.
+    snapshot = tuple(item for item in bars if _utc(item.available_at) <= manifest.as_of)
+    known_bars = deduplicate_bars(snapshot, expected_interval=manifest.expected_interval)
+    by_symbol: dict[str, list[Bar]] = {}
+    by_symbol_start: dict[tuple[str, datetime], Bar] = {}
+    for item in known_bars:
+        by_symbol.setdefault(item.symbol, []).append(item)
+        by_symbol_start[(item.symbol, item.bar_start)] = item
+
+    params = _version_params(version)
+    allowed_gaps = {
+        (gap.symbol, gap.previous_bar_end, gap.next_bar_start)
+        for gap in manifest.calendar_gaps
+    }
+
+    def gap_for(symbol: str):
+        return lambda previous_end, next_start: (
+            symbol, _utc(previous_end), _utc(next_start)
+        ) in allowed_gaps
+
+    next_open = {
+        (symbol, _utc(signal_end)): _utc(open_time)
+        for (symbol, signal_end), open_time in expected_next_open.items()
+    }
+
+    closed: list[ClosedCycle] = []
+    open_cycles: list[OpenCycle] = []
+    skipped: list[SkippedSignal] = []
+    seen_signals: set[tuple[str, datetime, str]] = set()
+    busy_until: dict[str, datetime] = {}
+
+    for decision_bar in known_bars:
+        decision_time = decision_bar.bar_end
+        if not (manifest.requested_start <= decision_time < manifest.requested_end):
+            continue
+        if manifest.run_kind == "forward":
+            # Historical bars may warm indicators; decisions and fills must be
+            # from data newly available after the freeze.
+            if decision_time <= manifest.freeze_at:
+                continue
+            if decision_bar.available_at <= manifest.freeze_at:
+                skipped.append(SkippedSignal(
+                    decision_bar.symbol, decision_time, "forward_bar_not_new_since_freeze"
+                ))
+                continue
+        if decision_bar.available_at > decision_time:
+            skipped.append(SkippedSignal(
+                decision_bar.symbol, decision_time, "bar_unavailable_at_decision"
+            ))
+            continue
+        if busy_until.get(
+            decision_bar.symbol, datetime.min.replace(tzinfo=timezone.utc)
+        ) > decision_time:
+            continue
+
+        symbol_gaps = gap_for(decision_bar.symbol)
+        try:
+            signal = evaluate(
+                version.rule,
+                by_symbol[decision_bar.symbol],
+                symbol=decision_bar.symbol,
+                as_of=decision_time,
+                expected_bar_end=decision_bar.bar_end,
+                expected_interval=manifest.expected_interval,
+                params=params,
+                scheduled_gap=symbol_gaps,
+            )
+        except (InvalidOperation, DivisionByZero, Overflow):
+            skipped.append(SkippedSignal(
+                decision_bar.symbol, decision_time, "decimal_evaluation_error"
+            ))
+            continue
+        if signal is None:
+            continue
+
+        signal_key = (signal.symbol, signal.bar_end, signal.rule.value)
+        if signal_key in seen_signals:
+            continue
+        seen_signals.add(signal_key)
+
+        entry_start = next_open.get((signal.symbol, signal.bar_end))
+        if entry_start is None or entry_start <= signal.bar_end:
+            skipped.append(SkippedSignal(
+                signal.symbol, signal.bar_end, "expected_next_open_unresolved"
+            ))
+            continue
+        entry_bar = by_symbol_start.get((signal.symbol, entry_start))
+        if entry_bar is None or entry_bar.available_at > manifest.as_of:
+            skipped.append(SkippedSignal(
+                signal.symbol, signal.bar_end, "expected_open_missing_or_stale"
+            ))
+            continue
+        if entry_bar.bar_start >= manifest.requested_end:
+            skipped.append(SkippedSignal(
+                signal.symbol, signal.bar_end, "next_open_outside_window"
+            ))
+            continue
+        if (
+            manifest.run_kind == "forward"
+            and entry_bar.available_at <= manifest.freeze_at
+        ):
+            skipped.append(SkippedSignal(
+                signal.symbol, signal.bar_end, "forward_entry_data_not_new_since_freeze"
+            ))
+            continue
+
+        entry_side: Literal["buy", "sell"] = (
+            "buy" if manifest.trade_spec.direction == "long" else "sell"
+        )
+        entry_fill, error = _fill(
+            symbol=signal.symbol, phase="entry", side=entry_side, bar=entry_bar,
+            reference=entry_bar.open, gap_reference=decision_bar.close,
+            quantity=manifest.trade_spec.quantity, policy=manifest.execution_policy,
+            cost_model=cost_model, timing="next_open",
+        )
+        if entry_fill is None:
+            skipped.append(SkippedSignal(
+                signal.symbol, signal.bar_end, error or "entry_blocked"
+            ))
+            continue
+
+        stop, target = _stop_target(entry_fill.fill_price, manifest.trade_spec)
+        symbol_bars = by_symbol[signal.symbol]
+        entry_index = symbol_bars.index(entry_bar)
+        exit_fill: SimulatedFill | None = None
+        exit_reason: Literal["stop", "target"] | None = None
+        exit_bar_end: datetime | None = None
+        previous_end = entry_bar.bar_end
+        blocked_by_gap = False
+
+        # The entry bar is deliberately excluded. It provides only the opening
+        # price; its earlier/intrabar OHLC cannot also trigger an exit.
+        for exit_bar in symbol_bars[entry_index + 1:]:
+            if exit_bar.bar_end > manifest.requested_end:
+                break
+            if exit_bar.available_at > manifest.as_of:
+                continue
+            if (
+                exit_bar.bar_start != previous_end
+                and not symbol_gaps(previous_end, exit_bar.bar_start)
+            ):
+                skipped.append(SkippedSignal(
+                    signal.symbol, signal.bar_end, "uncalendarized_exit_gap"
+                ))
+                blocked_by_gap = True
+                break
+            previous_end = exit_bar.bar_end
+
+            trigger = _exit_trigger(
+                exit_bar, direction=manifest.trade_spec.direction,
+                stop=stop, target=target,
+            )
+            if trigger is None:
+                continue
+            reason, exit_reference = trigger
+            exit_side: Literal["buy", "sell"] = "sell" if entry_side == "buy" else "buy"
+            exit_fill, error = _fill(
+                symbol=signal.symbol, phase="exit", side=exit_side, bar=exit_bar,
+                reference=exit_reference, gap_reference=entry_fill.fill_price,
+                quantity=manifest.trade_spec.quantity, policy=manifest.execution_policy,
+                cost_model=cost_model, timing="intrabar_bar_end",
+            )
+            if exit_fill is None:
+                skipped.append(SkippedSignal(
+                    signal.symbol, signal.bar_end, error or "exit_blocked"
+                ))
+                break
+            exit_reason = reason
+            exit_bar_end = exit_bar.bar_end
+            break
+
+        if exit_fill is None:
+            open_cycles.append(OpenCycle(
+                signal.symbol, manifest.trade_spec.direction, entry_fill,
+                stop, target,
+                "uncalendarized gap" if blocked_by_gap
+                else "no modeled exit in requested window",
+            ))
+            busy_until[signal.symbol] = manifest.requested_end
+            continue
+
+        with localcontext(_DECIMAL_CONTEXT):
+            if manifest.trade_spec.direction == "long":
+                gross = (
+                    exit_fill.fill_price - entry_fill.fill_price
+                ) * manifest.trade_spec.quantity
+            else:
+                gross = (
+                    entry_fill.fill_price - exit_fill.fill_price
+                ) * manifest.trade_spec.quantity
+            net = gross - entry_fill.commission - exit_fill.commission
+
+        closed.append(ClosedCycle(
+            signal.symbol, manifest.trade_spec.direction, entry_fill, exit_fill,
+            stop, target, gross, net, exit_reason or "stop",
+        ))
+        busy_until[signal.symbol] = exit_bar_end or exit_fill.fill_bar_end
+
+    return EvaluationResult(
+        manifest.run_id, manifest.manifest_hash,
+        tuple(closed), tuple(open_cycles), tuple(skipped),
+    )
+
+
+@dataclass
+class RunDeduplicator:
+    _runs: dict[str, tuple[str, EvaluationResult]] = field(default_factory=dict)
+
+    def commit(self, manifest: RunManifest, result: EvaluationResult) -> EvaluationResult:
+        previous = self._runs.get(manifest.run_id)
+        if previous is not None:
+            old_hash, old_result = previous
+            if old_hash != manifest.manifest_hash:
+                raise ValueError("run_id reused with a different manifest")
+            return old_result
+        self._runs[manifest.run_id] = (manifest.manifest_hash, result)
+        return result
+
+
+@dataclass
+class ForwardCheckpointStore:
+    """Single-process scaffold; production needs DB uniqueness and locking."""
+
+    _windows: dict[tuple[str, str, str], str] = field(default_factory=dict)
+
+    def record(
+        self, *, strategy_id: str, version_id: str, active_version_id: str,
+        stable_window_key: str, result_hash: str,
+    ) -> bool:
+        if version_id != active_version_id:
+            raise ValueError("checkpoint version is not active")
+        key = (strategy_id, version_id, stable_window_key)
+        previous = self._windows.get(key)
+        if previous is not None:
+            if previous != result_hash:
+                raise ValueError("forward retry conflicts with saved result")
+            return False
+        self._windows[key] = result_hash
+        return True
+
+
+@dataclass(frozen=True, slots=True)
+class WalkForwardWindow:
+    train_start: datetime
+    train_end: datetime
+    test_start: datetime
+    test_end: datetime
+    dependent: bool
+
+
+def walk_forward_windows(
+    start: datetime, end: datetime, *,
+    train: timedelta, test: timedelta, step: timedelta,
+) -> tuple[WalkForwardWindow, ...]:
+    start, end = _utc(start), _utc(end)
+    if type(train) is not timedelta or type(test) is not timedelta or type(step) is not timedelta:
+        raise ValueError("walk-forward durations must be timedeltas")
+    if min(train, test, step) <= timedelta(0) or start >= end:
+        raise ValueError("invalid walk-forward bounds")
+    windows = []
+    test_start = start + train
+    while test_start + test <= end:
+        windows.append(WalkForwardWindow(
+            start, test_start, test_start, test_start + test, step < test
+        ))
+        test_start += step
+    return tuple(windows)
+
+
+def bootstrap_mean(
+    outcomes: Sequence[Decimal], *, seed: int, iterations: int,
+) -> tuple[Decimal, ...]:
+    if type(seed) is not int or type(iterations) is not int or iterations <= 0:
+        raise ValueError("seed must be int and iterations positive")
+    values = tuple(_decimal(item, "outcome") for item in outcomes)
+    if not values:
+        raise ValueError("outcomes are required")
+    rng = random.Random(seed)
+    means = []
+    with localcontext(_DECIMAL_CONTEXT):
+        for _ in range(iterations):
+            sample = [values[rng.randrange(len(values))] for _ in values]
+            means.append(sum(sample, D("0")) / D(len(sample)))
+    return tuple(means)
+
+
+@dataclass(frozen=True, slots=True)
+class ContextObservation:
+    version_id: str
+    available_at: datetime
+    month: str
+    session: str
+    market: str
+    regime: str
+    net_realized_pnl: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class ContextEvidence:
+    month: str
+    session: str
+    market: str
+    regime: str
+    sample_count: int
+    mean: Decimal
+    standard_error: Decimal | None
+    limited_sample: bool
+
+
+def contextual_evidence(
+    observations: Sequence[ContextObservation], *, version_id: str, as_of: datetime,
+) -> tuple[ContextEvidence, ...]:
+    cutoff = _utc(as_of)
+    groups: dict[tuple[str, str, str, str], list[Decimal]] = {}
+    for item in observations:
+        if not isinstance(item, ContextObservation):
+            raise ValueError("invalid context observation")
+        available = _utc(item.available_at)
+        if item.version_id != version_id or available > cutoff:
+            continue
+        if any(type(value) is not str or not value for value in (
+            item.month, item.session, item.market, item.regime
+        )):
+            raise ValueError("context labels must be non-empty text")
+        groups.setdefault(
+            (item.month, item.session, item.market, item.regime), []
+        ).append(_decimal(item.net_realized_pnl, "context P&L"))
+
+    evidence = []
+    with localcontext(_DECIMAL_CONTEXT):
+        for key in sorted(groups):
+            values = groups[key]
+            count = len(values)
+            mean = sum(values, D("0")) / D(count)
+            if count < 2:
+                stderr = None
+            else:
+                variance = sum((value - mean) ** 2 for value in values) / D(count - 1)
+                stderr = variance.sqrt() / D(count).sqrt()
+            evidence.append(ContextEvidence(*key, count, mean, stderr, count < 2))
+    return tuple(evidence)
