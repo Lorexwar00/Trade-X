@@ -765,31 +765,28 @@ def evaluate_run(
         entry_index = symbol_bars.index(entry_bar)
         exit_fill: SimulatedFill | None = None
         exit_reason: Literal["stop", "target"] | None = None
-        previous_end = entry_bar.bar_end
         blocked_by_gap = False
 
         # The entry bar is deliberately excluded. It provides only the opening
         # price; its earlier/intrabar OHLC cannot also trigger an exit.
         exit_candidates: list[tuple[datetime, datetime, Bar, str, Decimal]] = []
         continuity_end = entry_bar.bar_end
-        # Validate market-time continuity first, but choose the earliest
-        # point-in-time observation among triggered bars below.
+        gap_observed_at: datetime | None = None
+        # Validate only bars whose availability lies inside the run window.
+        # A later uncalendarized gap cannot contaminate an exit already known.
         for exit_bar in symbol_bars[entry_index + 1:]:
-            if (
-                exit_bar.bar_start != continuity_end
-                and not symbol_gaps(continuity_end, exit_bar.bar_start)
-            ):
-                skipped.append(SkippedSignal(
-                    signal.symbol, signal.bar_end, "uncalendarized_exit_gap"
-                ))
-                blocked_by_gap = True
-                break
-            continuity_end = exit_bar.bar_end
             if (
                 exit_bar.available_at > manifest.as_of
                 or exit_bar.available_at >= manifest.requested_end
             ):
                 continue
+            if (
+                exit_bar.bar_start != continuity_end
+                and not symbol_gaps(continuity_end, exit_bar.bar_start)
+            ):
+                gap_observed_at = exit_bar.available_at
+                break
+            continuity_end = exit_bar.bar_end
             trigger = _exit_trigger(
                 exit_bar, direction=manifest.trade_spec.direction,
                 stop=stop, target=target,
@@ -801,10 +798,18 @@ def evaluate_run(
                 exit_bar.available_at, exit_bar.bar_end, exit_bar, reason, exit_reference
             ))
 
-        if exit_candidates:
-            _, _, exit_bar, reason, exit_reference = min(
-                exit_candidates, key=lambda item: (item[0], item[1])
-            )
+        earliest_exit = min(exit_candidates, key=lambda item: (item[0], item[1])) if exit_candidates else None
+        if gap_observed_at is not None and (
+            earliest_exit is None or earliest_exit[0] >= gap_observed_at
+        ):
+            skipped.append(SkippedSignal(
+                signal.symbol, signal.bar_end, "uncalendarized_exit_gap"
+            ))
+            blocked_by_gap = True
+            earliest_exit = None
+
+        if earliest_exit is not None:
+            _, _, exit_bar, reason, exit_reference = earliest_exit
             exit_side: Literal["buy", "sell"] = "sell" if entry_side == "buy" else "buy"
             exit_fill, error = _fill(
                 symbol=signal.symbol, phase="exit", side=exit_side, bar=exit_bar,
