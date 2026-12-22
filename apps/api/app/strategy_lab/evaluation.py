@@ -143,10 +143,12 @@ class TradeSpec:
 
 @dataclass(frozen=True, slots=True)
 class ExecutionPolicy:
-    # Zero is explicit. None means unknown and blocks the affected fill.
+    # Open fills cannot use the completed bar's future total volume. The explicit
+    # assumption below means the requested quantity is fully filled at that open.
     spread_bps: Decimal | None
     max_volume_participation: Decimal | None
     max_entry_gap_bps: Decimal | None
+    open_fill_assumption: Literal["quantity_fully_filled"] | None = None
 
     def __post_init__(self) -> None:
         for name in ("spread_bps", "max_volume_participation", "max_entry_gap_bps"):
@@ -162,6 +164,11 @@ class ExecutionPolicy:
             and self.max_volume_participation > 1
         ):
             raise ValueError("volume participation cannot exceed 1")
+        if self.open_fill_assumption is not None and (
+            type(self.open_fill_assumption) is not str
+            or self.open_fill_assumption != "quantity_fully_filled"
+        ):
+            raise ValueError("unsupported open fill liquidity assumption")
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +188,7 @@ class RunManifest:
     cost_model_hash: str
     execution_policy: ExecutionPolicy
     trade_spec: TradeSpec
+    expected_next_opens: tuple[tuple[str, datetime, datetime], ...]
     freeze_at: datetime | None = None
 
     def __post_init__(self) -> None:
@@ -204,16 +212,52 @@ class RunManifest:
                 raise ValueError(f"{name} is required")
         if type(self.dataset_revisions) is not tuple:
             raise ValueError("dataset revisions must be immutable")
-        if tuple(sorted(self.dataset_revisions)) != self.dataset_revisions:
-            raise ValueError("dataset revisions must be sorted")
+        if any(
+            type(item) is not tuple or len(item) != 2
+            or type(item[0]) is not str or not item[0]
+            or type(item[1]) is not str or not item[1]
+            for item in self.dataset_revisions
+        ):
+            raise ValueError("dataset revisions must contain immutable string pairs")
+        if (
+            tuple(sorted(self.dataset_revisions)) != self.dataset_revisions
+            or len(set(self.dataset_revisions)) != len(self.dataset_revisions)
+        ):
+            raise ValueError("dataset revisions must be sorted and unique")
         if type(self.calendar_gaps) is not tuple:
             raise ValueError("calendar gaps must be immutable")
+        if any(type(gap) is not CalendarGap for gap in self.calendar_gaps):
+            raise ValueError("calendar gaps must contain CalendarGap values")
         gap_keys = tuple(
             (gap.symbol, gap.previous_bar_end, gap.next_bar_start)
             for gap in self.calendar_gaps
         )
         if tuple(sorted(gap_keys)) != gap_keys or len(set(gap_keys)) != len(gap_keys):
             raise ValueError("calendar gaps must be sorted and unique")
+        if type(self.execution_policy) is not ExecutionPolicy or type(self.trade_spec) is not TradeSpec:
+            raise ValueError("execution policy and trade spec must be immutable declared values")
+        if type(self.expected_next_opens) is not tuple:
+            raise ValueError("expected next opens must be immutable")
+        normalized_next: list[tuple[str, datetime, datetime]] = []
+        for item in self.expected_next_opens:
+            if type(item) is not tuple or len(item) != 3:
+                raise ValueError("expected next opens must be immutable triples")
+            symbol, signal_end, open_start = item
+            if type(symbol) is not str or not symbol.strip():
+                raise ValueError("expected next-open symbol is required")
+            signal_end = _utc(signal_end)
+            open_start = _utc(open_start)
+            if open_start < signal_end:
+                raise ValueError("expected next open cannot precede the signal close")
+            normalized_next.append((symbol, signal_end, open_start))
+        frozen_next = tuple(normalized_next)
+        next_keys = tuple((item[0], item[1]) for item in frozen_next)
+        if (
+            tuple(sorted(frozen_next)) != frozen_next
+            or len(set(next_keys)) != len(next_keys)
+        ):
+            raise ValueError("expected next opens must be sorted and unique")
+        object.__setattr__(self, "expected_next_opens", frozen_next)
         if self.run_kind == "forward" and self.freeze_at is None:
             raise ValueError("forward run requires freeze_at")
 
@@ -242,7 +286,9 @@ class RunManifest:
                 policy.spread_bps,
                 policy.max_volume_participation,
                 policy.max_entry_gap_bps,
+                policy.open_fill_assumption,
             ),
+            "expected_next_opens": self.expected_next_opens,
             "trade_spec": (
                 spec.direction, spec.quantity, spec.stop_distance, spec.target_distance,
             ),
@@ -267,7 +313,7 @@ class SimulatedFill:
     fill_time: datetime
     fill_bar_end: datetime
     gap_bps: Decimal
-    timing: Literal["next_open", "intrabar_bar_end"]
+    timing: Literal["next_open", "bar_available"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,7 +444,7 @@ def _fill(
     quantity: Decimal,
     policy: ExecutionPolicy,
     cost_model: CostModel,
-    timing: Literal["next_open", "intrabar_bar_end"],
+    timing: Literal["next_open", "bar_available"],
 ) -> tuple[SimulatedFill | None, str | None]:
     reference = _decimal(reference, "fill reference")
     gap_reference = _decimal(gap_reference, "gap reference")
@@ -407,12 +453,17 @@ def _fill(
         raise ValueError("fill inputs must be positive")
     if policy.spread_bps is None:
         return None, "spread_unmodeled"
-    if policy.max_volume_participation is None:
-        return None, "liquidity_unmodeled"
-    if bar.volume is None:
-        return None, "volume_unavailable"
-    if bar.volume == 0 or quantity > D(bar.volume) * policy.max_volume_participation:
-        return None, "liquidity_limit"
+    if timing == "next_open":
+        if policy.open_fill_assumption != "quantity_fully_filled":
+            return None, "open_liquidity_assumption_unmodeled"
+    else:
+        if policy.max_volume_participation is None:
+            return None, "liquidity_unmodeled"
+        if bar.volume is None:
+            return None, "volume_unavailable"
+        with localcontext(_DECIMAL_CONTEXT):
+            if bar.volume == 0 or quantity > D(bar.volume) * policy.max_volume_participation:
+                return None, "liquidity_limit"
 
     with localcontext(_DECIMAL_CONTEXT):
         gap_bps = abs((reference - gap_reference) / gap_reference * _BPS)
@@ -434,7 +485,7 @@ def _fill(
         if fill_price <= 0 or commission < 0:
             raise ValueError("invalid computed fill or commission")
 
-    fill_time = bar.bar_start if timing == "next_open" else bar.bar_end
+    fill_time = bar.bar_start if timing == "next_open" else bar.available_at
     return SimulatedFill(
         symbol, phase, side, quantity, reference, spread_adjusted,
         fill_price, commission, fill_time, bar.bar_end, gap_bps, timing,
@@ -457,18 +508,24 @@ def _exit_trigger(
 ) -> tuple[Literal["stop", "target"], Decimal] | None:
     # Stop first if one OHLC candle touches both stop and target.
     if direction == "long":
-        stop_hit = item.open <= stop or item.low <= stop
-        target_hit = item.open >= target or item.high >= target
-        if stop_hit:
-            return "stop", item.open if item.open <= stop else stop
-        if target_hit:
+        # A gap through a barrier is resolved at the open before later OHLC
+        # movement; stop-first applies only when intrabar ordering is unknown.
+        if item.open <= stop:
+            return "stop", item.open
+        if item.open >= target:
+            return "target", item.open
+        if item.low <= stop:
+            return "stop", stop
+        if item.high >= target:
             return "target", target
     else:
-        stop_hit = item.open >= stop or item.high >= stop
-        target_hit = item.open <= target or item.low <= target
-        if stop_hit:
-            return "stop", item.open if item.open >= stop else stop
-        if target_hit:
+        if item.open >= stop:
+            return "stop", item.open
+        if item.open <= target:
+            return "target", item.open
+        if item.high >= stop:
+            return "stop", stop
+        if item.low <= target:
             return "target", target
     return None
 
@@ -479,7 +536,7 @@ def evaluate_run(
     bars: Sequence[Bar],
     cost_model: CostModel,
     *,
-    expected_next_open: Mapping[tuple[str, datetime], datetime],
+    expected_next_open: Mapping[tuple[str, datetime], datetime] | None = None,
     active_version_id: str | None = None,
 ) -> EvaluationResult:
     if not isinstance(manifest, RunManifest) or not isinstance(version, StrategyVersion):
@@ -520,10 +577,20 @@ def evaluate_run(
             symbol, _utc(previous_end), _utc(next_start)
         ) in allowed_gaps
 
-    next_open = {
-        (symbol, _utc(signal_end)): _utc(open_time)
-        for (symbol, signal_end), open_time in expected_next_open.items()
+    frozen_next = {
+        (symbol, signal_end): open_start
+        for symbol, signal_end, open_start in manifest.expected_next_opens
     }
+    if expected_next_open is not None:
+        if not isinstance(expected_next_open, Mapping):
+            raise ValueError("expected next-open map must be a mapping")
+        provided_next = tuple(sorted(
+            (symbol, _utc(signal_end), _utc(open_start))
+            for (symbol, signal_end), open_start in expected_next_open.items()
+        ))
+        if provided_next != manifest.expected_next_opens:
+            raise ValueError("expected next-open map differs from the frozen manifest")
+    next_open = frozen_next
 
     closed: list[ClosedCycle] = []
     open_cycles: list[OpenCycle] = []
@@ -581,7 +648,7 @@ def evaluate_run(
         seen_signals.add(signal_key)
 
         entry_start = next_open.get((signal.symbol, signal.bar_end))
-        if entry_start is None or entry_start <= signal.bar_end:
+        if entry_start is None or entry_start < signal.bar_end:
             skipped.append(SkippedSignal(
                 signal.symbol, signal.bar_end, "expected_next_open_unresolved"
             ))
@@ -626,7 +693,6 @@ def evaluate_run(
         entry_index = symbol_bars.index(entry_bar)
         exit_fill: SimulatedFill | None = None
         exit_reason: Literal["stop", "target"] | None = None
-        exit_bar_end: datetime | None = None
         previous_end = entry_bar.bar_end
         blocked_by_gap = False
 
@@ -660,7 +726,7 @@ def evaluate_run(
                 symbol=signal.symbol, phase="exit", side=exit_side, bar=exit_bar,
                 reference=exit_reference, gap_reference=entry_fill.fill_price,
                 quantity=manifest.trade_spec.quantity, policy=manifest.execution_policy,
-                cost_model=cost_model, timing="intrabar_bar_end",
+                cost_model=cost_model, timing="bar_available",
             )
             if exit_fill is None:
                 skipped.append(SkippedSignal(
@@ -668,7 +734,6 @@ def evaluate_run(
                 ))
                 break
             exit_reason = reason
-            exit_bar_end = exit_bar.bar_end
             break
 
         if exit_fill is None:
@@ -696,7 +761,7 @@ def evaluate_run(
             signal.symbol, manifest.trade_spec.direction, entry_fill, exit_fill,
             stop, target, gross, net, exit_reason or "stop",
         ))
-        busy_until[signal.symbol] = exit_bar_end or exit_fill.fill_bar_end
+        busy_until[signal.symbol] = exit_fill.fill_time
 
     return EvaluationResult(
         manifest.run_id, manifest.manifest_hash,
@@ -709,6 +774,10 @@ class RunDeduplicator:
     _runs: dict[str, tuple[str, EvaluationResult]] = field(default_factory=dict)
 
     def commit(self, manifest: RunManifest, result: EvaluationResult) -> EvaluationResult:
+        if type(manifest) is not RunManifest or type(result) is not EvaluationResult:
+            raise ValueError("run commit requires declared manifest and result values")
+        if result.run_id != manifest.run_id or result.manifest_hash != manifest.manifest_hash:
+            raise ValueError("result identity does not match the frozen manifest")
         previous = self._runs.get(manifest.run_id)
         if previous is not None:
             old_hash, old_result = previous
