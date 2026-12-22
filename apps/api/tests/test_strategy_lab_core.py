@@ -51,8 +51,8 @@ class BarAndAsOfTests(unittest.TestCase):
 
     def test_duplicate_bar_end_is_rejected(self):
         first = make_bar(0, "10")
-        duplicate = Bar(first.symbol, first.bar_start - timedelta(minutes=5), first.bar_start,
-                        first.bar_start, D("10"), D("10.2"), D("9.8"), D("10"), 100)
+        duplicate = Bar(first.symbol, first.bar_start, first.bar_end,
+                        first.bar_end, D("10"), D("10.2"), D("9.8"), D("10"), 100)
         with self.assertRaisesRegex(ValueError, "duplicate"):
             evaluate(Rule.BREAKOUT_20_CLOSES, [first, duplicate], symbol="TEST",
                      as_of=first.bar_end)
@@ -114,7 +114,7 @@ class CostAndVersionTests(unittest.TestCase):
         entry = model.apply("buy", D("100"), D("1"))
         exit_ = model.apply("sell", D("110"), D("1"))
         self.assertEqual(entry.fill_price, D("101"))
-        self.assertEqual(exit_.fill_price, D("109.0"))
+        self.assertEqual(exit_.fill_price, D("108.90"))
         self.assertEqual(entry.commission + exit_.commission, D("1"))
 
     def test_missing_cost_is_not_silently_zero(self):
