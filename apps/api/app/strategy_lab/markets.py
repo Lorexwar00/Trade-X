@@ -7,6 +7,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import json
 import re
 
 from app.strategy_lab.core import Bar
@@ -390,7 +391,9 @@ def is_fresh_as_of(bar: MarketBar, *, as_of: datetime, max_age: timedelta) -> bo
         raise ValueError("max_age must be an explicit positive timedelta")
     if bar.available_at > cutoff:
         return False
-    return cutoff - bar.available_at <= max_age
+    # Freshness tracks the age of the observed market interval, not when it
+    # happened to be imported into this process.
+    return cutoff - bar.bar_end <= max_age
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,7 +416,7 @@ class AlpacaMarketDataContract:
     request_fields: tuple[str, ...] = (
         "timeframe", "start", "end", "limit", "sort", "feed", "adjustment", "page_token"
     )
-    response_fields: tuple[str, ...] = ("t", "o", "h", "l", "c", "v", "n", "vw")
+    response_fields: tuple[str, ...] = ("symbol", "t", "o", "h", "l", "c", "v", "n", "vw", "currency")
     pagination_response_field: str = "next_page_token"
     timestamp_mapping_verified: bool = False
 
@@ -421,19 +424,21 @@ class AlpacaMarketDataContract:
         reasons: list[str] = []
         if type(mic) is not str or not re.fullmatch(r"[A-Z0-9]{4}", mic):
             reasons.append("invalid_mic")
-        if not self.read_only:
+        elif mic not in MARKETS:
+            reasons.append("market_unknown")
+        if type(self.read_only) is not bool or self.read_only is not True:
             reasons.append("read_only_contract_required")
-        if self.provider_status is not GateState.APPROVED:
+        if type(self.provider_status) is not GateState or self.provider_status is not GateState.APPROVED:
             reasons.append("provider_status_unknown_or_unapproved")
-        if self.rights_status is not GateState.APPROVED:
+        if type(self.rights_status) is not GateState or self.rights_status is not GateState.APPROVED:
             reasons.append("data_rights_unknown_or_unapproved")
-        if not self.credentials_configured:
+        if type(self.credentials_configured) is not bool or not self.credentials_configured:
             reasons.append("credentials_not_configured")
-        if not self.network_enabled:
+        if type(self.network_enabled) is not bool or not self.network_enabled:
             reasons.append("network_disabled")
-        if not self.market_coverage_known:
+        if type(self.market_coverage_known) is not bool or not self.market_coverage_known:
             reasons.append("market_coverage_unknown")
-        if not self.timestamp_mapping_verified:
+        if type(self.timestamp_mapping_verified) is not bool or not self.timestamp_mapping_verified:
             reasons.append("timestamp_mapping_unverified")
         return AccessDecision(allowed=not reasons, reasons=tuple(reasons))
 
@@ -472,6 +477,10 @@ def normalize_alpaca_v2_payload(
         raise ValueError("provenance must be Provenance")
 
     if provenance.origin is DataOrigin.PROVIDER:
+        if provenance.verification is not Verification.VERIFIED:
+            raise PermissionError("provider payload provenance is unverified")
+        if provenance.rights is not GateState.APPROVED:
+            raise PermissionError("provider payload rights are not approved")
         decision = ALPACA_MARKET_DATA.authorize_read(instrument.mic)
         if not decision.allowed:
             raise PermissionError("provider payload denied: " + ",".join(decision.reasons))
@@ -483,6 +492,15 @@ def normalize_alpaca_v2_payload(
         if start_utc in availability:
             raise ValueError("duplicate availability bar_start after UTC normalization")
         availability[start_utc] = available_utc
+
+    payload_symbol = payload.get("symbol")
+    if type(payload_symbol) is not str or payload_symbol != instrument.symbol:
+        raise ValueError("payload symbol does not match the instrument")
+    payload_currency = payload.get("currency")
+    if payload_currency is not None and (
+        type(payload_currency) is not str or payload_currency != instrument.currency
+    ):
+        raise ValueError("payload currency does not match the instrument")
 
     raw_bars = payload.get("bars")
     token = payload.get("next_page_token")
@@ -519,13 +537,11 @@ def normalize_alpaca_v2_payload(
         if type(raw_volume) is not int or raw_volume < 0:
             raise ValueError("volume must be a non-negative integer")
         raw_trade_count = row.get("n")
-        if raw_trade_count is not None and (
-            type(raw_trade_count) is not int or raw_trade_count < 0
-        ):
-            raise ValueError("trade count must be a non-negative integer or None")
+        if type(raw_trade_count) is not int or raw_trade_count < 0:
+            raise ValueError("trade count must be a non-negative integer")
         raw_vwap = row.get("vw")
-        vwap = None if raw_vwap is None else _decimal(raw_vwap, "vwap")
-        if vwap is not None and vwap <= 0:
+        vwap = _decimal(raw_vwap, "vwap")
+        if vwap <= 0:
             raise ValueError("vwap must be positive")
 
         result.append(MarketBar(
@@ -553,3 +569,43 @@ def normalize_alpaca_v2_payload(
         if current.bar_start < previous.bar_end:
             raise ValueError("overlapping or duplicate provider bars")
     return tuple(result), token
+
+    
+
+def normalize_alpaca_v2_json(
+    payload_text: str,
+    instrument: Instrument,
+    *,
+    interval: timedelta,
+    available_at_by_start: Mapping[datetime, datetime],
+    feed: str,
+    adjustment: str,
+    provenance: Provenance,
+) -> tuple[tuple[MarketBar, ...], str | None]:
+    """Decode JSON with exact Decimal price fields, then use the same fail-closed parser."""
+    if type(payload_text) is not str:
+        raise ValueError("payload_text must be a JSON string")
+
+    def reject_constant(value: str) -> object:
+        raise ValueError(f"non-finite JSON number is not allowed: {value}")
+
+    try:
+        payload = json.loads(
+            payload_text,
+            parse_float=Decimal,
+            parse_int=int,
+            parse_constant=reject_constant,
+        )
+    except (json.JSONDecodeError, InvalidOperation, ValueError) as exc:
+        raise ValueError("invalid Alpaca-shaped JSON payload") from exc
+    if not isinstance(payload, Mapping):
+        raise ValueError("JSON payload must decode to an object")
+    return normalize_alpaca_v2_payload(
+        payload,
+        instrument,
+        interval=interval,
+        available_at_by_start=available_at_by_start,
+        feed=feed,
+        adjustment=adjustment,
+        provenance=provenance,
+    )
