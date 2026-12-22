@@ -1,6 +1,6 @@
 from dataclasses import FrozenInstanceError
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal as D, localcontext
+from decimal import Decimal as D, Inexact, localcontext
 import unittest
 
 from app.strategy_lab.core import Bar, CostModel, Rule, StrategyRegistry, StrategyVersion, evaluate
@@ -93,9 +93,11 @@ class BarAndAsOfTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             evaluate_last(Rule.BREAKOUT_20_CLOSES, [first, duplicate])
 
-    def test_unknown_parameter_is_rejected_even_when_series_is_empty(self):
+    def test_unknown_and_non_mapping_parameters_are_rejected_even_when_series_is_empty(self):
         with self.assertRaisesRegex(ValueError, "unknown"):
             evaluate_last(Rule.BREAKOUT_20_CLOSES, [], params={"lookbak": 20})
+        with self.assertRaisesRegex(ValueError, "mapping"):
+            evaluate_last(Rule.BREAKOUT_20_CLOSES, [], params=[])
 
 
 class RuleTests(unittest.TestCase):
@@ -133,7 +135,14 @@ class RuleTests(unittest.TestCase):
             high_precision = evaluate_last(
                 Rule.RSI_BOUNCE, bars, params={"period": 14, "oversold": D("30.237357")}
             )
+        with localcontext() as context:
+            context.prec = 8
+            context.traps[Inexact] = True
+            trapped_caller = evaluate_last(
+                Rule.RSI_BOUNCE, bars, params={"period": 14, "oversold": D("30.237357")}
+            )
         self.assertEqual(low_precision, high_precision)
+        self.assertEqual(low_precision, trapped_caller)
 
     def test_orb_requires_same_session_complete_range_and_closed_volume(self):
         bars = [
@@ -159,6 +168,32 @@ class RuleTests(unittest.TestCase):
             bars[2].bar_start + timedelta(minutes=20), D("10.6"), D("10.7"), D("10.2"), D("10.6"), 500,
         )
         self.assertIsNone(evaluate_last(Rule.ORB, bars[:2] + [long_breakout], params=params))
+
+    def test_orb_allows_later_breakout_after_complete_intermediate_bars(self):
+        range_bars = [
+            make_bar(0, "10", high="10.5", low="9.8", volume=100),
+            make_bar(1, "10", high="10.4", low="9.9", volume=120),
+        ]
+        intermediate = make_bar(2, "10", high="10.2", low="9.9", volume=200)
+        current = make_bar(3, "10.6", high="10.7", low="10.2", volume=500)
+        params = {
+            "session_open": range_bars[0].bar_start,
+            "session_end": T0 + timedelta(hours=6),
+            "range_minutes": 10,
+            "bar_minutes": 5,
+            "min_volume": 400,
+        }
+        signal = evaluate_last(Rule.ORB, range_bars + [intermediate, current], params=params)
+        self.assertIsNotNone(signal)
+        self.assertEqual(signal.bar_end, current.bar_end)
+
+    def test_rsi_uses_full_contiguous_wilder_history(self):
+        closes = [D(value) for value in ("10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "18", "17", "16", "16.3")]
+        bars = [make_bar(index, str(close)) for index, close in enumerate(closes)]
+        signal = evaluate_last(
+            Rule.RSI_BOUNCE, bars, params={"period": 3, "oversold": D("10")}
+        )
+        self.assertIsNone(signal)
 
     def test_orb_missing_volume_and_unknown_parameter_fail_closed(self):
         bars = [
