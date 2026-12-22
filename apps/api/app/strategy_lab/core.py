@@ -253,7 +253,7 @@ def _wilder_rsi(values: Sequence[Decimal], period: int) -> list[Decimal | None]:
     if len(values) <= period:
         return result
 
-    with localcontext() as ctx:
+    with localcontext(_decimal_context()) as ctx:
         ctx.prec = 34
         ctx.rounding = ROUND_HALF_EVEN
         changes = [values[index] - values[index - 1] for index in range(1, len(values))]
@@ -422,7 +422,7 @@ def evaluate(
         flag = series[-flag_bars - 1:-1]
         if any(bar.volume is None for bar in (*impulse, *flag)) or current.volume is None:
             return None
-        with localcontext() as ctx:
+        with localcontext(_decimal_context()) as ctx:
             ctx.prec = 34
             ctx.rounding = ROUND_HALF_EVEN
             impulse_start = impulse[0].close
@@ -493,7 +493,7 @@ class CostModel:
         if min(slippage, per_unit, commission_bps) < 0:
             raise ValueError("cost assumptions must be non-negative")
         direction = D("1") if side == "buy" else D("-1")
-        with localcontext() as ctx:
+        with localcontext(_decimal_context()) as ctx:
             ctx.prec = 34
             ctx.rounding = ROUND_HALF_EVEN
             fill_price = reference_price * (D("1") + direction * slippage / _BPS)
