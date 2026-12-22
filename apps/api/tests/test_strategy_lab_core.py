@@ -195,6 +195,16 @@ class RuleTests(unittest.TestCase):
         )
         self.assertIsNone(signal)
 
+    def test_rsi_discards_history_before_unknown_gap(self):
+        closes = [D(value) for value in ("10", "11", "12", "13", "14", "15", "16", "17", "18",
+                                          "19", "18", "17", "16", "16.3")]
+        indices = list(range(9)) + list(range(10, 15))  # index 9 is an unknown missing bar
+        bars = [make_bar(index, str(close)) for index, close in zip(indices, closes)]
+        signal = evaluate_last(
+            Rule.RSI_BOUNCE, bars, params={"period": 3, "oversold": D("35")}
+        )
+        self.assertIsNone(signal)
+
     def test_orb_missing_volume_and_unknown_parameter_fail_closed(self):
         bars = [
             make_bar(0, "10", high="10.5", low="9.8", volume=100),
