@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -23,6 +24,7 @@ from app.strategy_lab.markets import (
     Verification,
     is_fresh_as_of,
     is_market_open,
+    normalize_alpaca_v2_json,
     normalize_alpaca_v2_payload,
 )
 
@@ -148,6 +150,15 @@ class BarAndAvailabilityTests(unittest.TestCase):
         self.assertFalse(is_fresh_as_of(
             bar, as_of=bar.available_at - timedelta(seconds=1), max_age=timedelta(minutes=5)
         ))
+        old_bar = replace(
+            bar,
+            bar_start=bar.bar_start - timedelta(days=7),
+            bar_end=bar.bar_end - timedelta(days=7),
+        )
+        self.assertEqual(old_bar.available_at, bar.available_at)
+        self.assertFalse(is_fresh_as_of(
+            old_bar, as_of=bar.available_at, max_age=timedelta(minutes=5)
+        ))
 
     def test_core_evaluator_excludes_bar_before_available_at(self):
         earlier = [market_bar(index, "10") for index in range(20)]
@@ -178,6 +189,8 @@ class AlpacaContractTests(unittest.TestCase):
         start = datetime(2026, 7, 15, 13, 30, tzinfo=UTC)
         end = start + INTERVAL
         payload = {
+            "symbol": INSTRUMENT.symbol,
+            "currency": INSTRUMENT.currency,
             "bars": [{
                 "t": "2026-07-15T13:30:00Z",
                 "o": "10.00", "h": "10.50", "l": "9.90", "c": "10.25",
@@ -223,14 +236,64 @@ class AlpacaContractTests(unittest.TestCase):
                 feed="synthetic-fixture", adjustment="unverified", provenance=FIXTURE_PROVENANCE,
             )
 
+    def test_provider_gates_reject_malformed_flags_and_unknown_market(self):
+        approved = replace(
+            ALPACA_MARKET_DATA,
+            provider_status=GateState.APPROVED,
+            rights_status=GateState.APPROVED,
+            credentials_configured=True,
+            network_enabled=True,
+            market_coverage_known=True,
+            timestamp_mapping_verified=True,
+        )
+        malformed = replace(approved, read_only="false")
+        self.assertFalse(malformed.authorize_read("XNAS").allowed)
+        self.assertIn("read_only_contract_required", malformed.authorize_read("XNAS").reasons)
+        self.assertFalse(approved.authorize_read("ZZZZ").allowed)
+        self.assertIn("market_unknown", approved.authorize_read("ZZZZ").reasons)
+
+    def test_parser_binds_payload_symbol_and_currency_to_instrument(self):
+        base = {"symbol": INSTRUMENT.symbol, "bars": [], "next_page_token": None}
+        with self.assertRaisesRegex(ValueError, "symbol"):
+            normalize_alpaca_v2_payload(
+                {**base, "symbol": "OTHER"}, INSTRUMENT, interval=INTERVAL,
+                available_at_by_start={}, feed="fixture", adjustment="unverified",
+                provenance=FIXTURE_PROVENANCE,
+            )
+        with self.assertRaisesRegex(ValueError, "currency"):
+            normalize_alpaca_v2_payload(
+                {**base, "currency": "EUR"}, INSTRUMENT, interval=INTERVAL,
+                available_at_by_start={}, feed="fixture", adjustment="unverified",
+                provenance=FIXTURE_PROVENANCE,
+            )
+
+    def test_json_decoder_preserves_numeric_prices_as_decimal(self):
+        text = (
+            '{"symbol":"SYNUS","currency":"USD","bars":['
+            '{"t":"2026-07-15T13:30:00Z","o":10.00,"h":10.50,"l":9.90,'
+            '"c":10.25,"v":1200,"n":42,"vw":10.20}],'
+            '"next_page_token":null}'
+        )
+        start = datetime(2026, 7, 15, 13, 30, tzinfo=UTC)
+        bars, token = normalize_alpaca_v2_json(
+            text, INSTRUMENT, interval=INTERVAL,
+            available_at_by_start={start: start + INTERVAL},
+            feed="synthetic-json-fixture", adjustment="unverified",
+            provenance=FIXTURE_PROVENANCE,
+        )
+        self.assertEqual(bars[0].close, Decimal("10.25"))
+        self.assertIs(type(bars[0].close), Decimal)
+        self.assertEqual(bars[0].vwap, Decimal("10.20"))
+        self.assertIsNone(token)
+
     def test_provider_payload_is_denied_without_rights_and_verified_contract(self):
         provider = Provenance(
             "alpaca:unverified-fixture", DataOrigin.PROVIDER,
             Verification.UNVERIFIED, GateState.UNKNOWN, live=False,
         )
-        with self.assertRaisesRegex(PermissionError, "data_rights_unknown"):
+        with self.assertRaisesRegex(PermissionError, "provenance is unverified"):
             normalize_alpaca_v2_payload(
-                {"bars": [], "next_page_token": None},
+                {"symbol": INSTRUMENT.symbol, "bars": [], "next_page_token": None},
                 INSTRUMENT, interval=INTERVAL, available_at_by_start={},
                 feed="unknown", adjustment="unknown", provenance=provider,
             )
