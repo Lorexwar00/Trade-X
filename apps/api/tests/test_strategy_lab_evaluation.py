@@ -1,10 +1,11 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal as D
+from decimal import Decimal as D, localcontext
 import unittest
 
 from app.strategy_lab.core import Bar, CostModel, Rule, StrategyVersion
 from app.strategy_lab.evaluation import (
-    ContextObservation, ExecutionPolicy, ForwardCheckpointStore,
+    ContextObservation, EvaluationResult, ExecutionPolicy, ForwardCheckpointStore,
     RunDeduplicator, RunManifest, TradeSpec, bootstrap_mean, contextual_evidence,
     cost_model_hash, deduplicate_bars, evaluate_run, walk_forward_windows,
 )
@@ -43,6 +44,7 @@ def make_fixture(
     cost_model: CostModel | None = None,
     run_kind: str = "backtest",
     freeze_at: datetime | None = None,
+    exit_delay_seconds: int = 0,
 ):
     version = StrategyVersion(
         version_id="v1", strategy_id="s1", version_number=1,
@@ -59,9 +61,15 @@ def make_fixture(
         bars.append(entry_bar)
     if gap_after_entry:
         # This missing interval is intentionally absent from the calendar fixture.
-        bars.append(bar(23, "11", exit_high, exit_low, "10.8"))
+        bars.append(bar(
+            23, "11", exit_high, exit_low, "10.8",
+            delay_seconds=exit_delay_seconds,
+        ))
     else:
-        bars.append(bar(22, "11", exit_high, exit_low, "10.8"))
+        bars.append(bar(
+            22, "11", exit_high, exit_low, "10.8",
+            delay_seconds=exit_delay_seconds,
+        ))
 
     costs = cost_model or CostModel(
         "cost-v1", D("0"), D("0"), D("0.5"), D("0")
@@ -85,11 +93,13 @@ def make_fixture(
             spread_bps=D("0"),
             max_volume_participation=D("1"),
             max_entry_gap_bps=D("1000"),
+            open_fill_assumption="quantity_fully_filled",
         ),
         trade_spec=TradeSpec(
             direction=direction, quantity=D("1"),
             stop_distance=D("0.5"), target_distance=D("1"),
         ),
+        expected_next_opens=(("TEST", bars[20].bar_end, entry_bar.bar_start),),
         freeze_at=freeze_at,
     )
     expected = {("TEST", bars[20].bar_end): entry_bar.bar_start}
@@ -135,6 +145,7 @@ class EvaluationTests(unittest.TestCase):
 
     def test_missing_expected_open_skips_entry(self):
         manifest, version, bars, costs, _ = make_fixture(omit_entry=True)
+        manifest = replace(manifest, expected_next_opens=())
         result = evaluate_run(manifest, version, bars, costs, expected_next_open={})
         self.assertFalse(result.closed_cycles)
         self.assertTrue(any(x.reason == "expected_next_open_unresolved" for x in result.skipped))
@@ -207,12 +218,78 @@ class EvaluationTests(unittest.TestCase):
         )
         self.assertTrue(result.simulated_ledger_only)
 
+    def test_open_fill_does_not_consult_completed_entry_bar_volume(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        baseline = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
+        changed = list(bars)
+        changed[21] = bar(21, "11", "11.2", "10.8", "11", volume=None)
+        result = evaluate_run(manifest, version, changed, costs, expected_next_open=expected)
+        self.assertEqual(result, baseline)
+        self.assertTrue(result.closed_cycles)
+
+    def test_open_fill_requires_a_declared_full_quantity_assumption(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        manifest = replace(
+            manifest,
+            execution_policy=ExecutionPolicy(D("0"), D("1"), D("1000")),
+        )
+        result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
+        self.assertTrue(any(
+            item.reason == "open_liquidity_assumption_unmodeled"
+            for item in result.skipped
+        ))
+        self.assertFalse(result.closed_cycles)
+
+    def test_delayed_exit_is_recorded_when_its_bar_becomes_available(self):
+        manifest, version, bars, costs, expected = make_fixture(exit_delay_seconds=30)
+        result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
+        self.assertTrue(result.closed_cycles)
+        self.assertEqual(result.closed_cycles[0].exit.fill_time, bars[-1].available_at)
+
+    def test_open_through_target_precedes_later_intrabar_stop(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        changed = list(bars)
+        changed[-1] = bar(22, "12.5", "12.5", "10.4", "11")
+        result = evaluate_run(manifest, version, changed, costs, expected_next_open=expected)
+        self.assertEqual(result.closed_cycles[0].exit_reason, "target")
+        self.assertEqual(result.closed_cycles[0].exit.fill_price, D("12.5"))
+
+    def test_manifest_freezes_nested_revisions_and_next_open_map(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        with self.assertRaisesRegex(ValueError, "immutable string pairs"):
+            replace(manifest, dataset_revisions=((["TEST"], "rev1"),))
+        changed = {("TEST", bars[20].bar_end): bars[22].bar_start}
+        with self.assertRaisesRegex(ValueError, "frozen manifest"):
+            evaluate_run(manifest, version, bars, costs, expected_next_open=changed)
+
+    def test_liquidity_comparison_uses_fixed_decimal_context(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        changed = list(bars)
+        changed[-1] = bar(22, "11", "12.2", "10.4", "10.8", volume=5)
+        spec = TradeSpec("long", D("1.000001"), D("0.5"), D("1"))
+        policy = ExecutionPolicy(
+            D("0"), D("0.20000021"), D("1000"),
+            open_fill_assumption="quantity_fully_filled",
+        )
+        manifest = replace(manifest, trade_spec=spec, execution_policy=policy)
+        normal = evaluate_run(manifest, version, changed, costs, expected_next_open=expected)
+        with localcontext() as context:
+            context.prec = 4
+            low_precision = evaluate_run(
+                manifest, version, changed, costs, expected_next_open=expected
+            )
+        self.assertEqual(low_precision, normal)
+        self.assertTrue(normal.closed_cycles)
+
     def test_run_deduplication(self):
         manifest, version, bars, costs, expected = make_fixture()
         result = evaluate_run(manifest, version, bars, costs, expected_next_open=expected)
         store = RunDeduplicator()
         self.assertIs(store.commit(manifest, result), result)
         self.assertIs(store.commit(manifest, result), result)
+        wrong = EvaluationResult("other-run", manifest.manifest_hash, (), (), ())
+        with self.assertRaisesRegex(ValueError, "identity"):
+            RunDeduplicator().commit(manifest, wrong)
 
     def test_forward_checkpoint_requires_active_version_and_is_idempotent(self):
         store = ForwardCheckpointStore()
