@@ -306,6 +306,20 @@ class EvaluationTests(unittest.TestCase):
         ))
         self.assertFalse(result.closed_cycles)
 
+    def test_gap_after_closed_cycle_and_requested_end_is_not_reported(self):
+        manifest, version, bars, costs, expected = make_fixture()
+        late_isolated = bar(24, "11", "11.2", "10.8", "11")
+        changed = [*bars, late_isolated]
+        manifest = rehash(
+            replace(manifest, as_of=late_isolated.available_at + timedelta(seconds=1)),
+            changed,
+        )
+        result = evaluate_run(manifest, version, changed, costs, expected_next_open=expected)
+        self.assertTrue(result.closed_cycles)
+        self.assertFalse(any(
+            item.reason == "uncalendarized_exit_gap" for item in result.skipped
+        ))
+
     def test_exit_uses_earliest_available_trigger_not_latest_bar_order(self):
         manifest, version, bars, costs, expected = make_fixture()
         target_bar = bar(22, "11", "12.2", "10.6", "11", delay_seconds=480)
