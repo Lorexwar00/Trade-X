@@ -125,3 +125,122 @@ def list_accounts(
         if sqlstate is not None:
             raise StoreUnavailable from None
         raise
+
+def create_strategy(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    version_id: UUID,
+    name: str,
+    version_number: int,
+    version_spec: dict[str, Any],
+    content_hash: str,
+) -> dict[str, Any] | None:
+    from psycopg.types.json import Jsonb
+
+    return _run_one(
+        "SELECT * FROM trade_x.create_strategy(%s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            principal.session_hash, principal.owner_id, strategy_id, version_id,
+            name, version_number, Jsonb(version_spec), content_hash,
+        ),
+    )
+
+
+def append_strategy_version(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    expected_revision: int,
+    idempotency_key: str,
+    version_id: UUID,
+    version_number: int,
+    name: str,
+    version_spec: dict[str, Any],
+    content_hash: str,
+) -> dict[str, Any] | None:
+    from psycopg.types.json import Jsonb
+
+    return _run_one(
+        "SELECT * FROM trade_x.append_strategy_version(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            principal.session_hash, principal.owner_id, strategy_id, expected_revision,
+            idempotency_key,
+            version_id, version_number, Jsonb(version_spec), content_hash, name,
+        ),
+    )
+
+
+def promote_strategy_version(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    version_id: UUID,
+    expected_revision: int,
+    reason: str,
+) -> dict[str, Any] | None:
+    return _run_one(
+        "SELECT * FROM trade_x.promote_strategy_version(%s, %s, %s, %s, %s, %s)",
+        (
+            principal.session_hash, principal.owner_id, strategy_id,
+            version_id, expected_revision, reason,
+        ),
+    )
+
+
+def list_strategies(
+    principal: AuthenticatedPrincipal,
+    limit: int = 1000,
+) -> list[dict[str, Any]]:
+    try:
+        with _connect() as connection:
+            return connection.execute(
+                "SELECT * FROM trade_x.get_my_strategies(%s, %s, %s)",
+                (principal.session_hash, principal.owner_id, limit),
+            ).fetchall()
+    except StoreUnavailable:
+        raise
+    except Exception as exc:
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate == "28000":
+            raise StoreUnauthenticated from None
+        if sqlstate == "40001":
+            raise StoreRevisionConflict from None
+        if sqlstate == "P0002":
+            raise StoreNotFound from None
+        if sqlstate == "22023":
+            raise StoreInvalidInput from None
+        if sqlstate is not None:
+            raise StoreUnavailable from None
+        raise
+
+
+def get_strategy(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+) -> dict[str, Any] | None:
+    return _run_one(
+        "SELECT * FROM trade_x.get_my_strategy(%s, %s, %s)",
+        (principal.session_hash, principal.owner_id, strategy_id),
+    )
+
+
+def record_strategy_run(
+    principal: AuthenticatedPrincipal,
+    run_id: UUID,
+    strategy_id: UUID,
+    version_id: UUID,
+    run_kind: str,
+    idempotency_key: str,
+    request_hash: str,
+    manifest: dict[str, Any],
+    result: dict[str, Any],
+    provenance: dict[str, Any],
+) -> dict[str, Any] | None:
+    from psycopg.types.json import Jsonb
+
+    return _run_one(
+        "SELECT * FROM trade_x.record_my_strategy_run(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            principal.session_hash, principal.owner_id, run_id, strategy_id,
+            version_id, run_kind, idempotency_key, request_hash,
+            Jsonb(manifest), Jsonb(result), Jsonb(provenance),
+        ),
+    )

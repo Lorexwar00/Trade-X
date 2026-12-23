@@ -247,8 +247,12 @@ class FoundationPostgresTests(unittest.TestCase):
         migration_dir = Path(__file__).resolve().parents[1] / "migrations"
         with tempfile.TemporaryDirectory(prefix="tx-migration-rollback-") as temporary:
             temporary_path = Path(temporary)
-            (temporary_path / "0001_foundation.sql").write_bytes((migration_dir / "0001_foundation.sql").read_bytes())
-            (temporary_path / "0002_failure_probe.sql").write_text(
+            migrations = sorted(migration_dir.glob("*.sql"))
+            for migration in migrations:
+                (temporary_path / migration.name).write_bytes(migration.read_bytes())
+            next_number = max(int(item.name.split("_", 1)[0]) for item in migrations) + 1
+            probe = temporary_path / f"{next_number:04d}_failure_probe.sql"
+            probe.write_text(
                 "CREATE TABLE trade_x.tx_rollback_probe (id integer); SELECT 1 / 0;\n",
                 encoding="utf-8",
             )

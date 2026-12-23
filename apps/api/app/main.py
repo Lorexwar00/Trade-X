@@ -1,9 +1,10 @@
-from datetime import datetime
-from typing import Literal, Optional
-from uuid import UUID
+from datetime import datetime, timezone
+from typing import Any, Literal, Optional
+from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
@@ -18,7 +19,13 @@ from app.database import (
     StoreUnauthenticated,
     StoreUnavailable,
     get_profile as load_profile,
+    get_strategy as load_strategy,
     list_accounts as load_accounts,
+    append_strategy_version as save_strategy_version,
+    create_strategy as save_strategy,
+    list_strategies as load_strategies,
+    promote_strategy_version as promote_saved_version,
+    record_strategy_run as save_strategy_run,
 )
 from app.cursor import MAX_CURSOR_LENGTH, CursorKeyUnavailable, InvalidCursor, decode_account_cursor, encode_account_cursor
 
@@ -327,6 +334,293 @@ async def http_error(request: Request, exc: StarletteHTTPException) -> JSONRespo
 async def unexpected_error(request: Request, _exc: Exception) -> JSONResponse:
     return _error(500, "internal_error", "Si è verificato un errore interno.", getattr(request.state, "request_id", "unavailable"))
 
+
+class StrategyVersionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rule: str = Field(min_length=1, max_length=64)
+    parameters: dict[str, str] = Field(default_factory=dict, max_length=64)
+    engine_version: str = Field(min_length=1, max_length=80)
+    dataset_hash: Optional[str] = Field(default=None, max_length=128)
+    test_reference: Optional[str] = Field(default=None, max_length=256)
+    decision: str = Field(default="experimental", min_length=1, max_length=64)
+    reason: str = Field(default="", max_length=1000)
+    model_metadata: dict[str, str] = Field(default_factory=dict, max_length=64)
+
+
+class StrategyCreateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=160)
+    version: StrategyVersionInput
+
+    @field_validator("name")
+    @classmethod
+    def trim_strategy_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("strategy name is required")
+        return normalized
+
+
+class StrategyEditInput(StrategyCreateInput):
+    expected_revision: int = Field(ge=1)
+
+
+class StrategyPromotionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=1)
+    version_id: UUID
+    reason: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def trim_promotion_reason(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("promotion reason is required")
+        return normalized
+
+
+class BacktestInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: UUID
+    manifest: dict[str, Any]
+    bars: list[dict[str, Any]] = Field(max_length=10000)
+    cost_model: dict[str, Any]
+
+
+def require_strategy_write(request: Request, principal: AuthenticatedPrincipal = Depends(require_principal)) -> AuthenticatedPrincipal:
+    # Only the future trusted session/CSRF adapter may set this scope marker.
+    # The local test harness can inject it; request headers cannot.
+    if request.scope.get("state", {}).get("tx_csrf_verified") is not True:
+        raise HTTPException(status_code=503, detail="strategy_write_boundary_unavailable")
+    return principal
+
+
+def _load_strategy(principal: AuthenticatedPrincipal, strategy_id: UUID) -> dict[str, Any] | None:
+    return load_strategy(principal, strategy_id)
+
+
+def _stored_version(strategy: dict[str, Any], version_entry: dict[str, Any]):
+    from app.strategy_lab.persistence import version_from_record
+
+    record = {
+        "version_id": version_entry.get("id"),
+        "strategy_id": strategy.get("id"),
+        "version_number": version_entry.get("version_number"),
+        "version_spec": version_entry.get("spec"),
+        "created_at": version_entry.get("created_at"),
+    }
+    version = version_from_record(record)
+    if version.content_hash != version_entry.get("content_hash"):
+        raise StoreUnavailable
+    return version
+
+
+def _strategy_not_found(request: Request) -> JSONResponse:
+    return _error(404, "not_found", "Risorsa non disponibile.", getattr(request.state, "request_id", "unavailable"))
+
+
+@api.get("/api/v1/me/strategies", include_in_schema=False)
+def list_strategies_route(
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        items = load_strategies(principal, limit=1000)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    return JSONResponse(status_code=200, content=jsonable_encoder({"items": items}), headers={"Cache-Control": "no-store"})
+
+
+@api.post("/api/v1/me/strategies", include_in_schema=False)
+def create_strategy_route(
+    body: StrategyCreateInput,
+    request: Request,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=16, max_length=128),
+    principal: AuthenticatedPrincipal = Depends(require_strategy_write),
+) -> JSONResponse:
+    from app.strategy_lab.persistence import build_version, version_spec
+
+    strategy_id = uuid5(principal.owner_id, f"strategy:{idempotency_key}")
+    version_id = uuid5(strategy_id, "version:1")
+    try:
+        version = build_version(
+            str(strategy_id), 1, body.version.model_dump(), version_id=str(version_id)
+        )
+        spec = version_spec(version)
+        existing = _load_strategy(principal, strategy_id)
+        if existing is not None:
+            stored = next(
+                (item for item in existing.get("versions", []) if str(item.get("id")) == str(version_id)),
+                None,
+            )
+            if (
+                stored is None
+                or stored.get("strategy_name") != body.name
+                or stored.get("content_hash") != version.content_hash
+                or stored.get("spec") != spec
+            ):
+                return _error(412, "idempotency_conflict", "La chiave è già associata a una richiesta diversa.", getattr(request.state, "request_id", "unavailable"))
+            return JSONResponse(status_code=200, content=jsonable_encoder({"strategy": existing}), headers={"Cache-Control": "no-store"})
+        saved = save_strategy(
+            principal, strategy_id, UUID(version.version_id), body.name, 1,
+            spec, version.content_hash,
+        )
+        if saved is None:
+            return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+        strategy = _load_strategy(principal, strategy_id)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    except (KeyError, TypeError, ValueError):
+        return _error(400, "validation_error", "La versione strategia non è valida.", getattr(request.state, "request_id", "unavailable"))
+    if strategy is None:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    return JSONResponse(status_code=200 if saved.get("replayed") else 201, content=jsonable_encoder({"strategy": strategy}), headers={"Cache-Control": "no-store"})
+
+
+@api.post("/api/v1/me/strategies/{strategy_id}/versions", include_in_schema=False)
+def add_strategy_version_route(
+    strategy_id: UUID,
+    body: StrategyEditInput,
+    request: Request,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=16, max_length=128),
+    principal: AuthenticatedPrincipal = Depends(require_strategy_write),
+) -> JSONResponse:
+    from app.strategy_lab.persistence import build_version, version_spec
+
+    try:
+        strategy = _load_strategy(principal, strategy_id)
+        if strategy is None:
+            return _strategy_not_found(request)
+        versions = strategy.get("versions", [])
+        version_id = uuid5(strategy_id, f"version:{idempotency_key}")
+        existing = next(
+            (item for item in versions if str(item.get("id")) == str(version_id)),
+            None,
+        )
+        if existing is not None:
+            existing_number = int(existing["version_number"])
+            replay = build_version(
+                str(strategy_id), existing_number, body.version.model_dump(),
+                version_id=str(version_id),
+            )
+            replay_spec = version_spec(replay)
+            if (
+                existing.get("content_hash") != replay.content_hash
+                or existing.get("spec") != replay_spec
+                or existing.get("strategy_name") != body.name
+                or existing.get("request_idempotency_key") != idempotency_key
+                or existing.get("request_expected_revision") != body.expected_revision
+            ):
+                return _error(412, "idempotency_conflict", "La chiave è già associata a una richiesta diversa.", getattr(request.state, "request_id", "unavailable"))
+            return JSONResponse(status_code=200, content=jsonable_encoder({"strategy": strategy}), headers={"Cache-Control": "no-store"})
+        if int(strategy.get("revision", 0)) != body.expected_revision:
+            return _error(412, "revision_conflict", "La strategia è stata aggiornata.", getattr(request.state, "request_id", "unavailable"))
+        next_number = max((int(item["version_number"]) for item in versions), default=0) + 1
+        version = build_version(
+            str(strategy_id), next_number, body.version.model_dump(), version_id=str(version_id)
+        )
+        saved = save_strategy_version(
+            principal, strategy_id, body.expected_revision, idempotency_key,
+            UUID(version.version_id),
+            next_number, body.name, version_spec(version), version.content_hash,
+        )
+        if saved is None:
+            return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+        updated = _load_strategy(principal, strategy_id)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    except (KeyError, TypeError, ValueError):
+        return _error(400, "validation_error", "La versione strategia non è valida.", getattr(request.state, "request_id", "unavailable"))
+    if updated is None:
+        return _strategy_not_found(request)
+    return JSONResponse(status_code=200 if saved.get("replayed") else 201, content=jsonable_encoder({"strategy": updated}), headers={"Cache-Control": "no-store"})
+
+
+@api.post("/api/v1/me/strategies/{strategy_id}/promotions", include_in_schema=False)
+def promote_strategy_route(
+    strategy_id: UUID,
+    body: StrategyPromotionInput,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_strategy_write),
+) -> JSONResponse:
+    try:
+        strategy = _load_strategy(principal, strategy_id)
+        if strategy is None:
+            return _strategy_not_found(request)
+        event = promote_saved_version(
+            principal, strategy_id, body.version_id, body.expected_revision, body.reason,
+        )
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    if event is None:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    return JSONResponse(status_code=200, content=jsonable_encoder(event), headers={"Cache-Control": "no-store"})
+
+
+@api.post("/api/v1/me/strategies/{strategy_id}/backtests", include_in_schema=False)
+def run_strategy_backtest_route(
+    strategy_id: UUID,
+    body: BacktestInput,
+    request: Request,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=16, max_length=128),
+    principal: AuthenticatedPrincipal = Depends(require_strategy_write),
+) -> JSONResponse:
+    from app.strategy_lab.persistence import (
+        backtest_request_hash,
+        evaluate_backtest,
+        manifest_payload,
+        result_payload,
+    )
+
+    try:
+        strategy = _load_strategy(principal, strategy_id)
+        if strategy is None:
+            return _strategy_not_found(request)
+        version_entry = next((item for item in strategy.get("versions", []) if str(item.get("id")) == str(body.version_id)), None)
+        if version_entry is None:
+            return _strategy_not_found(request)
+        version = _stored_version(strategy, version_entry)
+        manifest, _cost, result = evaluate_backtest(version, body.manifest, body.bars, body.cost_model)
+        result_doc = result_payload(result)
+        manifest_doc = manifest_payload(manifest)
+        request_hash = backtest_request_hash(version, body.manifest, body.bars, body.cost_model)
+        provenance = {
+            "engine_version": version.engine_version,
+            "version_hash": version.content_hash,
+            "dataset_snapshot_hash": manifest.dataset_snapshot_hash,
+            "calendar_version": manifest.calendar_version,
+            "cost_model_hash": manifest.cost_model_hash,
+            "input_kind": "caller_supplied_normalized_bars",
+            "simulation_only": True,
+        }
+        row = save_strategy_run(
+            principal, UUID(manifest.run_id), strategy_id, body.version_id, "backtest",
+            idempotency_key, request_hash, manifest_doc, result_doc, provenance,
+        )
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+        return _error(400, "validation_error", "I dati del backtest non sono validi.", getattr(request.state, "request_id", "unavailable"))
+    if row is None:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    replayed = bool(row.get("replayed"))
+    run = {
+        "run_id": str(row["run_id"]),
+        "created_at": row.get("created_at"),
+        "manifest": row.get("manifest", manifest_doc),
+        "result": row.get("result", result_doc),
+        "provenance": row.get("provenance", provenance),
+    }
+    return JSONResponse(
+        status_code=200 if replayed else 201,
+        content=jsonable_encoder({"run": run, "replayed": replayed}),
+        headers={"Cache-Control": "no-store"},
+    )
 
 def foundation_openapi() -> dict:
     if api.openapi_schema:
