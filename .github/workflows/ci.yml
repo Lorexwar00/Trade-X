@@ -55,6 +55,7 @@ jobs:
         env:
           TX_TEST_ADMIN_DATABASE_URL: postgresql://postgres:tx-test-only@localhost:5432/postgres
           TX_TEST_API_DATABASE_URL: postgresql://trade_x_test_api@localhost:5432/postgres
+          TX_TEST_API_PRIVILEGED_DATABASE_URL: postgresql://trade_x_test_api_privileged@localhost:5432/postgres
           TX_MIGRATOR_DATABASE_URL: postgresql://trade_x_test_migrator@localhost:5432/postgres
         run: python -m unittest discover -s tests -v
 

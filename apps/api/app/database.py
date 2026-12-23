@@ -39,6 +39,19 @@ class StorePayloadTooLarge(StoreInvalidInput):
     pass
 
 
+# One runtime-callable sentinel from each required migration (0001 through 0007).
+# The probe checks catalog metadata and grants only; it does not read tenant rows.
+_RUNTIME_READINESS_FUNCTIONS = (
+    "trade_x.get_my_profile(bytea,uuid)",
+    "trade_x.get_my_strategies(bytea,uuid,integer)",
+    "trade_x.list_my_strategy_summaries(bytea,uuid,timestamptz,uuid,integer)",
+    "trade_x.list_my_strategy_runs(bytea,uuid,uuid,timestamptz,uuid,integer)",
+    "trade_x.get_my_strategy_detail(bytea,uuid,uuid)",
+    "trade_x.get_my_strategy_version_detail(bytea,uuid,uuid,uuid)",
+    "trade_x.resolve_active_session_owner(bytea,text)",
+)
+
+
 def _connect():
     dsn = os.environ.get("TX_DATABASE_URL")
     if not dsn:
@@ -383,3 +396,106 @@ def resolve_session_owner(session_hash: bytes, expected_issuer: str) -> UUID | N
         (session_hash, expected_issuer),
     )
     return row["owner_id"] if row is not None else None
+
+
+def runtime_database_ready() -> bool:
+    """Check required schema sentinels and least-privilege runtime access."""
+    try:
+        with _connect() as connection:
+            with connection.transaction():
+                connection.execute("SET LOCAL statement_timeout = '1500ms'")
+                row = connection.execute(
+                    """
+                    SELECT
+                      pg_catalog.to_regclass('trade_x.schema_migration_history') IS NOT NULL
+                      AND current_user = session_user
+                      AND pg_catalog.pg_has_role(
+                        session_user, 'trade_x_app_runtime', 'USAGE'
+                      )
+                      AND NOT pg_catalog.pg_has_role(
+                        session_user, 'trade_x_app_migrator', 'MEMBER'
+                      )
+                      AND NOT pg_catalog.pg_has_role(
+                        session_user, 'trade_x_schema_owner', 'MEMBER'
+                      )
+                      AND NOT pg_catalog.pg_has_role(
+                        session_user, 'trade_x_identity_function_owner', 'MEMBER'
+                      )
+                      AND NOT pg_catalog.pg_has_role(
+                        session_user, 'trade_x_foundation_function_owner', 'MEMBER'
+                      )
+                      AND COALESCE(
+                        pg_catalog.bool_and(
+                          CASE
+                            WHEN pg_catalog.to_regprocedure(required.signature) IS NULL
+                              THEN FALSE
+                            ELSE pg_catalog.has_function_privilege(
+                              current_user,
+                              pg_catalog.to_regprocedure(required.signature)::oid,
+                              'EXECUTE'
+                            )
+                          END
+                        ),
+                        FALSE
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.schema_migration_history', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.schema_migration_history', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.auth_session', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.auth_session', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.app_user', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.app_user', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.user_profile', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.user_profile', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.account', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.account', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.strategy', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.strategy', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.strategy_version', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.strategy_version', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.strategy_promotion_audit', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.strategy_promotion_audit', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.strategy_run', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.strategy_run', 'SELECT'
+                      ) AS ready
+                    FROM unnest(%s::text[]) AS required(signature)
+                    """,
+                    (list(_RUNTIME_READINESS_FUNCTIONS),),
+                ).fetchone()
+        return row is not None and row["ready"] is True
+    except Exception:
+        return False

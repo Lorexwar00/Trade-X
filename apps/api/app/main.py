@@ -38,6 +38,7 @@ from app.database import (
     get_strategy_run_detail as load_strategy_run_detail,
     promote_strategy_version as promote_saved_version,
     record_strategy_run as save_strategy_run,
+    runtime_database_ready as probe_runtime_database_ready,
 )
 from app.cursor import MAX_CURSOR_LENGTH, CursorKeyUnavailable, InvalidCursor, decode_account_cursor, decode_strategy_cursor, decode_strategy_run_cursor, encode_account_cursor, encode_strategy_cursor, encode_strategy_run_cursor
 
@@ -200,6 +201,19 @@ def require_principal(request: Request) -> AuthenticatedPrincipal:
 @api.get("/health", tags=["foundation"])
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@api.get("/health/ready", tags=["foundation"], include_in_schema=False)
+def readiness() -> JSONResponse:
+    try:
+        ready = probe_runtime_database_ready()
+    except Exception:
+        ready = False
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={"status": "ready" if ready else "not_ready"},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _store_error(request: Request, exc: Exception) -> JSONResponse:
