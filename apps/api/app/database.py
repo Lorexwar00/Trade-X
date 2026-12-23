@@ -244,3 +244,58 @@ def record_strategy_run(
             Jsonb(manifest), Jsonb(result), Jsonb(provenance),
         ),
     )
+
+def list_strategy_summaries(
+    principal: AuthenticatedPrincipal,
+    limit: int,
+    cursor: tuple[datetime, UUID] | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    try:
+        cursor_created_at, cursor_id = cursor if cursor is not None else (None, None)
+        with _connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM trade_x.list_my_strategy_summaries(%s, %s, %s, %s, %s)",
+                (principal.session_hash, principal.owner_id, cursor_created_at, cursor_id, limit),
+            ).fetchall()
+        has_more = len(rows) > limit
+        return rows[:limit], has_more
+    except StoreUnavailable:
+        raise
+    except Exception as exc:
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate == "28000":
+            raise StoreUnauthenticated from None
+        if sqlstate == "22023":
+            raise StoreInvalidInput from None
+        if sqlstate is not None:
+            raise StoreUnavailable from None
+        raise
+
+def list_strategy_runs(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    limit: int,
+    cursor: tuple[datetime, UUID] | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    try:
+        cursor_created_at, cursor_id = cursor if cursor is not None else (None, None)
+        with _connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM trade_x.list_my_strategy_runs(%s, %s, %s, %s, %s, %s)",
+                (principal.session_hash, principal.owner_id, strategy_id, cursor_created_at, cursor_id, limit),
+            ).fetchall()
+        has_more = len(rows) > limit
+        return rows[:limit], has_more
+    except StoreUnavailable:
+        raise
+    except Exception as exc:
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate == "28000":
+            raise StoreUnauthenticated from None
+        if sqlstate == "P0002":
+            raise StoreNotFound from None
+        if sqlstate == "22023":
+            raise StoreInvalidInput from None
+        if sqlstate is not None:
+            raise StoreUnavailable from None
+        raise

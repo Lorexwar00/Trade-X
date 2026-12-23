@@ -13,7 +13,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.auth_boundary import AuthenticatedPrincipal
 from app.database import StoreRevisionConflict, StoreUnauthenticated, get_profile, update_profile
@@ -90,6 +90,115 @@ class FoundationPostgresTests(unittest.TestCase):
 
     def principal(self, index: int) -> AuthenticatedPrincipal:
         return AuthenticatedPrincipal(owner_id=self.owners[index], session_hash=self.sessions[index])
+
+    def test_run_history_security_definer_pages_ties_and_owners(self):
+        strategy_ids = (uuid4(), uuid4())
+        version_ids = (uuid4(), uuid4())
+        run_ids_a = sorted((uuid4(), uuid4()), key=lambda value: value.int)
+        run_id_b = uuid4()
+        created_at = datetime(2099, 1, 1, tzinfo=timezone.utc)
+        with self.psycopg.connect(ADMIN_DSN) as connection:
+            try:
+                for index, owner_id in enumerate(self.owners):
+                    connection.execute(
+                        "INSERT INTO trade_x.strategy (id, owner_id, name, created_at, updated_at) "
+                        "VALUES (%s, %s, %s, %s, %s)",
+                        (strategy_ids[index], owner_id, f"Run fixture {index}", created_at, created_at),
+                    )
+                    connection.execute(
+                        "INSERT INTO trade_x.strategy_version "
+                        "(id, strategy_id, owner_id, version_number, strategy_name, content_hash, spec, created_at) "
+                        "VALUES (%s, %s, %s, 1, %s, %s, '{}'::jsonb, %s)",
+                        (version_ids[index], strategy_ids[index], owner_id, f"Run fixture {index}", "a" * 64, created_at),
+                    )
+                for run_id in run_ids_a:
+                    connection.execute(
+                        "INSERT INTO trade_x.strategy_run "
+                        "(id, owner_id, strategy_id, version_id, run_kind, idempotency_key, request_hash, "
+                        "manifest, result, provenance, created_at) "
+                        "VALUES (%s, %s, %s, %s, 'backtest', %s, %s, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, %s)",
+                        (run_id, self.owners[0], strategy_ids[0], version_ids[0], str(run_id), "b" * 64, created_at),
+                    )
+                connection.execute(
+                    "INSERT INTO trade_x.strategy_run "
+                    "(id, owner_id, strategy_id, version_id, run_kind, idempotency_key, request_hash, "
+                    "manifest, result, provenance, created_at) "
+                    "VALUES (%s, %s, %s, %s, 'backtest', %s, %s, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, %s)",
+                    (run_id_b, self.owners[1], strategy_ids[1], version_ids[1], str(run_id_b), "c" * 64, created_at),
+                )
+                connection.execute("SET LOCAL ROLE trade_x_app_runtime")
+                first_rows = connection.execute(
+                    "SELECT * FROM trade_x.list_my_strategy_runs(%s, %s, %s, NULL, NULL, 1)",
+                    (self.sessions[0], self.owners[0], strategy_ids[0]),
+                ).fetchall()
+                first = first_rows[:1]
+                self.assertEqual(first[0][0], run_ids_a[1])
+                self.assertEqual(len(first_rows), 2)
+                second = connection.execute(
+                    "SELECT * FROM trade_x.list_my_strategy_runs(%s, %s, %s, %s, %s, 1)",
+                    (self.sessions[0], self.owners[0], strategy_ids[0], first[0][5], first[0][0]),
+                ).fetchall()
+                self.assertEqual(second[0][0], run_ids_a[0])
+                own_b = connection.execute(
+                    "SELECT * FROM trade_x.list_my_strategy_runs(%s, %s, %s, NULL, NULL, 10)",
+                    (self.sessions[1], self.owners[1], strategy_ids[1]),
+                ).fetchall()
+                self.assertEqual([row[0] for row in own_b], [run_id_b])
+                with self.assertRaises(self.psycopg.Error) as raised:
+                    connection.execute(
+                        "SELECT * FROM trade_x.list_my_strategy_runs(%s, %s, %s, NULL, NULL, 10)",
+                        (self.sessions[1], self.owners[1], strategy_ids[0]),
+                    ).fetchall()
+                self.assertEqual(raised.exception.sqlstate, "P0002")
+            finally:
+                connection.rollback()
+
+    def test_strategy_pages_use_uuid_tiebreak_and_isolate_owners(self):
+        owner_a_ids = sorted((uuid4(), uuid4()), key=lambda value: value.int)
+        owner_b_id = uuid4()
+        strategy_ids = (*owner_a_ids, owner_b_id)
+        created_at = datetime(2099, 1, 1, tzinfo=timezone.utc)
+        with self.psycopg.connect(ADMIN_DSN) as connection:
+            for strategy_id, owner_id, name in (
+                (owner_a_ids[0], self.owners[0], "A older UUID"),
+                (owner_a_ids[1], self.owners[0], "A newer UUID"),
+                (owner_b_id, self.owners[1], "B strategy"),
+            ):
+                connection.execute(
+                    "INSERT INTO trade_x.strategy (id, owner_id, name, created_at, updated_at) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (strategy_id, owner_id, name, created_at, created_at),
+                )
+        try:
+            status1, _, body1 = request(
+                app, "GET", "/api/v1/me/strategies?limit=1", principal=self.principal(0)
+            )
+            page1 = response_json(body1)
+            status2, _, body2 = request(
+                app,
+                "GET",
+                "/api/v1/me/strategies?" + urlencode({"limit": 1, "cursor": page1["next_cursor"]}),
+                principal=self.principal(0),
+            )
+            page2 = response_json(body2)
+            status_b, _, body_b = request(app, "GET", "/api/v1/me/strategies", principal=self.principal(1))
+            page_b = response_json(body_b)
+            foreign_query = urlencode({"limit": 1, "cursor": page1["next_cursor"]})
+            status_foreign, _, body_foreign = request(
+                app, "GET", "/api/v1/me/strategies?" + foreign_query, principal=self.principal(1)
+            )
+            self.assertEqual((status1, status2, status_b), (200, 200, 200))
+            self.assertEqual(page1["items"][0]["id"], str(owner_a_ids[1]))
+            self.assertEqual(page2["items"][0]["id"], str(owner_a_ids[0]))
+            self.assertFalse(page2["has_more"])
+            self.assertEqual([item["id"] for item in page_b["items"]], [str(owner_b_id)])
+            self.assertNotIn("versions", page1["items"][0])
+            self.assertNotIn("promotions", page1["items"][0])
+            self.assertEqual(status_foreign, 400)
+            self.assertEqual(response_json(body_foreign)["error"]["code"], "invalid_cursor")
+        finally:
+            with self.psycopg.connect(ADMIN_DSN) as connection:
+                connection.execute("DELETE FROM trade_x.strategy WHERE id = ANY(%s)", (list(strategy_ids),))
 
     def test_anonymous_and_client_supplied_owner_fail_closed(self):
         status, headers, body = request(

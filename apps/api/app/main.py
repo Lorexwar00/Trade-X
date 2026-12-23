@@ -11,7 +11,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.auth_boundary import AuthenticatedPrincipal, FailClosedMeMiddleware, get_authenticated_principal, sanitized_validation_errors
+from app.auth_boundary import (
+    AuthenticatedPrincipal,
+    FailClosedMeMiddleware,
+    get_authenticated_principal,
+    sanitized_validation_errors,
+)
+from app.request_limits import StrategyLabBodyLimitMiddleware
 from app.database import (
     StoreInvalidInput,
     StoreNotFound,
@@ -23,11 +29,12 @@ from app.database import (
     list_accounts as load_accounts,
     append_strategy_version as save_strategy_version,
     create_strategy as save_strategy,
-    list_strategies as load_strategies,
+    list_strategy_summaries as load_strategy_summaries,
+    list_strategy_runs as load_strategy_runs,
     promote_strategy_version as promote_saved_version,
     record_strategy_run as save_strategy_run,
 )
-from app.cursor import MAX_CURSOR_LENGTH, CursorKeyUnavailable, InvalidCursor, decode_account_cursor, encode_account_cursor
+from app.cursor import MAX_CURSOR_LENGTH, CursorKeyUnavailable, InvalidCursor, decode_account_cursor, decode_strategy_cursor, decode_strategy_run_cursor, encode_account_cursor, encode_strategy_cursor, encode_strategy_run_cursor
 
 
 class ErrorField(BaseModel):
@@ -427,13 +434,63 @@ def _strategy_not_found(request: Request) -> JSONResponse:
 @api.get("/api/v1/me/strategies", include_in_schema=False)
 def list_strategies_route(
     request: Request,
+    cursor_token: Optional[str] = Query(default=None, alias="cursor", max_length=MAX_CURSOR_LENGTH),
+    limit: int = Query(default=50, ge=1, le=100),
     principal: AuthenticatedPrincipal = Depends(require_principal),
 ) -> JSONResponse:
     try:
-        items = load_strategies(principal, limit=1000)
+        position = decode_strategy_cursor(cursor_token, principal.owner_id, limit) if cursor_token else None
+        items, has_more = load_strategy_summaries(principal, limit, position)
+        next_cursor = (
+            encode_strategy_cursor(principal.owner_id, items[-1]["created_at"], items[-1]["id"], limit)
+            if has_more and items
+            else None
+        )
     except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
         return _store_error(request, exc)
-    return JSONResponse(status_code=200, content=jsonable_encoder({"items": items}), headers={"Cache-Control": "no-store"})
+    except InvalidCursor:
+        return _error(400, "invalid_cursor", "Il cursore non è valido.", getattr(request.state, "request_id", "unavailable"))
+    except CursorKeyUnavailable:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({"items": items, "next_cursor": next_cursor, "has_more": has_more}),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.get("/api/v1/me/strategies/{strategy_id}/runs", include_in_schema=False)
+def list_strategy_runs_route(
+    strategy_id: UUID,
+    request: Request,
+    cursor_token: Optional[str] = Query(default=None, alias="cursor", max_length=MAX_CURSOR_LENGTH),
+    limit: int = Query(default=50, ge=1, le=100),
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        position = (
+            decode_strategy_run_cursor(cursor_token, principal.owner_id, strategy_id, limit)
+            if cursor_token else None
+        )
+        items, has_more = load_strategy_runs(principal, strategy_id, limit, position)
+        next_cursor = (
+            encode_strategy_run_cursor(
+                principal.owner_id, strategy_id, items[-1]["created_at"], items[-1]["run_id"], limit
+            )
+            if has_more and items
+            else None
+        )
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    except InvalidCursor:
+        return _error(400, "invalid_cursor", "Il cursore non è valido.", getattr(request.state, "request_id", "unavailable"))
+    except CursorKeyUnavailable:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({"items": items, "next_cursor": next_cursor, "has_more": has_more}),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @api.post("/api/v1/me/strategies", include_in_schema=False)
@@ -663,4 +720,4 @@ api.openapi = foundation_openapi
 
 # Documentation and OpenAPI are available only to in-process tooling via `api.openapi()`.
 # They are not exposed as HTTP routes until the foundation spec and CI gate are active.
-app = FailClosedMeMiddleware(api)
+app = FailClosedMeMiddleware(StrategyLabBodyLimitMiddleware(api))

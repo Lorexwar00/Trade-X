@@ -15,6 +15,7 @@ from enum import Enum
 from typing import Any, Mapping
 from uuid import uuid4
 
+from app.request_limits import STRATEGY_LAB_MAX_BODY_BYTES
 from app.strategy_lab.core import Bar, CostModel, Rule, StrategyVersion
 from app.strategy_lab.evaluation import (
     CalendarGap,
@@ -90,7 +91,7 @@ def _decimal(value: object, name: str) -> Decimal:
     return result
 
 
-def _check_json_input_size(value: object, *, maximum_bytes: int = 2_000_000) -> None:
+def _check_json_input_size(value: object, *, maximum_bytes: int = STRATEGY_LAB_MAX_BODY_BYTES) -> None:
     """Bound parsed request trees before hashing or allocating core objects."""
     pending = [value]
     total = 0
