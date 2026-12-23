@@ -299,3 +299,44 @@ def list_strategy_runs(
         if sqlstate is not None:
             raise StoreUnavailable from None
         raise
+
+def get_strategy_detail(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+) -> dict[str, Any] | None:
+    return _run_one(
+        "SELECT * FROM trade_x.get_my_strategy_detail(%s, %s, %s)",
+        (principal.session_hash, principal.owner_id, strategy_id),
+    )
+
+
+def list_strategy_versions(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    limit: int,
+    before_version_number: int | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    try:
+        with _connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM trade_x.list_my_strategy_versions(%s, %s, %s, %s, %s)",
+                (
+                    principal.session_hash, principal.owner_id, strategy_id,
+                    before_version_number, limit,
+                ),
+            ).fetchall()
+        has_more = len(rows) > limit
+        return rows[:limit], has_more
+    except StoreUnavailable:
+        raise
+    except Exception as exc:
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate == "28000":
+            raise StoreUnauthenticated from None
+        if sqlstate == "P0002":
+            raise StoreNotFound from None
+        if sqlstate == "22023":
+            raise StoreInvalidInput from None
+        if sqlstate is not None:
+            raise StoreUnavailable from None
+        raise

@@ -31,6 +31,8 @@ from app.database import (
     create_strategy as save_strategy,
     list_strategy_summaries as load_strategy_summaries,
     list_strategy_runs as load_strategy_runs,
+    get_strategy_detail as load_strategy_detail,
+    list_strategy_versions as load_strategy_versions,
     promote_strategy_version as promote_saved_version,
     record_strategy_run as save_strategy_run,
 )
@@ -489,6 +491,53 @@ def list_strategy_runs_route(
     return JSONResponse(
         status_code=200,
         content=jsonable_encoder({"items": items, "next_cursor": next_cursor, "has_more": has_more}),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.get("/api/v1/me/strategies/{strategy_id}", include_in_schema=False)
+def get_strategy_detail_route(
+    strategy_id: UUID,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        strategy = load_strategy_detail(principal, strategy_id)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    if strategy is None:
+        return _strategy_not_found(request)
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({"strategy": strategy}),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.get("/api/v1/me/strategies/{strategy_id}/versions", include_in_schema=False)
+def list_strategy_versions_route(
+    strategy_id: UUID,
+    request: Request,
+    before_version_number: Optional[int] = Query(default=None, ge=1, le=2147483647),
+    limit: int = Query(default=50, ge=1, le=100),
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        items, has_more = load_strategy_versions(
+            principal, strategy_id, limit, before_version_number,
+        )
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    next_before_version_number = (
+        items[-1]["version_number"] if has_more and items else None
+    )
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({
+            "items": items,
+            "next_before_version_number": next_before_version_number,
+            "has_more": has_more,
+        }),
         headers={"Cache-Control": "no-store"},
     )
 
