@@ -367,3 +367,19 @@ def get_strategy_run_detail(
         "SELECT * FROM trade_x.get_my_strategy_run_detail(%s, %s, %s, %s)",
         (principal.session_hash, principal.owner_id, strategy_id, run_id),
     )
+
+def resolve_session_owner(session_hash: bytes, expected_issuer: str) -> UUID | None:
+    """Resolve an active owner from a server-derived session hash and configured issuer."""
+    if (
+        not isinstance(session_hash, bytes)
+        or len(session_hash) != 32
+        or not isinstance(expected_issuer, str)
+        or not expected_issuer.strip()
+        or len(expected_issuer) > 2048
+    ):
+        return None
+    row = _run_one(
+        "SELECT owner_id FROM trade_x.resolve_active_session_owner(%s, %s)",
+        (session_hash, expected_issuer),
+    )
+    return row["owner_id"] if row is not None else None

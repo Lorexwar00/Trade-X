@@ -23,9 +23,11 @@ def request(
         response_messages: list[dict[str, Any]] = []
         sent_body = False
         url = urlsplit(path)
-        request_headers = [(b"host", b"testserver")]
+        request_headers = []
         for name, value in (headers or {}).items():
             request_headers.append((name.lower().encode("ascii"), value.encode("latin-1")))
+        if not any(name == b"host" for name, _ in request_headers):
+            request_headers.insert(0, (b"host", b"testserver"))
         if body and not any(name == b"content-length" for name, _ in request_headers):
             request_headers.append((b"content-length", str(len(body)).encode("ascii")))
 
