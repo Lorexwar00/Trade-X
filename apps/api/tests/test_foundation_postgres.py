@@ -252,6 +252,165 @@ class FoundationPostgresTests(unittest.TestCase):
             finally:
                 connection.rollback()
 
+    def test_strategy_version_and_run_details_are_owner_scoped_read_only_and_bounded(self):
+        strategy_a, strategy_a_other, strategy_b = uuid4(), uuid4(), uuid4()
+        version_a1, version_a2, version_a_other, version_b, version_large = (
+            uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
+        )
+        run_a, run_a_other, run_b, run_large = uuid4(), uuid4(), uuid4(), uuid4()
+        now = datetime(2099, 2, 1, tzinfo=timezone.utc)
+        with self.psycopg.connect(ADMIN_DSN) as connection:
+            try:
+                for strategy_id, owner_id, label in (
+                    (strategy_a, self.owners[0], "Detail A"),
+                    (strategy_a_other, self.owners[0], "Detail A other"),
+                    (strategy_b, self.owners[1], "Detail B"),
+                ):
+                    connection.execute(
+                        "INSERT INTO trade_x.strategy (id, owner_id, name, created_at, updated_at) "
+                        "VALUES (%s, %s, %s, %s, %s)",
+                        (strategy_id, owner_id, label, now, now),
+                    )
+                for version_id, strategy_id, owner_id, number, label in (
+                    (version_a1, strategy_a, self.owners[0], 1, "Detail A v1"),
+                    (version_a2, strategy_a, self.owners[0], 2, "Detail A v2"),
+                    (version_a_other, strategy_a_other, self.owners[0], 1, "Detail A other v1"),
+                    (version_b, strategy_b, self.owners[1], 1, "Detail B v1"),
+                ):
+                    connection.execute(
+                        "INSERT INTO trade_x.strategy_version "
+                        "(id, strategy_id, owner_id, version_number, strategy_name, content_hash, spec, created_at) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, '{\"rule\":\"breakout\"}'::jsonb, %s)",
+                        (version_id, strategy_id, owner_id, number, label, "a" * 64, now),
+                    )
+                connection.execute(
+                    "UPDATE trade_x.strategy SET active_version_id = %s WHERE id = %s",
+                    (version_a2, strategy_a),
+                )
+                connection.execute(
+                    "UPDATE trade_x.strategy SET active_version_id = %s WHERE id = %s",
+                    (version_a_other, strategy_a_other),
+                )
+                connection.execute(
+                    "INSERT INTO trade_x.strategy_version "
+                    "(id, strategy_id, owner_id, version_number, strategy_name, content_hash, spec, created_at) "
+                    "VALUES (%s, %s, %s, 3, %s, %s, jsonb_build_object('payload', repeat('x', 1900001)), %s)",
+                    (version_large, strategy_a, self.owners[0], "Detail A v3", "d" * 64, now),
+                )
+                for run_id, strategy_id, version_id, owner_id in (
+                    (run_a, strategy_a, version_a1, self.owners[0]),
+                    (run_a_other, strategy_a_other, version_a_other, self.owners[0]),
+                    (run_b, strategy_b, version_b, self.owners[1]),
+                ):
+                    connection.execute(
+                        "INSERT INTO trade_x.strategy_run "
+                        "(id, owner_id, strategy_id, version_id, run_kind, idempotency_key, request_hash, "
+                        "manifest, result, provenance, created_at) "
+                        "VALUES (%s, %s, %s, %s, 'backtest', %s, %s, '{}'::jsonb, "
+                        "'{\"trades\":[]}'::jsonb, '{\"simulation_only\":true}'::jsonb, %s)",
+                        (run_id, owner_id, strategy_id, version_id, str(run_id), "b" * 64, now),
+                    )
+                connection.execute(
+                    "INSERT INTO trade_x.strategy_run "
+                    "(id, owner_id, strategy_id, version_id, run_kind, idempotency_key, request_hash, "
+                    "manifest, result, provenance, created_at) "
+                    "VALUES (%s, %s, %s, %s, 'backtest', %s, %s, '{}'::jsonb, "
+                    "jsonb_build_object('payload', repeat('x', 1900001)), '{}'::jsonb, %s)",
+                    (run_large, self.owners[0], strategy_a, version_a1, str(run_large), "c" * 64, now),
+                )
+                connection.execute("SET LOCAL ROLE trade_x_app_runtime")
+
+                ledger_before = connection.execute(
+                    "SELECT * FROM trade_x.list_my_strategy_runs(%s, %s, %s, NULL, NULL, 100)",
+                    (self.sessions[0], self.owners[0], strategy_a),
+                ).fetchall()
+                self.assertEqual({row[0] for row in ledger_before}, {run_a, run_large})
+                header_before = connection.execute(
+                    "SELECT * FROM trade_x.get_my_strategy_detail(%s, %s, %s)",
+                    (self.sessions[0], self.owners[0], strategy_a),
+                ).fetchone()
+                self.assertEqual(header_before[3], version_a2)
+
+                version = connection.execute(
+                    "SELECT * FROM trade_x.get_my_strategy_version_detail(%s, %s, %s, %s)",
+                    (self.sessions[0], self.owners[0], strategy_a, version_a1),
+                ).fetchone()
+                self.assertEqual(version[0], version_a1)
+                self.assertEqual(version[5], {"rule": "breakout"})
+                self.assertFalse(version[7])
+                active_version = connection.execute(
+                    "SELECT * FROM trade_x.get_my_strategy_version_detail(%s, %s, %s, %s)",
+                    (self.sessions[0], self.owners[0], strategy_a, version_a2),
+                ).fetchone()
+                self.assertIs(active_version[7], True)
+
+                run = connection.execute(
+                    "SELECT * FROM trade_x.get_my_strategy_run_detail(%s, %s, %s, %s)",
+                    (self.sessions[0], self.owners[0], strategy_a, run_a),
+                ).fetchone()
+                repeated_run = connection.execute(
+                    "SELECT * FROM trade_x.get_my_strategy_run_detail(%s, %s, %s, %s)",
+                    (self.sessions[0], self.owners[0], strategy_a, run_a),
+                ).fetchone()
+                self.assertEqual(run, repeated_run)
+                self.assertEqual(run[7], {"trades": []})
+                ledger_after = connection.execute(
+                    "SELECT * FROM trade_x.list_my_strategy_runs(%s, %s, %s, NULL, NULL, 100)",
+                    (self.sessions[0], self.owners[0], strategy_a),
+                ).fetchall()
+                self.assertEqual(ledger_before, ledger_after)
+                header_after = connection.execute(
+                    "SELECT * FROM trade_x.get_my_strategy_detail(%s, %s, %s)",
+                    (self.sessions[0], self.owners[0], strategy_a),
+                ).fetchone()
+                self.assertEqual(header_before[3], header_after[3])
+
+                def assert_sqlstate(savepoint, sql, params, expected):
+                    connection.execute(f"SAVEPOINT {savepoint}")
+                    with self.assertRaises(self.psycopg.Error) as raised:
+                        connection.execute(sql, params).fetchall()
+                    self.assertEqual(raised.exception.sqlstate, expected)
+                    connection.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+
+                assert_sqlstate(
+                    "foreign_version_owner",
+                    "SELECT * FROM trade_x.get_my_strategy_version_detail(%s, %s, %s, %s)",
+                    (self.sessions[1], self.owners[1], strategy_a, version_a1),
+                    "P0002",
+                )
+                assert_sqlstate(
+                    "foreign_version_strategy",
+                    "SELECT * FROM trade_x.get_my_strategy_version_detail(%s, %s, %s, %s)",
+                    (self.sessions[0], self.owners[0], strategy_a, version_a_other),
+                    "P0002",
+                )
+                assert_sqlstate(
+                    "foreign_run_owner",
+                    "SELECT * FROM trade_x.get_my_strategy_run_detail(%s, %s, %s, %s)",
+                    (self.sessions[1], self.owners[1], strategy_a, run_a),
+                    "P0002",
+                )
+                assert_sqlstate(
+                    "foreign_run_strategy",
+                    "SELECT * FROM trade_x.get_my_strategy_run_detail(%s, %s, %s, %s)",
+                    (self.sessions[0], self.owners[0], strategy_a, run_a_other),
+                    "P0002",
+                )
+                assert_sqlstate(
+                    "large_version_detail",
+                    "SELECT * FROM trade_x.get_my_strategy_version_detail(%s, %s, %s, %s)",
+                    (self.sessions[0], self.owners[0], strategy_a, version_large),
+                    "TX001",
+                )
+                assert_sqlstate(
+                    "large_run_detail",
+                    "SELECT * FROM trade_x.get_my_strategy_run_detail(%s, %s, %s, %s)",
+                    (self.sessions[0], self.owners[0], strategy_a, run_large),
+                    "TX001",
+                )
+            finally:
+                connection.rollback()
+
     def test_strategy_pages_use_uuid_tiebreak_and_isolate_owners(self):
         owner_a_ids = sorted((uuid4(), uuid4()), key=lambda value: value.int)
         owner_b_id = uuid4()

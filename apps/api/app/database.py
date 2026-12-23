@@ -35,6 +35,10 @@ class StoreInvalidInput(Exception):
     pass
 
 
+class StorePayloadTooLarge(StoreInvalidInput):
+    pass
+
+
 def _connect():
     dsn = os.environ.get("TX_DATABASE_URL")
     if not dsn:
@@ -66,6 +70,8 @@ def _run_one(sql: str, params: tuple[Any, ...]) -> dict[str, Any] | None:
             raise StoreNotFound from None
         if sqlstate == "22023":
             raise StoreInvalidInput from None
+        if sqlstate == "TX001":
+            raise StorePayloadTooLarge from None
         if sqlstate is not None:
             raise StoreUnavailable from None
         raise
@@ -340,3 +346,24 @@ def list_strategy_versions(
         if sqlstate is not None:
             raise StoreUnavailable from None
         raise
+
+def get_strategy_version_detail(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    version_id: UUID,
+) -> dict[str, Any] | None:
+    return _run_one(
+        "SELECT * FROM trade_x.get_my_strategy_version_detail(%s, %s, %s, %s)",
+        (principal.session_hash, principal.owner_id, strategy_id, version_id),
+    )
+
+
+def get_strategy_run_detail(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    run_id: UUID,
+) -> dict[str, Any] | None:
+    return _run_one(
+        "SELECT * FROM trade_x.get_my_strategy_run_detail(%s, %s, %s, %s)",
+        (principal.session_hash, principal.owner_id, strategy_id, run_id),
+    )

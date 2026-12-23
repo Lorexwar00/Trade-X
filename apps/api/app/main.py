@@ -21,6 +21,7 @@ from app.request_limits import StrategyLabBodyLimitMiddleware
 from app.database import (
     StoreInvalidInput,
     StoreNotFound,
+    StorePayloadTooLarge,
     StoreRevisionConflict,
     StoreUnauthenticated,
     StoreUnavailable,
@@ -33,6 +34,8 @@ from app.database import (
     list_strategy_runs as load_strategy_runs,
     get_strategy_detail as load_strategy_detail,
     list_strategy_versions as load_strategy_versions,
+    get_strategy_version_detail as load_strategy_version_detail,
+    get_strategy_run_detail as load_strategy_run_detail,
     promote_strategy_version as promote_saved_version,
     record_strategy_run as save_strategy_run,
 )
@@ -207,6 +210,8 @@ def _store_error(request: Request, exc: Exception) -> JSONResponse:
         return _error(404, "not_found", "Risorsa non disponibile.", request_id)
     if isinstance(exc, StoreRevisionConflict):
         return _error(412, "revision_conflict", "La risorsa è stata aggiornata.", request_id)
+    if isinstance(exc, StorePayloadTooLarge):
+        return _error(413, "response_too_large", "Il dettaglio supera il limite di lettura.", request_id)
     if isinstance(exc, StoreInvalidInput):
         return _error(400, "validation_error", "Richiesta non valida.", request_id)
     return _error(503, "dependency_unavailable", "Il servizio non è configurato.", request_id)
@@ -538,6 +543,46 @@ def list_strategy_versions_route(
             "next_before_version_number": next_before_version_number,
             "has_more": has_more,
         }),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.get("/api/v1/me/strategies/{strategy_id}/versions/{version_id}", include_in_schema=False)
+def get_strategy_version_detail_route(
+    strategy_id: UUID,
+    version_id: UUID,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        version = load_strategy_version_detail(principal, strategy_id, version_id)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    if version is None:
+        return _strategy_not_found(request)
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({"version": version}),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.get("/api/v1/me/strategies/{strategy_id}/runs/{run_id}", include_in_schema=False)
+def get_strategy_run_detail_route(
+    strategy_id: UUID,
+    run_id: UUID,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        run = load_strategy_run_detail(principal, strategy_id, run_id)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    if run is None:
+        return _strategy_not_found(request)
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({"run": run}),
         headers={"Cache-Control": "no-store"},
     )
 
