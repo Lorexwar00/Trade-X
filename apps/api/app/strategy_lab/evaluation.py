@@ -6,9 +6,11 @@ from decimal import (
     Context, Decimal, DivisionByZero, InvalidOperation, Overflow,
     ROUND_HALF_EVEN, localcontext,
 )
+from fractions import Fraction
 import hashlib
 import json
 import random
+from statistics import mean as _statistics_mean, stdev as _statistics_stdev
 from typing import Literal, Mapping, Sequence
 
 from app.strategy_lab.core import Bar, CostModel, Rule, Signal, StrategyVersion, evaluate
@@ -1000,3 +1002,149 @@ def contextual_evidence(
                 stderr = variance.sqrt() / D(count).sqrt()
             evidence.append(ContextEvidence(*key, count, mean, stderr, count < 2))
     return tuple(evidence)
+
+
+@dataclass(frozen=True, slots=True)
+class ContextWindowComparison:
+    """Per-context evidence across explicit event-month and availability windows."""
+
+    month_grouping: Literal["year_month", "month_of_year"]
+    month: str
+    session: str
+    market: str
+    regime: str
+    historical_start_month: str
+    recent_start_month: str
+    recent_end_month: str
+    available_as_of: datetime
+    historical_sample_count: int
+    historical_mean: Decimal | None
+    historical_standard_error: Decimal | None
+    recent_sample_count: int
+    recent_mean: Decimal | None
+    recent_standard_error: Decimal | None
+    delta: Decimal | None
+    insufficient_sample: bool
+
+
+def _context_month_index(value: object) -> int:
+    if (
+        type(value) is not str
+        or len(value) != 7
+        or value[4] != "-"
+        or any(char not in "0123456789" for char in value[:4] + value[5:])
+    ):
+        raise ValueError("context month must use ASCII YYYY-MM")
+    year, month = int(value[:4]), int(value[5:])
+    if not 1 <= year <= 9999 or not 1 <= month <= 12:
+        raise ValueError("context month is outside the supported calendar")
+    return year * 12 + month - 1
+
+
+def _context_window_stats(
+    values: Sequence[Decimal],
+) -> tuple[int, Decimal | None, Decimal | None]:
+    ordered = tuple(sorted(values))
+    count = len(ordered)
+    if count == 0:
+        return 0, None, None
+    with localcontext(_DECIMAL_CONTEXT):
+        mean_value = _statistics_mean(ordered)
+        if count < 2:
+            return count, mean_value, None
+        standard_error = _statistics_stdev(ordered) / D(count).sqrt()
+        return count, mean_value, standard_error
+
+
+def compare_context_windows(
+    observations: Sequence[ContextObservation], *, version_id: str,
+    historical_start_month: str, recent_start_month: str,
+    recent_end_month: str, available_as_of: datetime,
+    month_grouping: Literal["year_month", "month_of_year"],
+) -> tuple[ContextWindowComparison, ...]:
+    """Compare declared event months in disjoint windows, scoped by version and availability.
+
+    Historical event months are [historical_start_month, recent_start_month);
+    recent event months are [recent_start_month, recent_end_month]. The declared
+    ContextObservation.month determines event-month membership and grouping.
+    available_as_of filters only when the observation became available; it never
+    supplies or changes the event month. month_grouping selects an exact YYYY-MM
+    bucket or an MM bucket that compares the same calendar month across years.
+    Evidence is descriptive, not a ranking, recommendation, drift verdict, or
+    parameter change.
+    """
+    if type(version_id) is not str or not version_id.strip():
+        raise ValueError("version_id is required")
+    if type(month_grouping) is not str or month_grouping not in (
+        "year_month", "month_of_year"
+    ):
+        raise ValueError("month_grouping must be year_month or month_of_year")
+    historical_index = _context_month_index(historical_start_month)
+    recent_index = _context_month_index(recent_start_month)
+    recent_end_index = _context_month_index(recent_end_month)
+    cutoff = _utc(available_as_of)
+    as_of_month_index = cutoff.year * 12 + cutoff.month - 1
+    if not historical_index < recent_index <= recent_end_index:
+        raise ValueError("context month windows must have increasing boundaries")
+    if recent_end_index > as_of_month_index:
+        raise ValueError("context month windows cannot extend beyond available_as_of month")
+
+    groups: dict[
+        tuple[str, str, str, str], tuple[list[Decimal], list[Decimal]]
+    ] = {}
+    for item in observations:
+        if not isinstance(item, ContextObservation):
+            raise ValueError("invalid context observation")
+        available = _utc(item.available_at)
+        if item.version_id != version_id or available > cutoff:
+            continue
+        if any(type(value) is not str or not value for value in (
+            item.session, item.market, item.regime
+        )):
+            raise ValueError("context labels must be non-empty text")
+        event_month_index = _context_month_index(item.month)
+        if not historical_index <= event_month_index <= recent_end_index:
+            continue
+        bucket = item.month if month_grouping == "year_month" else item.month[5:]
+        key = (bucket, item.session, item.market, item.regime)
+        historical_values, recent_values = groups.setdefault(key, ([], []))
+        target = recent_values if event_month_index >= recent_index else historical_values
+        target.append(_decimal(item.net_realized_pnl, "context P&L"))
+
+    comparisons: list[ContextWindowComparison] = []
+    for key in sorted(groups):
+        historical_values, recent_values = groups[key]
+        historical_count, historical_mean, historical_error = _context_window_stats(
+            historical_values
+        )
+        recent_count, recent_mean, recent_error = _context_window_stats(recent_values)
+        delta = None
+        if historical_count and recent_count:
+            historical_exact_mean = (
+                sum((Fraction(value) for value in historical_values), Fraction())
+                / historical_count
+            )
+            recent_exact_mean = (
+                sum((Fraction(value) for value in recent_values), Fraction())
+                / recent_count
+            )
+            exact_delta = recent_exact_mean - historical_exact_mean
+            with localcontext(_DECIMAL_CONTEXT):
+                delta = D(exact_delta.numerator) / D(exact_delta.denominator)
+        comparisons.append(ContextWindowComparison(
+            month_grouping,
+            *key,
+            historical_start_month,
+            recent_start_month,
+            recent_end_month,
+            cutoff,
+            historical_count,
+            historical_mean,
+            historical_error,
+            recent_count,
+            recent_mean,
+            recent_error,
+            delta,
+            historical_count < 2 or recent_count < 2,
+        ))
+    return tuple(comparisons)

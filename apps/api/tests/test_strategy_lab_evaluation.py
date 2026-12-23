@@ -7,6 +7,7 @@ from app.strategy_lab.core import Bar, CostModel, Rule, StrategyVersion
 from app.strategy_lab.evaluation import (
     ContextObservation, EvaluationResult, ExecutionPolicy, ForwardCheckpointStore,
     CalendarGap, RunDeduplicator, RunManifest, TradeSpec, bootstrap_mean, contextual_evidence,
+    compare_context_windows,
     cost_model_hash, dataset_snapshot_hash, deduplicate_bars, evaluate_run, walk_forward_windows,
 )
 
@@ -419,6 +420,243 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(len(evidence), 1)
         self.assertEqual(evidence[0].sample_count, 2)
         self.assertEqual(evidence[0].mean, D("0.5"))
+
+    def test_context_windows_compare_declared_months_across_years(self):
+        observations = (
+            ContextObservation(
+                "v1", datetime(2016, 9, 1, tzinfo=UTC),
+                "2016-08", "regular", "US", "trend", D("2"),
+            ),
+            ContextObservation(
+                "v1", datetime(2016, 9, 2, tzinfo=UTC),
+                "2016-08", "regular", "US", "trend", D("4"),
+            ),
+            ContextObservation(
+                "v1", datetime(2026, 9, 1, tzinfo=UTC),
+                "2026-08", "regular", "US", "trend", D("10"),
+            ),
+            ContextObservation(
+                "v1", datetime(2026, 9, 2, tzinfo=UTC),
+                "2026-08", "regular", "US", "trend", D("14"),
+            ),
+            ContextObservation(
+                "v1", datetime(2026, 4, 1, tzinfo=UTC),
+                "2026-03", "regular", "US", "trend", D("8"),
+            ),
+            ContextObservation(
+                "v1", datetime(2026, 10, 2, tzinfo=UTC),
+                "2026-10", "regular", "US", "trend", D("999"),
+            ),
+            ContextObservation(
+                "v2", datetime(2026, 9, 3, tzinfo=UTC),
+                "2026-08", "regular", "US", "trend", D("500"),
+            ),
+        )
+        args = dict(
+            version_id="v1", historical_start_month="2016-01",
+            recent_start_month="2026-01", recent_end_month="2026-10",
+            available_as_of=datetime(2026, 10, 1, tzinfo=UTC),
+        )
+
+        seasonal = compare_context_windows(
+            observations, month_grouping="month_of_year", **args
+        )
+        by_season = {item.month: item for item in seasonal}
+        self.assertEqual(set(by_season), {"03", "08"})
+        august = by_season["08"]
+        self.assertEqual(august.month_grouping, "month_of_year")
+        self.assertEqual(august.historical_sample_count, 2)
+        self.assertEqual(august.historical_mean, D("3"))
+        self.assertEqual(august.recent_sample_count, 2)
+        self.assertEqual(august.recent_mean, D("12"))
+        self.assertEqual(august.delta, D("9"))
+        self.assertFalse(august.insufficient_sample)
+        march = by_season["03"]
+        self.assertEqual(march.recent_sample_count, 1)
+        self.assertIsNone(march.recent_standard_error)
+        self.assertIsNone(march.delta)
+        self.assertTrue(march.insufficient_sample)
+
+        annual = compare_context_windows(
+            observations, month_grouping="year_month", **args
+        )
+        self.assertEqual(
+            [item.month for item in annual],
+            ["2016-08", "2026-03", "2026-08"],
+        )
+        self.assertEqual(
+            [(item.historical_sample_count, item.recent_sample_count) for item in annual],
+            [(2, 0), (0, 1), (0, 2)],
+        )
+
+    def test_context_window_comparison_is_version_as_of_and_context_scoped(self):
+        available_base = datetime(2027, 1, 5, 14, 30, tzinfo=UTC)
+        observations = (
+            ContextObservation(
+                "v1", available_base, "2025-12", "regular", "US", "trend", D("2")
+            ),
+            ContextObservation(
+                "v1", available_base + timedelta(days=1), "2025-12",
+                "regular", "US", "trend", D("4"),
+            ),
+            ContextObservation(
+                "v1", available_base + timedelta(days=2), "2026-12",
+                "regular", "US", "trend", D("12"),
+            ),
+            ContextObservation(
+                "v1", available_base + timedelta(days=3), "2026-12",
+                "regular", "US", "trend", D("12"),
+            ),
+            ContextObservation(
+                "v1", available_base + timedelta(days=5), "2026-12",
+                "regular", "US", "trend", D("999"),
+            ),
+            ContextObservation(
+                "v2", available_base + timedelta(days=3), "2026-12",
+                "regular", "US", "trend", D("500"),
+            ),
+            ContextObservation(
+                "v1", available_base + timedelta(days=1), "2025-12",
+                "regular", "EU", "trend", D("8"),
+            ),
+        )
+        args = dict(
+            version_id="v1", historical_start_month="2025-12",
+            recent_start_month="2026-12", recent_end_month="2026-12",
+            available_as_of=available_base + timedelta(days=4),
+            month_grouping="month_of_year",
+        )
+        evidence = compare_context_windows(observations, **args)
+        by_market = {item.market: item for item in evidence}
+        us = by_market["US"]
+        self.assertEqual(us.month, "12")
+        self.assertEqual(us.month_grouping, "month_of_year")
+        self.assertEqual(us.historical_sample_count, 2)
+        self.assertEqual(us.historical_mean, D("3"))
+        self.assertEqual(us.recent_sample_count, 2)
+        self.assertEqual(us.recent_mean, D("12"))
+        self.assertEqual(us.delta, D("9"))
+        self.assertFalse(us.insufficient_sample)
+        self.assertEqual(us.historical_standard_error, D("1"))
+        self.assertEqual(us.recent_standard_error, D("0"))
+        eu = by_market["EU"]
+        self.assertEqual(eu.historical_sample_count, 1)
+        self.assertEqual(eu.recent_sample_count, 0)
+        self.assertIsNone(eu.delta)
+        self.assertTrue(eu.insufficient_sample)
+        self.assertEqual(
+            evidence, compare_context_windows(tuple(reversed(observations)), **args)
+        )
+
+    def test_context_months_support_earliest_calendar_year(self):
+        available_as_of = datetime(1, 2, 15, tzinfo=UTC)
+        observations = (
+            ContextObservation(
+                "v1", available_as_of, "0001-01",
+                "regular", "US", "trend", D("1"),
+            ),
+            ContextObservation(
+                "v1", available_as_of, "0001-02",
+                "regular", "US", "trend", D("2"),
+            ),
+        )
+        evidence = compare_context_windows(
+            observations, version_id="v1",
+            historical_start_month="0001-01",
+            recent_start_month="0001-02",
+            recent_end_month="0001-02",
+            available_as_of=available_as_of,
+            month_grouping="year_month",
+        )
+        self.assertEqual(
+            [item.month for item in evidence], ["0001-01", "0001-02"]
+        )
+
+    def test_context_window_comparison_rejects_invalid_month_labels_and_modes(self):
+        args = dict(
+            version_id="v1", historical_start_month="2026-01",
+            recent_start_month="2026-02", recent_end_month="2026-12",
+            available_as_of=datetime(2027, 1, 5, 14, 30, tzinfo=UTC),
+            month_grouping="year_month",
+        )
+        invalid_labels = (
+            "2026-00", "2026-13", "0000-08", "26-08",
+            "2026-08 ", "2026-0A", "２０２６-０８",
+        )
+        for label in invalid_labels:
+            with self.subTest(label=label):
+                observation = ContextObservation(
+                    "v1", T0, label, "regular", "US", "trend", D("1")
+                )
+                with self.assertRaises(ValueError):
+                    compare_context_windows((observation,), **args)
+        observation = ContextObservation(
+            "v1", T0, "2026-03", "regular", "US", "trend", D("1")
+        )
+        with self.assertRaisesRegex(ValueError, "month_grouping"):
+            compare_context_windows(
+                (observation,), **{**args, "month_grouping": "ambiguous"}
+            )
+        with self.assertRaisesRegex(ValueError, "increasing boundaries"):
+            compare_context_windows(
+                (), **{**args, "recent_start_month": "2026-01"}
+            )
+        with self.assertRaisesRegex(ValueError, "beyond available_as_of month"):
+            compare_context_windows(
+                (), **{**args, "recent_end_month": "2027-02"}
+            )
+
+    def test_context_window_stats_keep_exact_decimal_accumulation(self):
+        context = ("regular", "US")
+        recent_available = datetime(2027, 1, 5, 14, 30, tzinfo=UTC)
+        one = D("10000000000000000000000000000000000000000")
+        one_plus = D("10000000000000000000000000000000000000001")
+        observations = (
+            ContextObservation("v1", T0, "2025-12", *context, "cancel", D("-1E40")),
+            ContextObservation(
+                "v1", T0 + timedelta(hours=1), "2025-12",
+                *context, "cancel", D("1"),
+            ),
+            ContextObservation(
+                "v1", T0 + timedelta(hours=2), "2025-12",
+                *context, "cancel", D("1E40"),
+            ),
+            ContextObservation("v1", T0, "2025-12", *context, "adjacent", one),
+            ContextObservation(
+                "v1", T0 + timedelta(hours=1), "2025-12",
+                *context, "adjacent", one_plus,
+            ),
+            ContextObservation("v1", T0, "2025-12", *context, "shift", one),
+            ContextObservation(
+                "v1", T0 + timedelta(hours=1), "2025-12",
+                *context, "shift", one,
+            ),
+            ContextObservation(
+                "v1", recent_available + timedelta(days=1), "2026-12",
+                *context, "shift", one_plus,
+            ),
+            ContextObservation(
+                "v1", recent_available + timedelta(days=1, hours=1), "2026-12",
+                *context, "shift", one_plus,
+            ),
+        )
+        evidence = compare_context_windows(
+            observations, version_id="v1",
+            historical_start_month="2025-12", recent_start_month="2026-12",
+            recent_end_month="2026-12",
+            available_as_of=recent_available + timedelta(days=2),
+            month_grouping="month_of_year",
+        )
+        by_regime = {item.regime: item for item in evidence}
+        self.assertEqual(
+            by_regime["cancel"].historical_mean,
+            D("0.3333333333333333333333333333333333"),
+        )
+        self.assertEqual(by_regime["adjacent"].historical_standard_error, D("0.5"))
+        self.assertEqual(
+            by_regime["shift"].historical_mean, by_regime["shift"].recent_mean
+        )
+        self.assertEqual(by_regime["shift"].delta, D("1"))
 
     def test_strict_decimal_rejects_float_and_bool(self):
         with self.assertRaises(ValueError):
