@@ -1,0 +1,231 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {createHash} from 'node:crypto';
+import {StrategySessionGate} from '../app/strategy-lab/session-gate.ts';
+import {proxyStrategyRequest, MAX_STRATEGY_BODY_BYTES, MAX_STRATEGY_RESPONSE_BYTES} from '../app/api/strategy-lab/proxy.ts';
+
+const publicOrigin = 'https://trade.example.test';
+const settings = {upstream: 'https://upstream.example.test', publicOrigin};
+const uuid = '11111111-1111-1111-1111-111111111111';
+const session = Buffer.alloc(32, 7).toString('base64url');
+const generationHeader = 'x-tx-session-generation';
+const generation = createHash('sha256').update('trade-x:strategy-web-generation:v1\0', 'ascii').update(session, 'ascii').digest('base64url');
+const token = 'v1.1798060000.' + 'A'.repeat(43);
+const idem = 'strategy-fixture-request-1234';
+const csrfHeaders = {origin: publicOrigin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', 'x-csrf-token': token, 'idempotency-key': idem, [generationHeader]: generation};
+function request(parts, options = {}) {
+  const {query = '', headers = {}, ...init} = options;
+  return new Request(`${publicOrigin}/api/strategy-lab/${parts.join('/')}${query}`, {
+    ...init, headers: {host: 'trade.example.test', cookie: `other=secret; __Host-tx_session=${session}`, ...headers},
+  });
+}
+function json(status = 200, headers = {}, value = {ok: true}) {
+  return Response.json(value, {status, headers});
+}
+function expectNoSend() { assert.fail('must not contact upstream'); }
+
+ test('closed allowlist and query policy reject arbitrary or ambiguous endpoints', async () => {
+  const cases = [
+    [['accounts'], {}, 404], [['strategies', '..'], {}, 404],
+    [['strategies', uuid, 'runs', 'not-uuid'], {}, 404],
+    [['strategies', uuid, 'forward'], {method: 'POST'}, 404],
+    [['strategies', uuid, 'runs'], {method: 'DELETE'}, 405],
+    [['strategies'], {query: '?limit=1&limit=2'}, 400],
+    [['strategies'], {query: '?limit=101'}, 400],
+    [['strategies'], {query: '?owner_id=' + uuid}, 400],
+    [['strategies', uuid], {query: '?cursor=a.b'}, 400],
+    [['strategies', uuid, 'versions'], {query: '?before_version_number=2147483648'}, 400],
+  ];
+  for (const [parts, options, status] of cases) {
+    const response = await proxyStrategyRequest(request(parts, options), parts, settings, expectNoSend);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+});
+
+ test('unconfigured, wrong host, cross-origin and invalid/missing session fail closed before fetch', async () => {
+  const parts = ['strategies'];
+  assert.equal((await proxyStrategyRequest(request(parts), parts, {}, expectNoSend)).status, 503);
+  assert.equal((await proxyStrategyRequest(request(parts), parts, {...settings, upstream: 'https://user@upstream.example.test'}, expectNoSend)).status, 503);
+  for (const headers of [{host: 'other.example.test'}, {origin: 'https://outside.example'}, {'sec-fetch-site': 'cross-site'}]) {
+    assert.equal((await proxyStrategyRequest(request(parts, {headers}), parts, settings, expectNoSend)).status, 403);
+  }
+  for (const cookie of ['', 'other=abc', `__Host-tx_session=${session}; __Host-tx_session=${session}`, '__Host-tx_session=' + 'A'.repeat(42)]) {
+    assert.equal((await proxyStrategyRequest(request(parts, {headers: {cookie, 'x-owner-id': uuid, authorization: 'Bearer attacker'}}), parts, settings, expectNoSend)).status, 401);
+  }
+});
+
+ test('fixed path, minimal headers and response filtering, no redirect or shared cache', async () => {
+  const parts = ['strategies', uuid, 'runs'];
+  let captured;
+  const response = await proxyStrategyRequest(request(parts, {query: '?limit=10&cursor=a.b', headers: {
+    authorization: 'Bearer attacker', 'x-owner-id': uuid, forwarded: 'host=attacker.test', 'x-forwarded-host': 'attacker.test', 'x-other-secret': 'never',
+  }}), parts, settings, async (url, init) => {
+    captured = {url: String(url), init};
+    return json(200, {'set-cookie': 'other=leak', 'cache-control': 'public, max-age=1000', 'x-csrf-token': token, 'x-request-id': uuid, 'x-owner-id': 'never'});
+  });
+  assert.equal(captured.url, `${settings.upstream}/api/v1/me/strategies/${uuid}/runs?limit=10&cursor=a.b`);
+  assert.equal(captured.init.redirect, 'manual');
+  assert.equal(captured.init.cache, 'no-store');
+  assert.deepEqual([...captured.init.headers.entries()], [['accept', 'application/json'], ['cookie', `__Host-tx_session=${session}`], ['host', 'trade.example.test']]);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('x-csrf-token'), token);
+  assert.equal(response.headers.get('x-request-id'), uuid);
+  assert.equal(response.headers.get('set-cookie'), null);
+  assert.equal(response.headers.get('x-owner-id'), null);
+});
+
+ test('writes enforce exact origin, csrf and idempotency per endpoint', async () => {
+  const parts = ['strategies', uuid, 'backtests'];
+  const body = JSON.stringify({version_id: uuid});
+  for (const headers of [{...csrfHeaders, origin: 'https://outside.example'}, {...csrfHeaders, 'x-csrf-token': 'invalid'}]) {
+    assert.equal((await proxyStrategyRequest(request(parts, {method: 'POST', headers, body}), parts, settings, expectNoSend)).status, 403);
+  }
+  assert.equal((await proxyStrategyRequest(request(parts, {method: 'POST', headers: {...csrfHeaders, 'idempotency-key': 'short'}, body}), parts, settings, expectNoSend)).status, 400);
+  const sent = await proxyStrategyRequest(request(parts, {method: 'POST', headers: csrfHeaders, body}), parts, settings, async (_url, init) => {
+    assert.equal(init.headers.get('origin'), publicOrigin);
+    assert.equal(init.headers.get('x-csrf-token'), token);
+    assert.equal(init.headers.get('idempotency-key'), idem);
+    assert.equal(new TextDecoder().decode(init.body), body);
+    return json(201);
+  });
+  assert.equal(sent.status, 201);
+  const promotions = ['strategies', uuid, 'promotions'];
+  await proxyStrategyRequest(request(promotions, {method: 'POST', headers: csrfHeaders, body}), promotions, settings, async (_url, init) => {
+    assert.equal(init.headers.get('idempotency-key'), null);
+    return json(200);
+  });
+});
+
+ test('bounds declared and actual request/response streams', async () => {
+  const parts = ['strategies'];
+  const options = {method: 'POST', headers: {...csrfHeaders, 'content-length': String(MAX_STRATEGY_BODY_BYTES + 1)}, body: '{}'};
+  assert.equal((await proxyStrategyRequest(request(parts, options), parts, settings, expectNoSend)).status, 413);
+  const chunks = new ReadableStream({start(controller) {
+    controller.enqueue(new Uint8Array(MAX_STRATEGY_BODY_BYTES)); controller.enqueue(new Uint8Array(1)); controller.close();
+  }});
+  assert.equal((await proxyStrategyRequest(request(parts, {method: 'POST', headers: csrfHeaders, body: chunks, duplex: 'half'}), parts, settings, expectNoSend)).status, 413);
+  const oversized = () => Promise.resolve(new Response(new Uint8Array(MAX_STRATEGY_RESPONSE_BYTES + 1), {headers: {'content-type': 'application/json'}}));
+  assert.equal((await proxyStrategyRequest(request(parts), parts, settings, oversized)).status, 502);
+  const declared = () => Promise.resolve(json(200, {'content-length': String(MAX_STRATEGY_RESPONSE_BYTES + 1)}));
+  assert.equal((await proxyStrategyRequest(request(parts), parts, settings, declared)).status, 502);
+});
+
+ test('upstream redirects rejected; real owner-scoped unauthenticated/not-found remain failures', async () => {
+  const parts = ['strategies', uuid];
+  const redirect = await proxyStrategyRequest(request(parts), parts, settings,
+    async () => new Response(null, {status: 302, headers: {location: 'https://evil.example'}}));
+  assert.equal(redirect.status, 502);
+  assert.equal(redirect.headers.get('location'), null);
+  for (const code of [401, 403, 404, 503]) {
+    const response = await proxyStrategyRequest(request(parts), parts, settings,
+      async () => json(code, {'cache-control': 'public', 'x-csrf-token': token}, {error: {code: 'not_found'}}));
+    assert.equal(response.status, code);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    if (code === 401 || code === 403) assert.equal(response.headers.get('x-csrf-token'), null);
+    assert.deepEqual(await response.json(), {error: {code: 'not_found'}});
+  }
+});
+
+ test('actual Node transport keeps trusted Host and never follows upstream Location', async () => {
+  const received = [];
+  const server = createServer((req, res) => {
+    received.push({url: req.url, host: req.headers.host, cookie: req.headers.cookie});
+    res.writeHead(302, {location: '/should-not-be-followed'});
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const local = {...settings, upstream: `http://127.0.0.1:${server.address().port}`};
+    const parts = ['strategies'];
+    const response = await proxyStrategyRequest(request(parts), parts, local);
+    assert.equal(response.status, 502);
+    assert.deepEqual(received, [{url: '/api/v1/me/strategies', host: 'trade.example.test', cookie: `__Host-tx_session=${session}`}]);
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+});
+
+ test('actual Node transport streams bounded POST and JSON response without leaking headers', async () => {
+  const received = [];
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      received.push({host: req.headers.host, origin: req.headers.origin, csrf: req.headers['x-csrf-token'], key: req.headers['idempotency-key'], other: req.headers['x-owner-id'], body: Buffer.concat(chunks).toString()});
+      res.writeHead(201, {'content-type': 'application/json', 'x-csrf-token': token, 'set-cookie': 'secret=not-forwarded'});
+      res.write('{"created":'); res.end('true}');
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const local = {...settings, upstream: `http://127.0.0.1:${server.address().port}`};
+    const parts = ['strategies'];
+    const body = '{"name":"fixture"}';
+    const response = await proxyStrategyRequest(request(parts, {method: 'POST', headers: {...csrfHeaders, 'x-owner-id': uuid}, body}), parts, local);
+    assert.equal(response.status, 201);
+    assert.deepEqual(await response.json(), {created: true});
+    assert.equal(response.headers.get('x-csrf-token'), token);
+    assert.equal(response.headers.get('set-cookie'), null);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(received, [{host: 'trade.example.test', origin: publicOrigin, csrf: token, key: idem, other: undefined, body}]);
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+});
+
+ test('generation is server-owned, domain-separated and binds later requests before upstream', async () => {
+  const parts = ['strategies'];
+  const spoof = 'Z'.repeat(43);
+  const first = await proxyStrategyRequest(request(parts), parts, settings, async (_url, init) => {
+    assert.equal(init.headers.has(generationHeader), false);
+    return json(200, {[generationHeader]: spoof, 'x-csrf-token': token});
+  });
+  assert.equal(first.headers.get(generationHeader), generation);
+  assert.notEqual(generation, session);
+  assert.notEqual(generation, createHash('sha256').update(Buffer.from(session, 'base64url')).digest('base64url'));
+  assert.equal(first.headers.get('cache-control'), 'no-store');
+  const nextSession = Buffer.alloc(32, 9).toString('base64url');
+  const nextCookie = `__Host-tx_session=${nextSession}`;
+  const mismatch = await proxyStrategyRequest(request(parts, {headers: {cookie: nextCookie, [generationHeader]: generation}}), parts, settings, expectNoSend);
+  assert.equal(mismatch.status, 409);
+  assert.equal((await mismatch.json()).error.code, 'session_changed');
+  assert.equal(mismatch.headers.get(generationHeader), null);
+  assert.equal((await proxyStrategyRequest(request(parts, {method: 'POST', headers: {...csrfHeaders, cookie: nextCookie}, body: '{}'}), parts, settings, expectNoSend)).status, 409);
+  const missing = {...csrfHeaders}; delete missing[generationHeader];
+  assert.equal((await proxyStrategyRequest(request(parts, {method: 'POST', headers: missing, body: '{}'}), parts, settings, expectNoSend)).status, 409);
+  const fresh = await proxyStrategyRequest(request(parts, {headers: {cookie: nextCookie}}), parts, settings, async () => json());
+  assert.notEqual(fresh.headers.get(generationHeader), generation);
+  assert.match(fresh.headers.get(generationHeader), /^[A-Za-z0-9_-]{43}$/);
+  const retained = await proxyStrategyRequest(request(parts, {headers: {[generationHeader]: generation}}), parts, settings, async (_url, init) => {
+    assert.equal(init.headers.has(generationHeader), false);
+    return json(200, {[generationHeader]: spoof});
+  });
+  assert.equal(retained.headers.get(generationHeader), generation);
+});
+
+ test('session gate refuses silent transition and invalidates stale in-flight tickets', () => {
+  const gate = new StrategySessionGate();
+  const first = gate.begin();
+  assert.equal(gate.begin(), null);
+  assert.equal(gate.observe(null), false);
+  assert.equal(gate.observe(generation), true);
+  const other = 'B'.repeat(43);
+  assert.equal(gate.observe(other), false);
+  assert.equal(gate.marker, generation);
+  gate.interrupt(false); // focus/visibility shields UI, preserves marker for revalidation
+  assert.equal(first.signal.aborted, true);
+  assert.equal(gate.isCurrent(first), false);
+  assert.equal(gate.marker, generation);
+  const next = gate.begin();
+  assert.equal(gate.finish(first), false); // stale completion cannot unlock new action
+  assert.equal(gate.isCurrent(next), true);
+  assert.equal(gate.observe(other), false);
+  gate.interrupt(true); // actual mismatch: clear old marker, data, draft and pending in client
+  assert.equal(next.signal.aborted, true);
+  assert.equal(gate.marker, null);
+  const fresh = gate.begin();
+  assert.equal(gate.observe(other), true);
+  assert.equal(gate.marker, other);
+  assert.equal(gate.finish(fresh), true);
+});

@@ -77,6 +77,8 @@ jobs:
           cache-dependency-path: apps/web/pnpm-lock.yaml
       - name: Install frozen web dependencies
         run: pnpm install --frozen-lockfile
+      - name: Test Strategy Lab proxy
+        run: node --test tests/strategy-proxy.test.mjs
       - name: Typecheck
         run: pnpm run typecheck
       - name: Build
