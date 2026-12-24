@@ -49,6 +49,8 @@ _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.get_my_strategy_detail(bytea,uuid,uuid)",
     "trade_x.get_my_strategy_version_detail(bytea,uuid,uuid,uuid)",
     "trade_x.resolve_active_session_owner(bytea,text)",
+    "trade_x.record_my_backtest_run(bytea,uuid,uuid,uuid,uuid,text,text,jsonb,jsonb,jsonb)",
+    "trade_x.commit_my_forward_checkpoint(bytea,uuid,uuid,uuid,uuid,text,text,text,text,text,text,text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,text,boolean,boolean,text,text,jsonb,jsonb,jsonb)",
 )
 
 
@@ -253,14 +255,70 @@ def record_strategy_run(
     result: dict[str, Any],
     provenance: dict[str, Any],
 ) -> dict[str, Any] | None:
+    # Forward runs can only be appended by the atomic checkpoint function.
+    # This API-backed recorder is deliberately a backtest-only path.
+    if run_kind != "backtest":
+        raise StoreInvalidInput
     from psycopg.types.json import Jsonb
 
     return _run_one(
-        "SELECT * FROM trade_x.record_my_strategy_run(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "SELECT * FROM trade_x.record_my_backtest_run(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             principal.session_hash, principal.owner_id, run_id, strategy_id,
-            version_id, run_kind, idempotency_key, request_hash,
+            version_id, idempotency_key, request_hash,
             Jsonb(manifest), Jsonb(result), Jsonb(provenance),
+        ),
+    )
+
+
+def commit_forward_checkpoint(
+    principal: AuthenticatedPrincipal,
+    work: Any,
+    plan: Any,
+    manifest: dict[str, Any],
+    result: dict[str, Any],
+    provenance: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Commit one already-evaluated forward unit through the atomic DB boundary.
+
+    This is an internal persistence port, not an HTTP endpoint or scheduler. The
+    SQL function authenticates the opaque session again and derives the tenant;
+    this adapter only rejects an obvious principal/work mismatch early.
+    """
+    from uuid import UUID
+
+    from psycopg.types.json import Jsonb
+
+    from app.strategy_lab.forward import ForwardPlan, ForwardWork, plan_forward_work
+    from app.strategy_lab.persistence import content_digest
+
+    if type(work) is not ForwardWork or type(plan) is not ForwardPlan:
+        raise StoreInvalidInput
+    if str(principal.owner_id) != work.tenant_id or plan.tenant_id != work.tenant_id:
+        raise StoreUnauthenticated
+    if plan != plan_forward_work(work):
+        raise StoreInvalidInput
+    if any(type(value) is not dict for value in (manifest, result, provenance)):
+        raise StoreInvalidInput
+    request_hash = content_digest({
+        "work_key": plan.work_key,
+        "request_fingerprint": plan.request_fingerprint,
+        "manifest": manifest,
+        "result": result,
+        "provenance": provenance,
+    })
+    return _run_one(
+        "SELECT * FROM trade_x.commit_my_forward_checkpoint(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            principal.session_hash, principal.owner_id,
+            UUID(plan.deterministic_run_id), UUID(plan.strategy_id), UUID(plan.version_id),
+            plan.state.value, plan.reason.value, plan.work_key,
+            plan.request_fingerprint, request_hash, plan.idempotency_key,
+            plan.market, plan.session_key, plan.window_start, plan.window_end,
+            plan.as_of, plan.finalize_after, plan.evaluated_at,
+            plan.captured_at, plan.latest_available_at, plan.window_status,
+            plan.data_present, plan.calendar_gap, plan.rights_state,
+            plan.snapshot_hash, Jsonb(manifest), Jsonb(result), Jsonb(provenance),
         ),
     )
 
@@ -491,6 +549,13 @@ def runtime_database_ready() -> bool:
                       )
                       AND NOT pg_catalog.has_any_column_privilege(
                         current_user, 'trade_x.strategy_run', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_function_privilege(
+                        current_user,
+                        pg_catalog.to_regprocedure(
+                          'trade_x.record_my_strategy_run(bytea,uuid,uuid,uuid,uuid,text,text,text,jsonb,jsonb,jsonb)'
+                        )::oid,
+                        'EXECUTE'
                       ) AS ready
                     FROM unnest(%s::text[]) AS required(signature)
                     """,

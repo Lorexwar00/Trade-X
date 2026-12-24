@@ -176,6 +176,13 @@ class ForwardPlan:
     reason: PlanReason
     as_of: datetime
     finalize_after: datetime
+    evaluated_at: datetime
+    captured_at: datetime | None
+    latest_available_at: datetime | None
+    data_present: bool
+    calendar_gap: bool
+    rights_state: str
+    window_status: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +194,7 @@ class CheckpointResult:
 
 
 class ForwardCheckpointPort(Protocol):
-    """Required DB boundary for the next tranche; this module implements no store.
+    """Contract for the persistent checkpoint boundary; this module implements no SQL store.
 
     commit_forward must authenticate/derive the tenant, take a strategy lock before
     checking the unique work key, replay an identical checkpoint before consulting
@@ -224,6 +231,13 @@ def _deferred_or_excluded(
         reason=reason,
         as_of=work.as_of,
         finalize_after=work.finalize_after,
+        evaluated_at=work.evaluated_at,
+        captured_at=work.captured_at,
+        latest_available_at=work.latest_available_at,
+        data_present=work.data_present,
+        calendar_gap=work.calendar_gap,
+        rights_state=work.rights_state,
+        window_status="closed" if work.evaluated_at >= work.window_end else "open",
     )
 
 
@@ -283,6 +297,13 @@ def plan_forward_work(work: ForwardWork) -> ForwardPlan:
         reason=PlanReason.READY,
         as_of=work.as_of,
         finalize_after=work.finalize_after,
+        evaluated_at=work.evaluated_at,
+        captured_at=work.captured_at,
+        latest_available_at=work.latest_available_at,
+        data_present=work.data_present,
+        calendar_gap=work.calendar_gap,
+        rights_state=work.rights_state,
+        window_status="closed",
     )
 
 
