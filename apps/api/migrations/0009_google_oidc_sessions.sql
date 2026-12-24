@@ -36,7 +36,8 @@ DECLARE
   v_status text;
 BEGIN
   IF p_session_hash IS NULL OR octet_length(p_session_hash) <> 32
-     OR p_subject IS NULL OR p_subject !~ '^[A-Za-z0-9._:-]{1,512}$'
+     OR p_subject IS NULL OR length(p_subject) NOT BETWEEN 1 AND 512
+     OR (p_subject COLLATE pg_catalog."C") !~ '^[A-Za-z0-9._:-]+$'
      OR p_issued_at IS NULL OR p_expires_at IS NULL
      OR p_issued_at < statement_timestamp() - interval '60 seconds'
      OR p_issued_at > statement_timestamp() + interval '60 seconds'

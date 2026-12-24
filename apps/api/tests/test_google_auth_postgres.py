@@ -17,6 +17,14 @@ class GoogleSessionPostgresTests(unittest.TestCase):
         owner=None;subject='test-google-'+str(uuid4());one=session_token_hash(os.urandom(32));two=session_token_hash(os.urandom(32));three=session_token_hash(os.urandom(32));now=datetime.now(timezone.utc)
         try:
             with psycopg.connect(ADMIN) as conn:self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.app_user WHERE issuer=%s',(GOOGLE_ISSUER,)).fetchone()[0],0)
+            # Bypass the Python input guard to exercise SQL validation itself.
+            with psycopg.connect(RUNTIME) as conn:
+                for invalid_subject in ('', 'x'*513, 'invalid subject', 'é'):
+                    with self.subTest(invalid_subject=invalid_subject[:20]),self.assertRaises(psycopg.Error) as denied:
+                        with conn.transaction():
+                            conn.execute('SELECT owner_id FROM trade_x.issue_google_session(%s,%s,%s,%s)',(three,invalid_subject,now,now+timedelta(hours=1)))
+                    self.assertEqual(denied.exception.sqlstate,'22023')
+            with psycopg.connect(ADMIN) as conn:self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.app_user WHERE issuer=%s',(GOOGLE_ISSUER,)).fetchone()[0],0)
             owner=database.issue_google_session(one,subject,now,now+timedelta(hours=1));self.assertIsNotNone(owner)
             self.assertEqual(database.issue_google_session(two,subject,now,now+timedelta(hours=1)),owner)
             self.assertEqual(database.resolve_session_owner(one,GOOGLE_ISSUER),owner);self.assertEqual(database.resolve_session_owner(two,GOOGLE_ISSUER),owner)
