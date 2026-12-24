@@ -21,7 +21,7 @@ jobs:
         working-directory: apps/api
     services:
       postgres:
-        image: postgres:17
+        image: postgres:18
         env:
           POSTGRES_PASSWORD: tx-test-only
           POSTGRES_HOST_AUTH_METHOD: trust
@@ -78,7 +78,7 @@ jobs:
       - name: Install frozen web dependencies
         run: pnpm install --frozen-lockfile
       - name: Test Strategy Lab proxy
-        run: node --test tests/strategy-proxy.test.mjs
+        run: node --test tests/strategy-proxy.test.mjs tests/auth-proxy.test.mjs
       - name: Typecheck
         run: pnpm run typecheck
       - name: Build

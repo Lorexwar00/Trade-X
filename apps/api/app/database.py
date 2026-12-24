@@ -39,7 +39,7 @@ class StorePayloadTooLarge(StoreInvalidInput):
     pass
 
 
-# One runtime-callable sentinel from each required migration (0001 through 0007).
+# One runtime-callable sentinel from each required migration (0001 through 0009).
 # The probe checks catalog metadata and grants only; it does not read tenant rows.
 _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.get_my_profile(bytea,uuid)",
@@ -51,6 +51,8 @@ _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.resolve_active_session_owner(bytea,text)",
     "trade_x.record_my_backtest_run(bytea,uuid,uuid,uuid,uuid,text,text,jsonb,jsonb,jsonb)",
     "trade_x.commit_my_forward_checkpoint(bytea,uuid,uuid,uuid,uuid,text,text,text,text,text,text,text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,text,boolean,boolean,text,text,jsonb,jsonb,jsonb)",
+    "trade_x.issue_google_session(bytea,text,timestamptz,timestamptz)",
+    "trade_x.revoke_google_session(bytea,uuid)",
 )
 
 
@@ -456,6 +458,41 @@ def resolve_session_owner(session_hash: bytes, expected_issuer: str) -> UUID | N
         (session_hash, expected_issuer),
     )
     return row["owner_id"] if row is not None else None
+
+
+def issue_google_session(
+    session_hash: bytes,
+    subject: str,
+    issued_at: datetime,
+    expires_at: datetime,
+) -> UUID | None:
+    """Create/reuse the one allowlisted Google principal and issue an opaque session.
+
+    The caller must pass claims from a locally verified Google ID token; the SQL
+    boundary independently enforces the single stable Google subject and only
+    grants the runtime this narrow SECURITY DEFINER function.
+    """
+    if (
+        not isinstance(session_hash, bytes) or len(session_hash) != 32
+        or not isinstance(subject, str) or not subject or len(subject) > 512
+        or not isinstance(issued_at, datetime) or not isinstance(expires_at, datetime)
+        or issued_at.tzinfo is None or expires_at.tzinfo is None
+    ):
+        raise StoreInvalidInput
+    row = _run_one(
+        "SELECT owner_id FROM trade_x.issue_google_session(%s, %s, %s, %s)",
+        (session_hash, subject, issued_at, expires_at),
+    )
+    return row["owner_id"] if row is not None else None
+
+
+def revoke_google_session(principal: AuthenticatedPrincipal) -> bool:
+    """Revoke only the caller's currently active Google session."""
+    row = _run_one(
+        "SELECT trade_x.revoke_google_session(%s, %s) AS revoked",
+        (principal.session_hash, principal.owner_id),
+    )
+    return bool(row and row["revoked"])
 
 
 def runtime_database_ready() -> bool:

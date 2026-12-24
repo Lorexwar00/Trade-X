@@ -28,6 +28,14 @@ _MAX_COOKIE_HEADER_BYTES = 8192
 _RESOLVER = Callable[[bytes], UUID | None]
 
 
+def _requires_browser_session(path: str) -> bool:
+    return (
+        path == "/api/v1/me"
+        or path.startswith("/api/v1/me/")
+        or path in {"/api/v1/auth/session", "/api/v1/auth/logout"}
+    )
+
+
 def session_token_hash(raw_token: bytes) -> bytes:
     if not isinstance(raw_token, bytes) or len(raw_token) != 32:
         raise ValueError("Session tokens must contain exactly 32 random bytes.")
@@ -231,10 +239,7 @@ class TrustedSessionMiddleware:
         receive: Callable[..., Awaitable[Any]],
         send: Callable[..., Awaitable[Any]],
     ) -> None:
-        if scope.get("type") != "http" or not (
-            scope.get("path") == "/api/v1/me"
-            or scope.get("path", "").startswith("/api/v1/me/")
-        ):
+        if scope.get("type") != "http" or not _requires_browser_session(scope.get("path", "")):
             await self.app(scope, receive, send)
             return
 

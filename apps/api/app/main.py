@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import os
 from typing import Any, Literal, Optional
 from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -17,6 +18,8 @@ from app.auth_boundary import (
     get_authenticated_principal,
     sanitized_validation_errors,
 )
+from app.google_auth import GOOGLE_ISSUER, router as google_auth_router
+from app.session_adapter import TrustedSessionMiddleware
 from app.request_limits import StrategyLabBodyLimitMiddleware
 from app.database import (
     StoreInvalidInput,
@@ -39,6 +42,7 @@ from app.database import (
     promote_strategy_version as promote_saved_version,
     record_strategy_run as save_strategy_run,
     runtime_database_ready as probe_runtime_database_ready,
+    resolve_session_owner,
 )
 from app.cursor import MAX_CURSOR_LENGTH, CursorKeyUnavailable, InvalidCursor, decode_account_cursor, decode_strategy_cursor, decode_strategy_run_cursor, encode_account_cursor, encode_strategy_cursor, encode_strategy_run_cursor
 
@@ -189,6 +193,8 @@ api = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+api.include_router(google_auth_router)
 
 
 def require_principal(request: Request) -> AuthenticatedPrincipal:
@@ -828,4 +834,31 @@ api.openapi = foundation_openapi
 
 # Documentation and OpenAPI are available only to in-process tooling via `api.openapi()`.
 # They are not exposed as HTTP routes until the foundation spec and CI gate are active.
-app = FailClosedMeMiddleware(StrategyLabBodyLimitMiddleware(api))
+def _build_http_app():
+    inner = FailClosedMeMiddleware(StrategyLabBodyLimitMiddleware(api))
+    public_origin = os.environ.get("TX_PUBLIC_ORIGIN")
+    csrf_key_hex = os.environ.get("TX_CSRF_HMAC_KEY_HEX")
+    if not public_origin and not csrf_key_hex:
+        # With no selected issuer configuration, protected API routes remain
+        # fail-closed. Do not invent a local identity or development session.
+        return inner
+    if not public_origin or not csrf_key_hex:
+        raise RuntimeError("TX_PUBLIC_ORIGIN and TX_CSRF_HMAC_KEY_HEX must be configured together")
+    if len(csrf_key_hex) != 64:
+        raise RuntimeError("TX_CSRF_HMAC_KEY_HEX must contain exactly 32 bytes as hex")
+    try:
+        csrf_key = bytes.fromhex(csrf_key_hex)
+    except ValueError:
+        raise RuntimeError("TX_CSRF_HMAC_KEY_HEX must contain hexadecimal bytes") from None
+    if len(csrf_key) != 32:
+        raise RuntimeError("TX_CSRF_HMAC_KEY_HEX must contain exactly 32 bytes as hex")
+    return TrustedSessionMiddleware(
+        inner,
+        lambda session_hash: resolve_session_owner(session_hash, GOOGLE_ISSUER),
+        csrf_hmac_key=csrf_key,
+        public_origin=public_origin,
+        trusted_origins={public_origin},
+    )
+
+
+app = _build_http_app()

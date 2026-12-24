@@ -354,15 +354,23 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);
     setRuns(history); setDetails({title: `Esito backtest ${savedId}`, data: saved});
   }
+  async function logout() {
+    const ticket=activeTicket();
+    if(!csrf.current||!gate.marker)throw new Error('Aggiorna la sessione prima di uscire.');
+    const response=await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:ticket.signal,headers:{'x-csrf-token':csrf.current,[SESSION_GENERATION_HEADER]:gate.marker}});
+    assertCurrent(ticket);
+    if(response.status!==204){if(response.status===401){clearOwnerData('Sessione non disponibile.');window.location.replace('/login');return;}throw new Error('Disconnessione non completata. Aggiorna la sessione e riprova.');}
+    clearOwnerData('');window.location.replace('/login');
+  }
   const selectedVersion = versions.items.find(item => item.version_id === versionId);
   return (
     <main className="strategy-live" aria-busy={busy}>
       <div className="sl-heading">
         <div><p className="sl-kicker">TRADE-X · SOLO ANALISI E SIMULAZIONE</p><h1>Strategy Lab</h1><p>Le tue strategie, versioni e risultati effettivamente registrati. Nessun ordine o feed live.</p></div>
-        <Link href="/preview">Torna alla panoramica</Link>
       </div>
       <div className="sl-toolbar">
         <button type="button" disabled={busy} onClick={() => { needsExplicitLoad.current = false; void action(refreshList); }}>Aggiorna elenco e sessione</button>
+        {loaded&&sessionVisible&&<button type="button" disabled={busy||!canWrite} onClick={()=>void action(logout)}>Esci</button>}
         <span aria-live="polite">{busy ? 'Operazione in corso…' : loaded && sessionVisible ? (canWrite ? 'Sessione autorizzata' : 'Sola lettura · scritture non abilitate') : 'Nessun dato caricato'}</span>
       </div>
       {error && <p className="sl-error" role="alert">{error}</p>}
@@ -373,7 +381,7 @@ export default function StrategyLabClient() {
         <p>Una richiesta potrebbe essere già stata eseguita. La stessa richiesta riutilizza la sua chiave, senza invii automatici. Controlla prima lo storico.</p>
         <button type="button" onClick={() => { if (window.confirm('Hai verificato l’esito nello storico? Chiudere il tentativo potrebbe consentire un nuovo inserimento.')) { resetPending(); uncertainWrite.current = false; } }}>Chiudi tentativo dopo verifica</button>
       </section>}
-      {(!loaded || !sessionVisible) && !busy && <section className="sl-panel"><h2>Area riservata</h2><p>Se il servizio o la sessione non sono configurati non vengono mostrati dati di esempio. Accedi con il sistema di autenticazione autorizzato quando sarà disponibile.</p></section>}
+      {(!loaded || !sessionVisible) && !busy && <section className="sl-panel"><h2>Area riservata</h2><p>Accedi con l’account Google autorizzato. I tuoi dati non verranno mostrati prima che la sessione sia verificata.</p><Link href="/login">Accedi con Google →</Link></section>}
       {loaded && sessionVisible && <>
         <div className="sl-columns">
           <section className="sl-panel" aria-labelledby="sl-list-title">

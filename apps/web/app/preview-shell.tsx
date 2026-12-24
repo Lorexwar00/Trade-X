@@ -131,6 +131,7 @@ export default function PreviewShell() {
                     <button className="primary" type="button" onClick={() => navigateTo(settings[0])}>Apri il profilo →</button>
                     <button className="secondary" type="button" onClick={() => navigateTo(navigation.find((group) => group.id === 'trading')!.destinations[0])}>Apri i conti</button>
                     <Link className="secondary" href="/strategy-lab">Apri Strategy Lab →</Link>
+                    <Link className="secondary" href="/login">Accedi →</Link>
                   </div>
                 </section>
                 <section className="panel" aria-labelledby="steps-title">
