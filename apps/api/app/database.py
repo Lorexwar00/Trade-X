@@ -285,21 +285,23 @@ def commit_forward_checkpoint(
     SQL function authenticates the opaque session again and derives the tenant;
     this adapter only rejects an obvious principal/work mismatch early.
     """
-    from uuid import UUID
-
-    from psycopg.types.json import Jsonb
-
-    from app.strategy_lab.forward import ForwardPlan, ForwardWork, plan_forward_work
+    from app.strategy_lab.forward import ForwardPlan, ForwardWork, validated_forward_plan
     from app.strategy_lab.persistence import content_digest
 
+    if type(principal) is not AuthenticatedPrincipal or type(principal.owner_id) is not UUID:
+        raise StoreUnauthenticated
     if type(work) is not ForwardWork or type(plan) is not ForwardPlan:
         raise StoreInvalidInput
     if str(principal.owner_id) != work.tenant_id or plan.tenant_id != work.tenant_id:
         raise StoreUnauthenticated
-    if plan != plan_forward_work(work):
-        raise StoreInvalidInput
+    try:
+        plan = validated_forward_plan(work, plan)
+    except ValueError:
+        raise StoreInvalidInput from None
     if any(type(value) is not dict for value in (manifest, result, provenance)):
         raise StoreInvalidInput
+    from psycopg.types.json import Jsonb
+
     request_hash = content_digest({
         "work_key": plan.work_key,
         "request_fingerprint": plan.request_fingerprint,

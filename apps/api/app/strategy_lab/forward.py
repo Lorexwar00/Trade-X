@@ -8,7 +8,7 @@ ForwardCheckpointPort.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from enum import StrEnum
 from hashlib import sha256
@@ -45,6 +45,7 @@ class CommitState(StrEnum):
     CREATED = "created"
     REPLAYED = "replayed"
     DEFERRED = "deferred"
+    EXCLUDED = "excluded"
     CONFLICT = "conflict"
     VERSION_NO_LONGER_ACTIVE = "version_no_longer_active"
 
@@ -186,6 +187,52 @@ class ForwardPlan:
 
 
 @dataclass(frozen=True, slots=True)
+class ForwardExecutionResult:
+    """Immutable, bounded result of an injected fixture-only evaluator.
+
+    The evaluator cannot override the adapter-owned manifest or provenance.
+    Canonical serialization makes retries insensitive to object key order.
+    """
+
+    work_key: str
+    request_fingerprint: str
+    result_json: str
+
+    def __post_init__(self) -> None:
+        from app.request_limits import STRATEGY_LAB_MAX_BODY_BYTES
+        from app.strategy_lab.persistence import _check_json_input_size, canonical_json
+
+        for name in ("work_key", "request_fingerprint"):
+            value = getattr(self, name)
+            if type(value) is not str or not _SHA256.fullmatch(value):
+                raise ValueError(f"{name} must be lowercase SHA-256 hex")
+        if type(self.result_json) is not str or len(self.result_json.encode("utf-8")) > STRATEGY_LAB_MAX_BODY_BYTES:
+            raise ValueError("result JSON exceeds the supported size")
+        try:
+            payload = json.loads(self.result_json)
+            if type(payload) is not dict:
+                raise ValueError("evaluation must be an object")
+            _check_json_input_size(payload)
+            if canonical_json(payload) != self.result_json:
+                raise ValueError("evaluation must use canonical JSON")
+        except (ValueError, RecursionError, UnicodeError):
+            raise ValueError("invalid bounded canonical evaluation JSON") from None
+
+    @classmethod
+    def from_plan(cls, plan: ForwardPlan, result: dict[str, object]) -> ForwardExecutionResult:
+        from app.strategy_lab.persistence import _check_json_input_size, canonical_json
+
+        if type(plan) is not ForwardPlan or plan.state is not PlanState.READY or type(result) is not dict:
+            raise ValueError("a ready plan and object result are required")
+        _check_json_input_size(result)
+        return cls(plan.work_key, plan.request_fingerprint, canonical_json(result))
+
+    def payload(self) -> dict[str, object]:
+        # Return a fresh object, never the evaluator's mutable original.
+        return json.loads(self.result_json)
+
+
+@dataclass(frozen=True, slots=True)
 class CheckpointResult:
     state: CommitState
     work_key: str
@@ -206,7 +253,16 @@ class ForwardCheckpointPort(Protocol):
     forward-run write path; backtests retain a separate permitted path.
     """
 
-    def commit_forward(self, plan: ForwardPlan, result: object | None) -> CheckpointResult:
+    @property
+    def tenant_id(self) -> str:
+        ...
+
+    def active_version_id(self, strategy_id: str) -> str | None:
+        ...
+
+    def commit_forward(
+        self, work: ForwardWork, plan: ForwardPlan, result: ForwardExecutionResult | None
+    ) -> CheckpointResult:
         ...
 
 
@@ -316,3 +372,14 @@ def plan_forward_batch(work_items: Iterable[ForwardWork]) -> tuple[ForwardPlan, 
     if len(keys) != len(set(keys)):
         raise ValueError("batch contains duplicate forward work keys")
     return tuple(sorted((plan_forward_work(item) for item in items), key=lambda item: item.work_key))
+
+
+def validated_forward_plan(work: ForwardWork, plan: ForwardPlan) -> ForwardPlan:
+    """Reject noncanonical field types even where Python equality coerces them."""
+    canonical = plan_forward_work(work)
+    if type(plan) is not ForwardPlan or plan != canonical or any(
+        type(getattr(plan, field.name)) is not type(getattr(canonical, field.name))
+        for field in fields(ForwardPlan)
+    ):
+        raise ValueError("plan does not match canonical work")
+    return canonical
