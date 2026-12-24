@@ -20,7 +20,11 @@ const RULES = [
   ['ma20_reclaim', 'Recupero media mobile', 'period (facoltativo)'],
   ['rsi_bounce', 'Rimbalzo RSI', 'period, oversold'],
   ['orb', 'Opening range breakout', 'session_open, session_end (ISO con fuso), range_minutes, bar_minutes, min_volume'],
+  ['quant_l1_residual_v1', 'Quantitativa L1 + residuo (simulazione)', 'Parametri completi e immutabili: timeframe, lookback, orizzonte, benchmark, probabilità, costi e rischio'],
 ] as const;
+const QUANT_RULE = 'quant_l1_residual_v1';
+const QUANT_ENGINE = 'quant-research-v1';
+const QUANT_DEFAULTS = JSON.stringify({asset_symbol:'AAA',benchmark_symbol:'BBB',timeframe:'1m',lookback:'20',horizon_seconds:'60',confirmation_timeframe:'none',max_quote_age_seconds:'10',queue_weight:'1',residual_weight:'1',probability_threshold:'0.60',target_acceptance:'0.25',threshold_learning_rate:'0.05',threshold_min:'0.50',threshold_max:'0.90',risk_cap:'0.02',min_calibration_labels:'20',latency_seconds:'2',quantity:'1',fee_bps_per_side:'1',slippage_bps_per_side:'1.5'},null,2);
 
 class ApiFault extends Error {
   status: number;
@@ -109,6 +113,12 @@ export default function StrategyLabClient() {
   const [versions, setVersions] = useState<Page<Version>>({items: [], next: null});
   const [runs, setRuns] = useState<Page<Run>>({items: [], next: null});
   const [details, setDetails] = useState<{title: string; data: Obj} | null>(null);
+  const [quantStatus, setQuantStatus] = useState<Obj | null>(null);
+  const [quantImportInput,setQuantImportInput]=useState(''); const [quantImportRights,setQuantImportRights]=useState(false);
+  const [providerImportInput,setProviderImportInput]=useState('');
+  const [previewKind,setPreviewKind]=useState('stock_bars');
+  const [previewStart,setPreviewStart]=useState('');
+  const [previewEnd,setPreviewEnd]=useState('');
   const [name, setName] = useState('');
   const [rule, setRule] = useState<string>(RULES[0][0]);
   const [parameters, setParameters] = useState('{"lookback":"20"}');
@@ -121,7 +131,7 @@ export default function StrategyLabClient() {
   function resetPending() { pending.current = null; setHasPending(false); }
   function clearSelection() {
     setSelected(null); setVersions({items: [], next: null}); setRuns({items: [], next: null});
-    setVersionId(''); setDetails(null);
+    setVersionId(''); setDetails(null); setQuantStatus(null); setQuantImportInput(''); setQuantImportRights(false); setProviderImportInput(''); setPreviewKind('stock_bars'); setPreviewStart(''); setPreviewEnd('');
   }
   function activeTicket(): AbortController {
     const ticket = gate.current;
@@ -235,6 +245,9 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);
     const runPage = page(await api(path + '/runs' + query(null)), run, 'cursor');
     assertCurrent(ticket);
+    const quantitative = await api(path + '/quant-status');
+    assertCurrent(ticket);
+    setQuantStatus(quantitative);
     setSelected(row); setName(row.name); setVersions(versionPage); setRuns(runPage);
     setVersionId(versionPage.items.find(item => item.is_active)?.version_id ?? versionPage.items[0]?.version_id ?? '');
   }
@@ -354,6 +367,50 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);
     setRuns(history); setDetails({title: `Esito backtest ${savedId}`, data: saved});
   }
+  async function downloadHistoricalPreview(){
+    const ticket=activeTicket();
+    if(!selected||!versionId||selected.active_version_id!==versionId||!quantStatus)throw new Error('Attiva prima una versione quantitativa.');
+    const allowed=object(quantStatus.provider).approved_entitlement_kinds;
+    if(!Array.isArray(allowed)||!allowed.includes(previewKind))throw new Error('Diritto di accesso al feed non approvato.');
+    const result=await api(`${ROOT}/${selected.id}/market-preview`,{version_id:id(versionId),kind:previewKind,scope:previewKind==='stock_bars'?'asset_and_benchmark':'asset',start:previewStart.trim(),end:previewEnd.trim()});
+    assertCurrent(ticket);setDetails({title:'Anteprima dati storici provider · non salvati',data:result});
+    setNotice('Dati storici ricevuti. Non sono evidenza as-observed e non sono stati usati per eseguire un forward test.');
+  }
+  async function executeQuantImport(){
+    const ticket=activeTicket();
+    if(!selected||!versionId||selected.active_version_id!==versionId||!quantStatus||quantStatus.fixture_available!==true||!quantImportRights)throw new Error('Seleziona la versione quantitativa attiva e conferma i diritti sui dati.');
+    const dataset=jsonObject(quantImportInput);
+    if(dataset.rights_to_store!==true)throw new Error('Nel JSON deve essere dichiarato rights_to_store: true solo per dati che puoi conservare.');
+    const strategyId=selected.id;
+    const saved=object((await api(`${ROOT}/${strategyId}/quant-import`,{version_id:id(versionId),dataset},true)).run);
+    assertCurrent(ticket);const savedId=id(saved.run_id);
+    setNotice('Analisi retrospettiva registrata con fonte dichiarata e snapshot originale. Non dimostra disponibilità as-observed.');
+    const history=page(await api(`${ROOT}/${strategyId}/runs`+query(null)),run,'cursor');
+    assertCurrent(ticket);setRuns(history);setDetails({title:`Analisi retrospettiva ${savedId}`,data:saved});
+  }
+  async function executeProviderResearchImport(){
+    const ticket=activeTicket();
+    if(!selected||!versionId||selected.active_version_id!==versionId||!quantStatus||object(quantStatus.provider).crypto_research_import_enabled!==true)throw new Error('Dati e conservazione provider non autorizzati.');
+    const metadata=jsonObject(providerImportInput);
+    if(Object.keys(metadata).some(key=>!['availability_delay_ms','calendar_source','sessions','evaluation_start','evaluation_end'].includes(key)))throw new Error('Inserisci soltanto calendario e finestra di valutazione. Simboli e fonte vengono dal server.');
+    const strategyId=selected.id;
+    const saved=object((await api(`${ROOT}/${strategyId}/quant-provider-import`,{...metadata,version_id:id(versionId),start:previewStart.trim(),end:previewEnd.trim()},true)).run);
+    assertCurrent(ticket);const savedId=id(saved.run_id);
+    setNotice('Analisi su bundle storico provider conservata. Disponibilità ipotizzata, nessuna evidenza live.');
+    const history=page(await api(`${ROOT}/${strategyId}/runs`+query(null)),run,'cursor');
+    assertCurrent(ticket);setRuns(history);setDetails({title:`Analisi storica provider ${savedId}`,data:saved});
+  }
+  async function executeQuantFixture() {
+    const ticket=activeTicket();
+    if (!selected || !versionId || selected.active_version_id!==versionId || !quantStatus || quantStatus.fixture_available!==true) throw new Error('Attiva prima una versione quantitativa e selezionala.');
+    const strategyId=selected.id;
+    const saved=object((await api(`${ROOT}/${strategyId}/quant-fixture`,{version_id:id(versionId)},true)).run);
+    assertCurrent(ticket);
+    const savedId=id(saved.run_id);
+    setNotice('Scenario sintetico quantitativo registrato. Non è un risultato di mercato reale.');
+    const history=page(await api(`${ROOT}/${strategyId}/runs`+query(null)),run,'cursor');
+    assertCurrent(ticket);setRuns(history);setDetails({title:`Scenario quantitativo ${savedId}`,data:saved});
+  }
   async function logout() {
     const ticket=activeTicket();
     if(!csrf.current||!gate.marker)throw new Error('Aggiorna la sessione prima di uscire.');
@@ -398,12 +455,12 @@ export default function StrategyLabClient() {
             <h2 id="sl-create-title">Crea strategia o nuova versione</h2>
             <fieldset disabled={busy || !canWrite || transitionWarning}>
               <label>Nome della strategia<input value={name} onChange={event => setName(event.target.value)} maxLength={160} /></label>
-              <label>Regola<select value={rule} onChange={event => { setRule(event.target.value); setParameters(event.target.value === 'breakout_20_closes' ? '{"lookback":"20"}' : '{}'); }}>
+              <label>Regola<select value={rule} onChange={event => { setRule(event.target.value); setParameters(event.target.value === QUANT_RULE ? QUANT_DEFAULTS : event.target.value === 'breakout_20_closes' ? '{"lookback":"20"}' : '{}'); setEngineVersion(event.target.value===QUANT_RULE?QUANT_ENGINE:'engine-v1'); }}>
                 {RULES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select></label>
               <label>Parametri JSON (valori testuali)<textarea value={parameters} onChange={event => setParameters(event.target.value)} rows={4} maxLength={50000} /></label>
               <p className="sl-help">Parametri previsti: {RULES.find(entry => entry[0] === rule)?.[2]}. I parametri sono verificati dal motore.</p>
-              <label>Versione motore<input value={engineVersion} onChange={event => setEngineVersion(event.target.value)} maxLength={80} /></label>
+              <label>Versione motore<input readOnly={rule===QUANT_RULE} value={engineVersion} onChange={event => setEngineVersion(event.target.value)} maxLength={80} /></label>
               <label>Motivazione della versione<input value={reason} onChange={event => setReason(event.target.value)} maxLength={1000} /></label>
               <div className="sl-actions"><button type="button" onClick={() => void action(() => saveStrategy(false))}>Crea nuova strategia</button>
                 <button type="button" disabled={!selected} onClick={() => void action(() => saveStrategy(true))}>Aggiungi versione alla selezionata</button></div>
@@ -430,6 +487,41 @@ export default function StrategyLabClient() {
               <button type="button" disabled={!selectedVersion || selectedVersion.is_active || !promotionReason.trim()} onClick={() => void action(promote)}>Attiva versione selezionata</button>
             </fieldset>
           </section>
+          <section className="sl-panel" aria-labelledby="sl-quant-title">
+            <h2 id="sl-quant-title">Motore quantitativo · L1 + residuo</h2>
+            <p>Rilevazione sperimentale, con lookback e orizzonte distinti, conferma a timeframe superiore, calibrazione sui soli esiti precedenti, stime di probabilità, costo e rischio. Nessun ordine reale.</p>
+            {quantStatus && <>
+              <p>Scenario sintetico: {quantStatus.fixture_available===true ? 'disponibile per la versione attiva' : 'attiva una versione quantitativa'}.</p>
+              <p>Provider: {object(quantStatus.provider).credentials_configured===true ? 'credenziali configurate; verifica diritti e feed ancora necessaria' : 'credenziali non configurate'}. {object(quantStatus.provider).live_read_enabled===true ? 'Anteprima storica autorizzata; copertura da verificare sui risultati.' : 'Anteprima storica non abilitata.'} Forward continuo non abilitato.</p>
+              {quantStatus.active_quant_version!==null&&<details><summary>Parametri immutabili della versione attiva</summary><pre className="sl-json">{JSON.stringify(quantStatus.active_quant_version,null,2)}</pre></details>}
+              <fieldset disabled={busy||!canWrite||transitionWarning}>
+                <button type="button" disabled={quantStatus.fixture_available!==true||selected.active_version_id!==versionId} onClick={()=>void action(executeQuantFixture)}>Esegui scenario sintetico quantitativo</button>
+              </fieldset>
+              <fieldset disabled={busy||!canWrite||transitionWarning||quantStatus.fixture_available!==true||selected.active_version_id!==versionId||object(quantStatus.provider).live_read_enabled!==true}>
+                <legend>Scarica anteprima storica (solo feed autorizzati)</legend>
+                <label>Tipo dati<select value={previewKind} onChange={event=>setPreviewKind(event.target.value)}><option value="stock_bars">Azioni USA IEX · 1 minuto</option><option value="crypto_quotes">Crypto USA · quote L1</option><option value="crypto_trades">Crypto USA · trade</option></select></label>
+                <label>Inizio ISO con fuso/UTC<input value={previewStart} onChange={event=>setPreviewStart(event.target.value)} placeholder="2026-06-01T10:00:00Z" maxLength={64}/></label>
+                <label>Fine eclusiva ISO con fuso/UTC<input value={previewEnd} onChange={event=>setPreviewEnd(event.target.value)} placeholder="2026-06-01T11:00:00Z" maxLength={64}/></label>
+                <button type="button" disabled={!previewStart.trim()||!previewEnd.trim()||!Array.isArray(object(quantStatus.provider).approved_entitlement_kinds)||!(object(quantStatus.provider).approved_entitlement_kinds as unknown[]).includes(previewKind)} onClick={()=>void action(downloadHistoricalPreview)}>Scarica anteprima</button>
+              </fieldset>
+              <fieldset disabled={busy||!canWrite||transitionWarning||quantStatus.fixture_available!==true||selected.active_version_id!==versionId}>
+                <legend>Importa dati storici tuoi · analisi retrospettiva</legend>
+                <p className="sl-help">JSON: source_description, rights_to_store, availability_delay_ms, retrieved_at, market, timezone, calendar_source, sessions (open, close), evaluation_start, evaluation_end, bars (symbol, start, end, open, high, low, close, volume), quotes (symbol, t, bid, bid_size, ask, ask_size), trades (symbol, t, price, size, trade_id). Decimali come stringhe, timestamp ISO con fuso, quantità mancanti esplicite. Per 20s inserisci trade, non OHLC. Nessuna etichetta, score, previsione o available_at in input. Il periodo valutato va suddiviso in blocchi con massimo 8 decisioni non sovrapposte. Il budget di elaborazione può ridurre i campioni iniziali e richiedere periodi più brevi.</p>
+                <label>File JSON<input type="file" accept="application/json,.json" onChange={event=>{const file=event.target.files?.[0];if(!file)return;void action(async()=>{if(file.size>1_000_000)throw new Error('Il file supera il limite di importazione.');const ticket=activeTicket();const text=await file.text();assertCurrent(ticket);setQuantImportInput(text);setQuantImportRights(false);});}}/></label>
+                <label>Dati JSON<textarea rows={6} value={quantImportInput} onChange={event=>{setQuantImportInput(event.target.value);setQuantImportRights(false);}}/></label>
+                <label><input type="checkbox" checked={quantImportRights} onChange={event=>setQuantImportRights(event.target.checked)}/> Confermo di poter usare e conservare questi dati nel mio spazio Trade-X.</label>
+                <button type="button" disabled={!quantImportRights||!quantImportInput.trim()} onClick={()=>void action(executeQuantImport)}>Esegui e conserva analisi retrospettiva</button>
+              </fieldset>
+              <fieldset disabled={busy||!canWrite||transitionWarning||selected.active_version_id!==versionId||object(quantStatus.provider).crypto_research_import_enabled!==true}>
+                <legend>Analisi storica crypto 20s da Alpaca · conserva lo snapshot</legend>
+                <p className="sl-help">Utilizza i due simboli crypto della versione quantitativa 20s attiva. Inizio/fine della richiesta sopra. Sono necessari permessi verificati di lettura e conservazione; pagine parziali o dati mancanti non producono un risultato salvato.</p>
+                <label>Calendario dichiarato e finestra JSON<textarea value={providerImportInput} onChange={event=>setProviderImportInput(event.target.value)} rows={5} placeholder={'{"availability_delay_ms":0,"calendar_source":"Fonte calendario", "sessions":[{"open":"...Z","close":"...Z"}], "evaluation_start":"...Z", "evaluation_end":"...Z"}'}/></label>
+                <button type="button" disabled={!previewStart.trim()||!previewEnd.trim()||!providerImportInput.trim()} onClick={()=>void action(executeProviderResearchImport)}>Scarica, analizza e conserva dati storici</button>
+              </fieldset>
+              <p className="sl-help">Conservazione provider: {object(quantStatus.provider).storage_rights_verified===true?'approvata lato server':'non abilitata'}. Il download e l’analisi non avviano un ordine o un forward automatico.</p>
+              <p className="sl-help">Le osservazioni sono generate sul server, etichettate come sintetiche e salvate nello storico. Le serie insufficienti non producono valori inventati. Il numero di campioni è limitato dal costo computazionale. Timeframe/orizzonti o lookback lunghi possono lasciare evidenza insufficiente.</p>
+            </>}
+          </section>
           <div className="sl-columns">
             <section className="sl-panel" aria-labelledby="sl-backtest-title">
               <h2 id="sl-backtest-title">Backtest simulato</h2>
@@ -454,9 +546,40 @@ export default function StrategyLabClient() {
               <p className="sl-help">I forward test registrati appaiono qui; questa pagina non avvia un processo automatico.</p>
             </section>
           </div>
-          {details && <section className="sl-panel"><div className="sl-toolbar"><h2>{details.title}</h2><button type="button" onClick={() => setDetails(null)}>Chiudi dettagli</button></div><pre className="sl-json">{JSON.stringify(details.data, null, 2)}</pre></section>}
+          {details && <section className="sl-panel"><div className="sl-toolbar"><h2>{details.title}</h2><button type="button" onClick={() => setDetails(null)}>Chiudi dettagli</button></div><QuantResearchSummary data={details.data}/><pre className="sl-json">{JSON.stringify(details.data, null, 2)}</pre></section>}
         </>}
       </>}
     </main>
   );
+}
+
+ 
+function QuantResearchSummary({data}:{data:Obj}) {
+  try {
+    const result=object(data.result);
+    if(result.family!==QUANT_RULE)return null;
+    const evaluation=object(result.evaluation);
+    const opportunities=Array.isArray(evaluation.opportunities)?evaluation.opportunities.map(object):[];
+    const scored=opportunities.filter(x=>x.warmup===false);
+    const latest=scored.length?scored[scored.length-1]:null;
+    const research=latest&&latest.research!==null?object(latest.research):null;
+    const outcome=latest?object(latest.hypothetical):null;
+    const contexts=Array.isArray(evaluation.contextual)?evaluation.contextual.map(object):[];
+    function metric(key:string){
+      if(!research)return 'Non disponibile';
+      const value=object(research[key]);
+      if(value.value===null)return `Non disponibile (${String(value.unavailable_reason??'evidenza insufficiente')})`;
+      return `${String(value.value)}${typeof value.unit==='string'&&value.unit!=='unitless'?` · ${value.unit}`:''}`;
+    }
+    return <section aria-label="Risultato quantitativo"><h3>{evaluation.source_kind==='provider_download_retrospective'?'Analisi retrospettiva provider · copertura/disponibilità non verificate':evaluation.synthetic===false?'Analisi retrospettiva · fonte dichiarata, non verificata':'Scenario sintetico · non mercato reale'}</h3>
+      <p>Campioni iniziali: {String(evaluation.seeded_count)} · Decisioni valutate: {String(evaluation.scored_count)} · Esiti completi: {String(evaluation.completed_label_count)}</p>
+      {evaluation.completed_label_count===0&&<p> Nessun esito ipotetico completo nel perimetro: verifica durata dell’orizzonte, limiti della sessione sintetica e disponibilità di quote. Non è un risultato di rendimento.</p>}
+      {research&&<><h4>Ultima decisione sperimentale</h4><p>{research.signal===true?'Segnale di ricerca':'Nessun segnale'} · versione immutabile</p>
+        <dl><dt>Probabilità stimata</dt><dd>{metric('probability')}</dd><dt>Soglia</dt><dd>{metric('threshold')}</dd><dt>EV netto (frazione di rendimento)</dt><dd>{metric('ev_net')}</dd><dt>Half-Kelly binaria (capitale a rischio)</dt><dd>{metric('binary_half_kelly')}</dd><dt>Half-Kelly per momenti (esposizione)</dt><dd>{metric('moment_half_kelly')}</dd><dt>Expected Shortfall 97,5%</dt><dd>{metric('expected_shortfall_975')}</dd><dt>Varianza dell’orizzonte</dt><dd>{metric('horizon_return_variance')}</dd></dl>
+        {Array.isArray(research.reasons)&&research.reasons.length>0&&<><h4>Motivi</h4><ul>{research.reasons.map((x,i)=><li key={i}>{String(x)}</li>)}</ul></>}</>}
+      {outcome&&<p>Esito ipotetico: {String(outcome.state)} {outcome.reason?`· ${String(outcome.reason)}`:''}. Nessun ordine effettuato.</p>}
+      <h4>Risultati contestuali</h4>{contexts.length===0?<p>Nessun contesto valutato.</p>:<ul>{contexts.map((row,i)=><li key={i}>{String(row.month)} · {String(row.market)} / {String(row.session)} / {String(row.regime)}<br/>Segnali {String(row.signal_count)}, chiusi {String(row.closed_count)}, senza ingresso {String(row.no_entry_count)}, uscita non risolta {String(row.unresolved_exit_count)}. Rendimento medio: {row.mean_simulated_net_return===null?'non disponibile':String(row.mean_simulated_net_return)}{row.limited_sample===true?' (campione limitato)':''}</li>)}</ul>}
+      <p className="sl-help">{evaluation.synthetic===false ? 'Fonte e calendario dichiarati; disponibilità temporale ipotizzata. I risultati non sono esecuzioni o prove di redditività.' : 'Probabilità ed EV da esiti sintetici non provano redditività. I risultati non sono confronti affidabili tra mercati reali.'}</p>
+    </section>;
+  }catch{return null;}
 }

@@ -129,7 +129,9 @@ function routePolicy(method: string, segments: readonly string[]): RoutePolicy |
     const action = segments[2];
     if (method === 'GET' && action === 'versions') return {query: 'version', idempotency: false};
     if (method === 'GET' && action === 'runs') return {query: 'cursor', idempotency: false};
-    if (method === 'POST' && ['versions', 'promotions', 'backtests'].includes(action)) {
+    if (method === 'GET' && action === 'quant-status') return {query:'none',idempotency:false};
+    if (method === 'POST' && action === 'market-preview') return {query:'none',idempotency:false};
+    if (method === 'POST' && ['versions','promotions','backtests','quant-fixture','quant-import','quant-provider-import'].includes(action)) {
       return {query: 'none', idempotency: action !== 'promotions'};
     }
   }
@@ -249,7 +251,7 @@ export async function proxyStrategyRequest(
   });
   if (incomingOrigin !== null) headers.set('origin', publicOrigin.origin);
   if (fetchSite !== null) headers.set('sec-fetch-site', 'same-origin');
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(TIMEOUT_MS)]);
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(segments.length===3 && segments[2]==='quant-provider-import' ? 60_000 : TIMEOUT_MS)]);
   let body: ArrayBuffer | undefined;
   if (request.method === 'POST') {
     const csrf = request.headers.get('x-csrf-token');

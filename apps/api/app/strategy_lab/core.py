@@ -86,6 +86,7 @@ class Rule(StrEnum):
     MA20_RECLAIM = "ma20_reclaim"
     RSI_BOUNCE = "rsi_bounce"
     ORB = "orb"
+    QUANT_L1_RESIDUAL = "quant_l1_residual_v1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +103,7 @@ def _validate_rule_params(rule: Rule, params: Mapping[str, object]) -> Mapping[s
         raise ValueError("rule must be a supported Rule")
     if not isinstance(params, Mapping):
         raise ValueError("parameters must be a mapping")
+    if rule is Rule.QUANT_L1_RESIDUAL: raise ValueError("quantitative family requires typed quote/trade research engine, not candle rule evaluator")
 
     allowed_required = {
         Rule.BREAKOUT_20_CLOSES: ({"lookback"}, set()),
@@ -165,6 +167,9 @@ def _validate_rule_params(rule: Rule, params: Mapping[str, object]) -> Mapping[s
 
 
 def _validate_version_parameters(rule: Rule, pairs: tuple[tuple[str, str], ...]) -> None:
+    if rule is Rule.QUANT_L1_RESIDUAL:
+        from app.strategy_lab.quant_spec import parse_quant_spec
+        parse_quant_spec("validation-only",dict(pairs)); return
     raw = dict(pairs)
     integer_keys = {"lookback", "period", "range_minutes", "bar_minutes", "min_volume",
                     "impulse_bars", "flag_bars"}
@@ -581,6 +586,7 @@ class StrategyVersion:
             raise ValueError("test reference must be immutable text")
         if type(self.decision) is not str or type(self.reason) is not str:
             raise ValueError("decision and reason must be immutable text")
+        if self.rule is Rule.QUANT_L1_RESIDUAL and self.engine_version != "quant-research-v1": raise ValueError("unsupported quantitative engine version")
         _validate_version_parameters(self.rule, self.parameters)
 
     @property

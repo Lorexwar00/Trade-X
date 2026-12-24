@@ -229,3 +229,29 @@ function expectNoSend() { assert.fail('must not contact upstream'); }
   assert.equal(gate.marker, other);
   assert.equal(gate.finish(fresh), true);
 });
+
+test('quant status and fixture paths retain exact method/query/CSRF/idempotency boundaries',async()=>{
+ const status=['strategies',uuid,'quant-status'], fixture=['strategies',uuid,'quant-fixture'];
+ assert.equal((await proxyStrategyRequest(request(status,{query:'?owner_id='+uuid}),status,settings,expectNoSend)).status,400);
+ assert.equal((await proxyStrategyRequest(request(fixture,{method:'POST',headers:{...csrfHeaders,'x-csrf-token':'bad'},body:JSON.stringify({version_id:uuid})}),fixture,settings,expectNoSend)).status,403);
+ assert.equal((await proxyStrategyRequest(request(fixture,{method:'POST',headers:{...csrfHeaders,'idempotency-key':'short'},body:'{}'}),fixture,settings,expectNoSend)).status,400);
+ const res=await proxyStrategyRequest(request(status,{headers:{[generationHeader]:generation}}),status,settings,async(url)=>{assert.equal(String(url),`${settings.upstream}/api/v1/me/strategies/${uuid}/quant-status`);return json();});
+ assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+ const write=await proxyStrategyRequest(request(fixture,{method:'POST',headers:csrfHeaders,body:JSON.stringify({version_id:uuid})}),fixture,settings,async(url,init)=>{assert.equal(String(url),`${settings.upstream}/api/v1/me/strategies/${uuid}/quant-fixture`);assert.equal(init.headers.get('idempotency-key'),idem);assert.equal(init.headers.get('x-csrf-token'),token);return json(201);});
+ assert.equal(write.status,201);
+});
+
+test('market preview is a fixed read-only upstream action with CSRF',async()=>{
+ const parts=['strategies',uuid,'market-preview'],body=JSON.stringify({version_id:uuid,kind:'stock_bars'});
+ assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'x-csrf-token':'bad'},body}),parts,settings,expectNoSend)).status,403);
+ const res=await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body}),parts,settings,async(url,init)=>{assert.equal(String(url),`${settings.upstream}/api/v1/me/strategies/${uuid}/market-preview`);assert.equal(init.headers.get('idempotency-key'),null);return json();});
+ assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+});
+
+test('historical import and provider import require same CSRF/idempotency and fixed paths',async()=>{
+ for(const leaf of ['quant-import','quant-provider-import']){const parts=['strategies',uuid,leaf],body=JSON.stringify({version_id:uuid});
+  assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'x-csrf-token':'bad'},body}),parts,settings,expectNoSend)).status,403);
+  assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'idempotency-key':'short'},body}),parts,settings,expectNoSend)).status,400);
+  const res=await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body}),parts,settings,async(url,init)=>{assert.equal(String(url),`${settings.upstream}/api/v1/me/strategies/${uuid}/${leaf}`);assert.equal(init.headers.get('idempotency-key'),idem);return json(201);});assert.equal(res.status,201);
+ }
+});

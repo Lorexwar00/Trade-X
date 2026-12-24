@@ -211,6 +211,7 @@ def evaluate_backtest(
     bars_input: list[Mapping[str, Any]],
     cost_input: Mapping[str, Any],
 ) -> tuple[RunManifest, CostModel, object]:
+    if version.rule is Rule.QUANT_L1_RESIDUAL: raise ValueError("use dedicated quantitative fixture/research endpoint")
     _check_json_input_size({"manifest": manifest_input, "bars": bars_input, "cost_model": cost_input})
     if type(bars_input) is not list or type(cost_input) is not dict or type(manifest_input) is not dict:
         raise ValueError("backtest request sections must be JSON objects and an array")
