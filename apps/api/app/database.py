@@ -35,6 +35,27 @@ class StoreInvalidInput(Exception):
     pass
 
 
+class StorePayloadTooLarge(StoreInvalidInput):
+    pass
+
+
+# One runtime-callable sentinel from each required migration (0001 through 0009).
+# The probe checks catalog metadata and grants only; it does not read tenant rows.
+_RUNTIME_READINESS_FUNCTIONS = (
+    "trade_x.get_my_profile(bytea,uuid)",
+    "trade_x.get_my_strategies(bytea,uuid,integer)",
+    "trade_x.list_my_strategy_summaries(bytea,uuid,timestamptz,uuid,integer)",
+    "trade_x.list_my_strategy_runs(bytea,uuid,uuid,timestamptz,uuid,integer)",
+    "trade_x.get_my_strategy_detail(bytea,uuid,uuid)",
+    "trade_x.get_my_strategy_version_detail(bytea,uuid,uuid,uuid)",
+    "trade_x.resolve_active_session_owner(bytea,text)",
+    "trade_x.record_my_backtest_run(bytea,uuid,uuid,uuid,uuid,text,text,jsonb,jsonb,jsonb)",
+    "trade_x.commit_my_forward_checkpoint(bytea,uuid,uuid,uuid,uuid,text,text,text,text,text,text,text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,text,boolean,boolean,text,text,jsonb,jsonb,jsonb)",
+    "trade_x.issue_google_session(bytea,text,timestamptz,timestamptz)",
+    "trade_x.revoke_google_session(bytea,uuid)",
+)
+
+
 def _connect():
     dsn = os.environ.get("TX_DATABASE_URL")
     if not dsn:
@@ -66,6 +87,8 @@ def _run_one(sql: str, params: tuple[Any, ...]) -> dict[str, Any] | None:
             raise StoreNotFound from None
         if sqlstate == "22023":
             raise StoreInvalidInput from None
+        if sqlstate == "TX001":
+            raise StorePayloadTooLarge from None
         if sqlstate is not None:
             raise StoreUnavailable from None
         raise
@@ -125,3 +148,458 @@ def list_accounts(
         if sqlstate is not None:
             raise StoreUnavailable from None
         raise
+
+def create_strategy(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    version_id: UUID,
+    name: str,
+    version_number: int,
+    version_spec: dict[str, Any],
+    content_hash: str,
+) -> dict[str, Any] | None:
+    from psycopg.types.json import Jsonb
+
+    return _run_one(
+        "SELECT * FROM trade_x.create_strategy(%s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            principal.session_hash, principal.owner_id, strategy_id, version_id,
+            name, version_number, Jsonb(version_spec), content_hash,
+        ),
+    )
+
+
+def append_strategy_version(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    expected_revision: int,
+    idempotency_key: str,
+    version_id: UUID,
+    version_number: int,
+    name: str,
+    version_spec: dict[str, Any],
+    content_hash: str,
+) -> dict[str, Any] | None:
+    from psycopg.types.json import Jsonb
+
+    return _run_one(
+        "SELECT * FROM trade_x.append_strategy_version(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            principal.session_hash, principal.owner_id, strategy_id, expected_revision,
+            idempotency_key,
+            version_id, version_number, Jsonb(version_spec), content_hash, name,
+        ),
+    )
+
+
+def promote_strategy_version(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    version_id: UUID,
+    expected_revision: int,
+    reason: str,
+) -> dict[str, Any] | None:
+    return _run_one(
+        "SELECT * FROM trade_x.promote_strategy_version(%s, %s, %s, %s, %s, %s)",
+        (
+            principal.session_hash, principal.owner_id, strategy_id,
+            version_id, expected_revision, reason,
+        ),
+    )
+
+
+def list_strategies(
+    principal: AuthenticatedPrincipal,
+    limit: int = 1000,
+) -> list[dict[str, Any]]:
+    try:
+        with _connect() as connection:
+            return connection.execute(
+                "SELECT * FROM trade_x.get_my_strategies(%s, %s, %s)",
+                (principal.session_hash, principal.owner_id, limit),
+            ).fetchall()
+    except StoreUnavailable:
+        raise
+    except Exception as exc:
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate == "28000":
+            raise StoreUnauthenticated from None
+        if sqlstate == "40001":
+            raise StoreRevisionConflict from None
+        if sqlstate == "P0002":
+            raise StoreNotFound from None
+        if sqlstate == "22023":
+            raise StoreInvalidInput from None
+        if sqlstate is not None:
+            raise StoreUnavailable from None
+        raise
+
+
+def get_strategy(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+) -> dict[str, Any] | None:
+    return _run_one(
+        "SELECT * FROM trade_x.get_my_strategy(%s, %s, %s)",
+        (principal.session_hash, principal.owner_id, strategy_id),
+    )
+
+
+def record_strategy_run(
+    principal: AuthenticatedPrincipal,
+    run_id: UUID,
+    strategy_id: UUID,
+    version_id: UUID,
+    run_kind: str,
+    idempotency_key: str,
+    request_hash: str,
+    manifest: dict[str, Any],
+    result: dict[str, Any],
+    provenance: dict[str, Any],
+) -> dict[str, Any] | None:
+    # Forward runs can only be appended by the atomic checkpoint function.
+    # This API-backed recorder is deliberately a backtest-only path.
+    if run_kind != "backtest":
+        raise StoreInvalidInput
+    from psycopg.types.json import Jsonb
+
+    return _run_one(
+        "SELECT * FROM trade_x.record_my_backtest_run(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            principal.session_hash, principal.owner_id, run_id, strategy_id,
+            version_id, idempotency_key, request_hash,
+            Jsonb(manifest), Jsonb(result), Jsonb(provenance),
+        ),
+    )
+
+
+def commit_forward_checkpoint(
+    principal: AuthenticatedPrincipal,
+    work: Any,
+    plan: Any,
+    manifest: dict[str, Any],
+    result: dict[str, Any],
+    provenance: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Commit one already-evaluated forward unit through the atomic DB boundary.
+
+    This is an internal persistence port, not an HTTP endpoint or scheduler. The
+    SQL function authenticates the opaque session again and derives the tenant;
+    this adapter only rejects an obvious principal/work mismatch early.
+    """
+    from app.strategy_lab.forward import ForwardPlan, ForwardWork, validated_forward_plan
+    from app.strategy_lab.persistence import content_digest
+
+    if type(principal) is not AuthenticatedPrincipal or type(principal.owner_id) is not UUID:
+        raise StoreUnauthenticated
+    if type(work) is not ForwardWork or type(plan) is not ForwardPlan:
+        raise StoreInvalidInput
+    if str(principal.owner_id) != work.tenant_id or plan.tenant_id != work.tenant_id:
+        raise StoreUnauthenticated
+    try:
+        plan = validated_forward_plan(work, plan)
+    except ValueError:
+        raise StoreInvalidInput from None
+    if any(type(value) is not dict for value in (manifest, result, provenance)):
+        raise StoreInvalidInput
+    from psycopg.types.json import Jsonb
+
+    request_hash = content_digest({
+        "work_key": plan.work_key,
+        "request_fingerprint": plan.request_fingerprint,
+        "manifest": manifest,
+        "result": result,
+        "provenance": provenance,
+    })
+    return _run_one(
+        "SELECT * FROM trade_x.commit_my_forward_checkpoint(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            principal.session_hash, principal.owner_id,
+            UUID(plan.deterministic_run_id), UUID(plan.strategy_id), UUID(plan.version_id),
+            plan.state.value, plan.reason.value, plan.work_key,
+            plan.request_fingerprint, request_hash, plan.idempotency_key,
+            plan.market, plan.session_key, plan.window_start, plan.window_end,
+            plan.as_of, plan.finalize_after, plan.evaluated_at,
+            plan.captured_at, plan.latest_available_at, plan.window_status,
+            plan.data_present, plan.calendar_gap, plan.rights_state,
+            plan.snapshot_hash, Jsonb(manifest), Jsonb(result), Jsonb(provenance),
+        ),
+    )
+
+def list_strategy_summaries(
+    principal: AuthenticatedPrincipal,
+    limit: int,
+    cursor: tuple[datetime, UUID] | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    try:
+        cursor_created_at, cursor_id = cursor if cursor is not None else (None, None)
+        with _connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM trade_x.list_my_strategy_summaries(%s, %s, %s, %s, %s)",
+                (principal.session_hash, principal.owner_id, cursor_created_at, cursor_id, limit),
+            ).fetchall()
+        has_more = len(rows) > limit
+        return rows[:limit], has_more
+    except StoreUnavailable:
+        raise
+    except Exception as exc:
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate == "28000":
+            raise StoreUnauthenticated from None
+        if sqlstate == "22023":
+            raise StoreInvalidInput from None
+        if sqlstate is not None:
+            raise StoreUnavailable from None
+        raise
+
+def list_strategy_runs(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    limit: int,
+    cursor: tuple[datetime, UUID] | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    try:
+        cursor_created_at, cursor_id = cursor if cursor is not None else (None, None)
+        with _connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM trade_x.list_my_strategy_runs(%s, %s, %s, %s, %s, %s)",
+                (principal.session_hash, principal.owner_id, strategy_id, cursor_created_at, cursor_id, limit),
+            ).fetchall()
+        has_more = len(rows) > limit
+        return rows[:limit], has_more
+    except StoreUnavailable:
+        raise
+    except Exception as exc:
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate == "28000":
+            raise StoreUnauthenticated from None
+        if sqlstate == "P0002":
+            raise StoreNotFound from None
+        if sqlstate == "22023":
+            raise StoreInvalidInput from None
+        if sqlstate is not None:
+            raise StoreUnavailable from None
+        raise
+
+def get_strategy_detail(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+) -> dict[str, Any] | None:
+    return _run_one(
+        "SELECT * FROM trade_x.get_my_strategy_detail(%s, %s, %s)",
+        (principal.session_hash, principal.owner_id, strategy_id),
+    )
+
+
+def list_strategy_versions(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    limit: int,
+    before_version_number: int | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    try:
+        with _connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM trade_x.list_my_strategy_versions(%s, %s, %s, %s, %s)",
+                (
+                    principal.session_hash, principal.owner_id, strategy_id,
+                    before_version_number, limit,
+                ),
+            ).fetchall()
+        has_more = len(rows) > limit
+        return rows[:limit], has_more
+    except StoreUnavailable:
+        raise
+    except Exception as exc:
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate == "28000":
+            raise StoreUnauthenticated from None
+        if sqlstate == "P0002":
+            raise StoreNotFound from None
+        if sqlstate == "22023":
+            raise StoreInvalidInput from None
+        if sqlstate is not None:
+            raise StoreUnavailable from None
+        raise
+
+def get_strategy_version_detail(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    version_id: UUID,
+) -> dict[str, Any] | None:
+    return _run_one(
+        "SELECT * FROM trade_x.get_my_strategy_version_detail(%s, %s, %s, %s)",
+        (principal.session_hash, principal.owner_id, strategy_id, version_id),
+    )
+
+
+def get_strategy_run_detail(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    run_id: UUID,
+) -> dict[str, Any] | None:
+    return _run_one(
+        "SELECT * FROM trade_x.get_my_strategy_run_detail(%s, %s, %s, %s)",
+        (principal.session_hash, principal.owner_id, strategy_id, run_id),
+    )
+
+def resolve_session_owner(session_hash: bytes, expected_issuer: str) -> UUID | None:
+    """Resolve an active owner from a server-derived session hash and configured issuer."""
+    if (
+        not isinstance(session_hash, bytes)
+        or len(session_hash) != 32
+        or not isinstance(expected_issuer, str)
+        or not expected_issuer.strip()
+        or len(expected_issuer) > 2048
+    ):
+        return None
+    row = _run_one(
+        "SELECT owner_id FROM trade_x.resolve_active_session_owner(%s, %s)",
+        (session_hash, expected_issuer),
+    )
+    return row["owner_id"] if row is not None else None
+
+
+def issue_google_session(
+    session_hash: bytes,
+    subject: str,
+    issued_at: datetime,
+    expires_at: datetime,
+) -> UUID | None:
+    """Create/reuse the one allowlisted Google principal and issue an opaque session.
+
+    The caller must pass claims from a locally verified Google ID token; the SQL
+    boundary independently enforces the single stable Google subject and only
+    grants the runtime this narrow SECURITY DEFINER function.
+    """
+    if (
+        not isinstance(session_hash, bytes) or len(session_hash) != 32
+        or not isinstance(subject, str) or not subject or len(subject) > 512
+        or not isinstance(issued_at, datetime) or not isinstance(expires_at, datetime)
+        or issued_at.tzinfo is None or expires_at.tzinfo is None
+    ):
+        raise StoreInvalidInput
+    row = _run_one(
+        "SELECT owner_id FROM trade_x.issue_google_session(%s, %s, %s, %s)",
+        (session_hash, subject, issued_at, expires_at),
+    )
+    return row["owner_id"] if row is not None else None
+
+
+def revoke_google_session(principal: AuthenticatedPrincipal) -> bool:
+    """Revoke only the caller's currently active Google session."""
+    row = _run_one(
+        "SELECT trade_x.revoke_google_session(%s, %s) AS revoked",
+        (principal.session_hash, principal.owner_id),
+    )
+    return bool(row and row["revoked"])
+
+
+def runtime_database_ready() -> bool:
+    """Check required schema sentinels and least-privilege runtime access."""
+    try:
+        with _connect() as connection:
+            with connection.transaction():
+                connection.execute("SET LOCAL statement_timeout = '1500ms'")
+                row = connection.execute(
+                    """
+                    SELECT
+                      pg_catalog.to_regclass('trade_x.schema_migration_history') IS NOT NULL
+                      AND current_user = session_user
+                      AND pg_catalog.pg_has_role(
+                        session_user, 'trade_x_app_runtime', 'USAGE'
+                      )
+                      AND NOT pg_catalog.pg_has_role(
+                        session_user, 'trade_x_app_migrator', 'MEMBER'
+                      )
+                      AND NOT pg_catalog.pg_has_role(
+                        session_user, 'trade_x_schema_owner', 'MEMBER'
+                      )
+                      AND NOT pg_catalog.pg_has_role(
+                        session_user, 'trade_x_identity_function_owner', 'MEMBER'
+                      )
+                      AND NOT pg_catalog.pg_has_role(
+                        session_user, 'trade_x_foundation_function_owner', 'MEMBER'
+                      )
+                      AND COALESCE(
+                        pg_catalog.bool_and(
+                          CASE
+                            WHEN pg_catalog.to_regprocedure(required.signature) IS NULL
+                              THEN FALSE
+                            ELSE pg_catalog.has_function_privilege(
+                              current_user,
+                              pg_catalog.to_regprocedure(required.signature)::oid,
+                              'EXECUTE'
+                            )
+                          END
+                        ),
+                        FALSE
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.schema_migration_history', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.schema_migration_history', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.auth_session', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.auth_session', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.app_user', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.app_user', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.user_profile', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.user_profile', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.account', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.account', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.strategy', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.strategy', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.strategy_version', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.strategy_version', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.strategy_promotion_audit', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.strategy_promotion_audit', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_table_privilege(
+                        current_user, 'trade_x.strategy_run', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_any_column_privilege(
+                        current_user, 'trade_x.strategy_run', 'SELECT'
+                      )
+                      AND NOT pg_catalog.has_function_privilege(
+                        current_user,
+                        pg_catalog.to_regprocedure(
+                          'trade_x.record_my_strategy_run(bytea,uuid,uuid,uuid,uuid,text,text,text,jsonb,jsonb,jsonb)'
+                        )::oid,
+                        'EXECUTE'
+                      ) AS ready
+                    FROM unnest(%s::text[]) AS required(signature)
+                    """,
+                    (list(_RUNTIME_READINESS_FUNCTIONS),),
+                ).fetchone()
+        return row is not None and row["ready"] is True
+    except Exception:
+        return False

@@ -130,6 +130,8 @@ export default function PreviewShell() {
                   <div className="actions">
                     <button className="primary" type="button" onClick={() => navigateTo(settings[0])}>Apri il profilo →</button>
                     <button className="secondary" type="button" onClick={() => navigateTo(navigation.find((group) => group.id === 'trading')!.destinations[0])}>Apri i conti</button>
+                    <Link className="secondary" href="/strategy-lab">Apri Strategy Lab →</Link>
+                    <Link className="secondary" href="/login">Accedi →</Link>
                   </div>
                 </section>
                 <section className="panel" aria-labelledby="steps-title">
@@ -150,6 +152,7 @@ export default function PreviewShell() {
               <span className="status-badge">{active.status ?? 'Anteprima senza dati'}</span>
               <h2 id="empty-title">{active.status === 'In attesa dei dati' ? 'Nessun dato disponibile' : 'Sezione in preparazione'}</h2>
               <p>{active.description}</p>
+              {active.id === 'strategy.list' && <Link className="secondary" href="/strategy-lab">Apri l’area riservata Strategy Lab →</Link>}
               <button className="secondary" type="button" onClick={() => navigateTo(overview)}>Torna alla panoramica</button>
             </section>
           )}

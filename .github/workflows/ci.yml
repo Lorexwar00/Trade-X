@@ -21,7 +21,7 @@ jobs:
         working-directory: apps/api
     services:
       postgres:
-        image: postgres:17
+        image: postgres:18
         env:
           POSTGRES_PASSWORD: tx-test-only
           POSTGRES_HOST_AUTH_METHOD: trust
@@ -55,8 +55,31 @@ jobs:
         env:
           TX_TEST_ADMIN_DATABASE_URL: postgresql://postgres:tx-test-only@localhost:5432/postgres
           TX_TEST_API_DATABASE_URL: postgresql://trade_x_test_api@localhost:5432/postgres
+          TX_TEST_API_PRIVILEGED_DATABASE_URL: postgresql://trade_x_test_api_privileged@localhost:5432/postgres
           TX_MIGRATOR_DATABASE_URL: postgresql://trade_x_test_migrator@localhost:5432/postgres
         run: python -m unittest discover -s tests -v
+      - name: Test read-only MT5 adapter and existing retrospective parser
+        working-directory: ${{ github.workspace }}
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          PYTHONPATH: ${{ github.workspace }}/apps/api:${{ github.workspace }}/tools/mt5_export
+        run: python -m unittest discover -s tools/mt5_export -p 'test_*.py' -v
+      - name: Run dormant scheduler draft tests in isolated PostgreSQL 18 database
+        env:
+          TX_TEST_CLUSTER_ADMIN_DATABASE_URL: postgresql://postgres:tx-test-only@localhost:5432/postgres
+          TX_TEST_ADMIN_DATABASE_URL: postgresql://postgres:tx-test-only@localhost:5432/trade_x_scheduler_test
+          TX_MIGRATOR_DATABASE_URL: postgresql://trade_x_test_migrator@localhost:5432/trade_x_scheduler_test
+          TX_TEST_API_DATABASE_URL: postgresql://trade_x_test_api@localhost:5432/trade_x_scheduler_test
+          TX_TEST_FORWARD_WORKER_DATABASE_URL: postgresql://trade_x_test_forward_worker@localhost:5432/trade_x_scheduler_test
+          TX_TEST_SCHEDULER_DRAFT: '1'
+        run: |
+          psql "$TX_TEST_CLUSTER_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE trade_x_scheduler_test'
+          psql "$TX_TEST_CLUSTER_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE ROLE trade_x_forward_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS'
+          psql "$TX_TEST_CLUSTER_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -c "CREATE ROLE trade_x_test_forward_worker LOGIN PASSWORD 'tx-test-only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
+          psql "$TX_TEST_CLUSTER_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -c 'GRANT trade_x_forward_worker TO trade_x_test_forward_worker WITH INHERIT FALSE, SET TRUE, ADMIN FALSE'
+          psql "$TX_TEST_ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0000_bootstrap_roles.sql
+          python -m app.migrate
+          python -m unittest discover -s scheduler_tests -p 'test_*.py' -v
 
   web:
     name: Web typecheck and build (Node 24)
@@ -76,6 +99,8 @@ jobs:
           cache-dependency-path: apps/web/pnpm-lock.yaml
       - name: Install frozen web dependencies
         run: pnpm install --frozen-lockfile
+      - name: Test Strategy Lab proxy
+        run: node --test tests/strategy-proxy.test.mjs tests/auth-proxy.test.mjs
       - name: Typecheck
         run: pnpm run typecheck
       - name: Build

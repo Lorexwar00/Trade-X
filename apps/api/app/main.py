@@ -1,26 +1,53 @@
-from datetime import datetime
-from typing import Literal, Optional
-from uuid import UUID
+from datetime import datetime, timezone, timedelta
+import os
+import json
+import re
+from threading import BoundedSemaphore
+from typing import Any, Literal, Optional
+from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.auth_boundary import AuthenticatedPrincipal, FailClosedMeMiddleware, get_authenticated_principal, sanitized_validation_errors
+from app.auth_boundary import (
+    AuthenticatedPrincipal,
+    FailClosedMeMiddleware,
+    get_authenticated_principal,
+    sanitized_validation_errors,
+)
+from app.google_auth import GOOGLE_ISSUER, router as google_auth_router
+from app.session_adapter import TrustedSessionMiddleware
+from app.request_limits import StrategyLabBodyLimitMiddleware
 from app.database import (
     StoreInvalidInput,
     StoreNotFound,
+    StorePayloadTooLarge,
     StoreRevisionConflict,
     StoreUnauthenticated,
     StoreUnavailable,
     get_profile as load_profile,
+    get_strategy as load_strategy,
     list_accounts as load_accounts,
+    append_strategy_version as save_strategy_version,
+    create_strategy as save_strategy,
+    list_strategy_summaries as load_strategy_summaries,
+    list_strategy_runs as load_strategy_runs,
+    get_strategy_detail as load_strategy_detail,
+    list_strategy_versions as load_strategy_versions,
+    get_strategy_version_detail as load_strategy_version_detail,
+    get_strategy_run_detail as load_strategy_run_detail,
+    promote_strategy_version as promote_saved_version,
+    record_strategy_run as save_strategy_run,
+    runtime_database_ready as probe_runtime_database_ready,
+    resolve_session_owner,
 )
-from app.cursor import MAX_CURSOR_LENGTH, CursorKeyUnavailable, InvalidCursor, decode_account_cursor, encode_account_cursor
+from app.cursor import MAX_CURSOR_LENGTH, CursorKeyUnavailable, InvalidCursor, decode_account_cursor, decode_strategy_cursor, decode_strategy_run_cursor, encode_account_cursor, encode_strategy_cursor, encode_strategy_run_cursor
 
 
 class ErrorField(BaseModel):
@@ -170,6 +197,8 @@ api = FastAPI(
     openapi_url=None,
 )
 
+api.include_router(google_auth_router)
+
 
 def require_principal(request: Request) -> AuthenticatedPrincipal:
     principal = get_authenticated_principal(request.scope)
@@ -183,6 +212,19 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@api.get("/health/ready", tags=["foundation"], include_in_schema=False)
+def readiness() -> JSONResponse:
+    try:
+        ready = probe_runtime_database_ready()
+    except Exception:
+        ready = False
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={"status": "ready" if ready else "not_ready"},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 def _store_error(request: Request, exc: Exception) -> JSONResponse:
     request_id = getattr(request.state, "request_id", "unavailable")
     if isinstance(exc, StoreUnauthenticated):
@@ -191,6 +233,8 @@ def _store_error(request: Request, exc: Exception) -> JSONResponse:
         return _error(404, "not_found", "Risorsa non disponibile.", request_id)
     if isinstance(exc, StoreRevisionConflict):
         return _error(412, "revision_conflict", "La risorsa è stata aggiornata.", request_id)
+    if isinstance(exc, StorePayloadTooLarge):
+        return _error(413, "response_too_large", "Il dettaglio supera il limite di lettura.", request_id)
     if isinstance(exc, StoreInvalidInput):
         return _error(400, "validation_error", "Richiesta non valida.", request_id)
     return _error(503, "dependency_unavailable", "Il servizio non è configurato.", request_id)
@@ -328,6 +372,720 @@ async def unexpected_error(request: Request, _exc: Exception) -> JSONResponse:
     return _error(500, "internal_error", "Si è verificato un errore interno.", getattr(request.state, "request_id", "unavailable"))
 
 
+class StrategyVersionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rule: str = Field(min_length=1, max_length=64)
+    parameters: dict[str, str] = Field(default_factory=dict, max_length=64)
+    engine_version: str = Field(min_length=1, max_length=80)
+    dataset_hash: Optional[str] = Field(default=None, max_length=128)
+    test_reference: Optional[str] = Field(default=None, max_length=256)
+    decision: str = Field(default="experimental", min_length=1, max_length=64)
+    reason: str = Field(default="", max_length=1000)
+    model_metadata: dict[str, str] = Field(default_factory=dict, max_length=64)
+
+
+class StrategyCreateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=160)
+    version: StrategyVersionInput
+
+    @field_validator("name")
+    @classmethod
+    def trim_strategy_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("strategy name is required")
+        return normalized
+
+
+class StrategyEditInput(StrategyCreateInput):
+    expected_revision: int = Field(ge=1)
+
+
+class StrategyPromotionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=1)
+    version_id: UUID
+    reason: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def trim_promotion_reason(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("promotion reason is required")
+        return normalized
+
+
+_QUANT_FIXTURE_GATE=BoundedSemaphore(1)
+
+class QuantFixtureInput(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    version_id: UUID
+
+
+class MarketPreviewInput(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    version_id: UUID
+    kind: Literal['stock_bars','crypto_quotes','crypto_trades']
+    scope: Literal['asset','asset_and_benchmark']='asset'
+    start: str=Field(min_length=10,max_length=64)
+    end: str=Field(min_length=10,max_length=64)
+
+
+class QuantImportInput(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    version_id: UUID
+    dataset: dict[str,Any]
+
+
+class ProviderCryptoImportInput(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    version_id: UUID
+    start: str=Field(min_length=10,max_length=64)
+    end: str=Field(min_length=10,max_length=64)
+    availability_delay_ms: int=Field(ge=0,le=3_600_000,strict=True)
+    calendar_source: str=Field(min_length=1,max_length=160)
+    sessions: list[dict[str,Any]]=Field(min_length=1,max_length=128)
+    evaluation_start: str=Field(min_length=10,max_length=64)
+    evaluation_end: str=Field(min_length=10,max_length=64)
+
+
+class BacktestInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: UUID
+    manifest: dict[str, Any]
+    bars: list[dict[str, Any]] = Field(max_length=10000)
+    cost_model: dict[str, Any]
+
+
+def require_strategy_write(request: Request, principal: AuthenticatedPrincipal = Depends(require_principal)) -> AuthenticatedPrincipal:
+    # Only the future trusted session/CSRF adapter may set this scope marker.
+    # The local test harness can inject it; request headers cannot.
+    if request.scope.get("state", {}).get("tx_csrf_verified") is not True:
+        raise HTTPException(status_code=503, detail="strategy_write_boundary_unavailable")
+    return principal
+
+
+def _load_strategy(principal: AuthenticatedPrincipal, strategy_id: UUID) -> dict[str, Any] | None:
+    return load_strategy(principal, strategy_id)
+
+
+def _stored_version(strategy: dict[str, Any], version_entry: dict[str, Any]):
+    from app.strategy_lab.persistence import version_from_record
+
+    record = {
+        "version_id": version_entry.get("id"),
+        "strategy_id": strategy.get("id"),
+        "version_number": version_entry.get("version_number"),
+        "version_spec": version_entry.get("spec"),
+        "created_at": version_entry.get("created_at"),
+    }
+    version = version_from_record(record)
+    if version.content_hash != version_entry.get("content_hash"):
+        raise StoreUnavailable
+    return version
+
+
+def _strategy_not_found(request: Request) -> JSONResponse:
+    return _error(404, "not_found", "Risorsa non disponibile.", getattr(request.state, "request_id", "unavailable"))
+
+
+@api.get("/api/v1/me/strategies", include_in_schema=False)
+def list_strategies_route(
+    request: Request,
+    cursor_token: Optional[str] = Query(default=None, alias="cursor", max_length=MAX_CURSOR_LENGTH),
+    limit: int = Query(default=50, ge=1, le=100),
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        position = decode_strategy_cursor(cursor_token, principal.owner_id, limit) if cursor_token else None
+        items, has_more = load_strategy_summaries(principal, limit, position)
+        next_cursor = (
+            encode_strategy_cursor(principal.owner_id, items[-1]["created_at"], items[-1]["id"], limit)
+            if has_more and items
+            else None
+        )
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    except InvalidCursor:
+        return _error(400, "invalid_cursor", "Il cursore non è valido.", getattr(request.state, "request_id", "unavailable"))
+    except CursorKeyUnavailable:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({"items": items, "next_cursor": next_cursor, "has_more": has_more}),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.get("/api/v1/me/strategies/{strategy_id}/runs", include_in_schema=False)
+def list_strategy_runs_route(
+    strategy_id: UUID,
+    request: Request,
+    cursor_token: Optional[str] = Query(default=None, alias="cursor", max_length=MAX_CURSOR_LENGTH),
+    limit: int = Query(default=50, ge=1, le=100),
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        position = (
+            decode_strategy_run_cursor(cursor_token, principal.owner_id, strategy_id, limit)
+            if cursor_token else None
+        )
+        items, has_more = load_strategy_runs(principal, strategy_id, limit, position)
+        next_cursor = (
+            encode_strategy_run_cursor(
+                principal.owner_id, strategy_id, items[-1]["created_at"], items[-1]["run_id"], limit
+            )
+            if has_more and items
+            else None
+        )
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    except InvalidCursor:
+        return _error(400, "invalid_cursor", "Il cursore non è valido.", getattr(request.state, "request_id", "unavailable"))
+    except CursorKeyUnavailable:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({"items": items, "next_cursor": next_cursor, "has_more": has_more}),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.get("/api/v1/me/strategies/{strategy_id}", include_in_schema=False)
+def get_strategy_detail_route(
+    strategy_id: UUID,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        strategy = load_strategy_detail(principal, strategy_id)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    if strategy is None:
+        return _strategy_not_found(request)
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({"strategy": strategy}),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.get("/api/v1/me/strategies/{strategy_id}/versions", include_in_schema=False)
+def list_strategy_versions_route(
+    strategy_id: UUID,
+    request: Request,
+    before_version_number: Optional[int] = Query(default=None, ge=1, le=2147483647),
+    limit: int = Query(default=50, ge=1, le=100),
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        items, has_more = load_strategy_versions(
+            principal, strategy_id, limit, before_version_number,
+        )
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    next_before_version_number = (
+        items[-1]["version_number"] if has_more and items else None
+    )
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({
+            "items": items,
+            "next_before_version_number": next_before_version_number,
+            "has_more": has_more,
+        }),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.get("/api/v1/me/strategies/{strategy_id}/versions/{version_id}", include_in_schema=False)
+def get_strategy_version_detail_route(
+    strategy_id: UUID,
+    version_id: UUID,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        version = load_strategy_version_detail(principal, strategy_id, version_id)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    if version is None:
+        return _strategy_not_found(request)
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({"version": version}),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.get("/api/v1/me/strategies/{strategy_id}/runs/{run_id}", include_in_schema=False)
+def get_strategy_run_detail_route(
+    strategy_id: UUID,
+    run_id: UUID,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        run = load_strategy_run_detail(principal, strategy_id, run_id)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    if run is None:
+        return _strategy_not_found(request)
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({"run": run}),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@api.post("/api/v1/me/strategies", include_in_schema=False)
+def create_strategy_route(
+    body: StrategyCreateInput,
+    request: Request,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=16, max_length=128),
+    principal: AuthenticatedPrincipal = Depends(require_strategy_write),
+) -> JSONResponse:
+    from app.strategy_lab.persistence import build_version, version_spec
+
+    strategy_id = uuid5(principal.owner_id, f"strategy:{idempotency_key}")
+    version_id = uuid5(strategy_id, "version:1")
+    try:
+        version = build_version(
+            str(strategy_id), 1, body.version.model_dump(), version_id=str(version_id)
+        )
+        spec = version_spec(version)
+        existing = _load_strategy(principal, strategy_id)
+        if existing is not None:
+            stored = next(
+                (item for item in existing.get("versions", []) if str(item.get("id")) == str(version_id)),
+                None,
+            )
+            if (
+                stored is None
+                or stored.get("strategy_name") != body.name
+                or stored.get("content_hash") != version.content_hash
+                or stored.get("spec") != spec
+            ):
+                return _error(412, "idempotency_conflict", "La chiave è già associata a una richiesta diversa.", getattr(request.state, "request_id", "unavailable"))
+            return JSONResponse(status_code=200, content=jsonable_encoder({"strategy": existing}), headers={"Cache-Control": "no-store"})
+        saved = save_strategy(
+            principal, strategy_id, UUID(version.version_id), body.name, 1,
+            spec, version.content_hash,
+        )
+        if saved is None:
+            return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+        strategy = _load_strategy(principal, strategy_id)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    except (KeyError, TypeError, ValueError):
+        return _error(400, "validation_error", "La versione strategia non è valida.", getattr(request.state, "request_id", "unavailable"))
+    if strategy is None:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    return JSONResponse(status_code=200 if saved.get("replayed") else 201, content=jsonable_encoder({"strategy": strategy}), headers={"Cache-Control": "no-store"})
+
+
+@api.post("/api/v1/me/strategies/{strategy_id}/versions", include_in_schema=False)
+def add_strategy_version_route(
+    strategy_id: UUID,
+    body: StrategyEditInput,
+    request: Request,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=16, max_length=128),
+    principal: AuthenticatedPrincipal = Depends(require_strategy_write),
+) -> JSONResponse:
+    from app.strategy_lab.persistence import build_version, version_spec
+
+    try:
+        strategy = _load_strategy(principal, strategy_id)
+        if strategy is None:
+            return _strategy_not_found(request)
+        versions = strategy.get("versions", [])
+        version_id = uuid5(strategy_id, f"version:{idempotency_key}")
+        existing = next(
+            (item for item in versions if str(item.get("id")) == str(version_id)),
+            None,
+        )
+        if existing is not None:
+            existing_number = int(existing["version_number"])
+            replay = build_version(
+                str(strategy_id), existing_number, body.version.model_dump(),
+                version_id=str(version_id),
+            )
+            replay_spec = version_spec(replay)
+            if (
+                existing.get("content_hash") != replay.content_hash
+                or existing.get("spec") != replay_spec
+                or existing.get("strategy_name") != body.name
+                or existing.get("request_idempotency_key") != idempotency_key
+                or existing.get("request_expected_revision") != body.expected_revision
+            ):
+                return _error(412, "idempotency_conflict", "La chiave è già associata a una richiesta diversa.", getattr(request.state, "request_id", "unavailable"))
+            return JSONResponse(status_code=200, content=jsonable_encoder({"strategy": strategy}), headers={"Cache-Control": "no-store"})
+        if int(strategy.get("revision", 0)) != body.expected_revision:
+            return _error(412, "revision_conflict", "La strategia è stata aggiornata.", getattr(request.state, "request_id", "unavailable"))
+        next_number = max((int(item["version_number"]) for item in versions), default=0) + 1
+        version = build_version(
+            str(strategy_id), next_number, body.version.model_dump(), version_id=str(version_id)
+        )
+        saved = save_strategy_version(
+            principal, strategy_id, body.expected_revision, idempotency_key,
+            UUID(version.version_id),
+            next_number, body.name, version_spec(version), version.content_hash,
+        )
+        if saved is None:
+            return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+        updated = _load_strategy(principal, strategy_id)
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    except (KeyError, TypeError, ValueError):
+        return _error(400, "validation_error", "La versione strategia non è valida.", getattr(request.state, "request_id", "unavailable"))
+    if updated is None:
+        return _strategy_not_found(request)
+    return JSONResponse(status_code=200 if saved.get("replayed") else 201, content=jsonable_encoder({"strategy": updated}), headers={"Cache-Control": "no-store"})
+
+
+@api.post("/api/v1/me/strategies/{strategy_id}/promotions", include_in_schema=False)
+def promote_strategy_route(
+    strategy_id: UUID,
+    body: StrategyPromotionInput,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_strategy_write),
+) -> JSONResponse:
+    try:
+        strategy = _load_strategy(principal, strategy_id)
+        if strategy is None:
+            return _strategy_not_found(request)
+        event = promote_saved_version(
+            principal, strategy_id, body.version_id, body.expected_revision, body.reason,
+        )
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    if event is None:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    return JSONResponse(status_code=200, content=jsonable_encoder(event), headers={"Cache-Control": "no-store"})
+
+
+@api.post("/api/v1/me/strategies/{strategy_id}/backtests", include_in_schema=False)
+def run_strategy_backtest_route(
+    strategy_id: UUID,
+    body: BacktestInput,
+    request: Request,
+    idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=16, max_length=128),
+    principal: AuthenticatedPrincipal = Depends(require_strategy_write),
+) -> JSONResponse:
+    from app.strategy_lab.persistence import (
+        backtest_request_hash,
+        evaluate_backtest,
+        manifest_payload,
+        result_payload,
+    )
+
+    try:
+        strategy = _load_strategy(principal, strategy_id)
+        if strategy is None:
+            return _strategy_not_found(request)
+        version_entry = next((item for item in strategy.get("versions", []) if str(item.get("id")) == str(body.version_id)), None)
+        if version_entry is None:
+            return _strategy_not_found(request)
+        version = _stored_version(strategy, version_entry)
+        manifest, _cost, result = evaluate_backtest(version, body.manifest, body.bars, body.cost_model)
+        result_doc = result_payload(result)
+        manifest_doc = manifest_payload(manifest)
+        request_hash = backtest_request_hash(version, body.manifest, body.bars, body.cost_model)
+        provenance = {
+            "engine_version": version.engine_version,
+            "version_hash": version.content_hash,
+            "dataset_snapshot_hash": manifest.dataset_snapshot_hash,
+            "calendar_version": manifest.calendar_version,
+            "cost_model_hash": manifest.cost_model_hash,
+            "input_kind": "caller_supplied_normalized_bars",
+            "simulation_only": True,
+        }
+        row = save_strategy_run(
+            principal, UUID(manifest.run_id), strategy_id, body.version_id, "backtest",
+            idempotency_key, request_hash, manifest_doc, result_doc, provenance,
+        )
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+        return _store_error(request, exc)
+    except (KeyError, IndexError, TypeError, ValueError, OverflowError):
+        return _error(400, "validation_error", "I dati del backtest non sono validi.", getattr(request.state, "request_id", "unavailable"))
+    if row is None:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    replayed = bool(row.get("replayed"))
+    run = {
+        "run_id": str(row["run_id"]),
+        "created_at": row.get("created_at"),
+        "manifest": row.get("manifest", manifest_doc),
+        "result": row.get("result", result_doc),
+        "provenance": row.get("provenance", provenance),
+    }
+    return JSONResponse(
+        status_code=200 if replayed else 201,
+        content=jsonable_encoder({"run": run, "replayed": replayed}),
+        headers={"Cache-Control": "no-store"},
+    )
+
+def _quant_provider_status() -> dict[str,object]:
+    from app.strategy_lab.provider_preview import provider_status
+    return provider_status()
+
+
+def _quant_json_document(value: object) -> dict:
+    from app.strategy_lab.persistence import canonical_json
+    raw=json.loads(canonical_json(value))
+    # JS numbers cannot represent epoch nanoseconds exactly; serialize ns fields as decimal strings.
+    def safe(item):
+        if type(item) is dict:
+            return {k:str(v) if k.endswith("_ns") and type(v) is int else safe(v) for k,v in item.items()}
+        if type(item) is list:return [safe(x) for x in item]
+        return item
+    result=safe(raw)
+    if type(result) is not dict:raise ValueError("quant result must be an object")
+    return result
+
+
+def _active_quant_version(strategy: dict[str,Any],version_id: UUID|None=None):
+    from app.strategy_lab.core import Rule
+    active=strategy.get("active_version_id")
+    if active is None or (version_id is not None and str(active)!=str(version_id)):return None
+    entry=next((x for x in strategy.get("versions",[]) if str(x.get("id"))==str(active)),None)
+    if entry is None:raise StoreUnavailable
+    version=_stored_version(strategy,entry)
+    return version if version.rule is Rule.QUANT_L1_RESIDUAL else None
+
+
+@api.get("/api/v1/me/strategies/{strategy_id}/quant-status",include_in_schema=False)
+def quant_strategy_status_route(strategy_id: UUID,request:Request,
+    principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
+    from app.strategy_lab.quant_spec import parse_quant_spec
+    from app.strategy_lab.quant_walkforward import research_spec_hash
+    try:
+        strategy=_load_strategy(principal,strategy_id)
+        if strategy is None:return _strategy_not_found(request)
+        version=_active_quant_version(strategy)
+        pinned=None
+        if version is not None:
+            config,policy=parse_quant_spec(version.version_id,dict(version.parameters))
+            pinned={"version_id":version.version_id,"content_hash":version.content_hash,
+                    "parameters":dict(version.parameters),"engine_version":version.engine_version,
+                    "research_spec_hash":research_spec_hash(config,policy)}
+        return JSONResponse(content={"active_quant_version":pinned,"provider":_quant_provider_status(),"fixture_available":pinned is not None},headers={"Cache-Control":"no-store"})
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput) as exc:return _store_error(request,exc)
+    except (KeyError,TypeError,ValueError):return _store_error(request,StoreUnavailable())
+
+
+@api.post("/api/v1/me/strategies/{strategy_id}/quant-fixture",include_in_schema=False)
+def run_quant_fixture_route(strategy_id:UUID,body:QuantFixtureInput,request:Request,
+    idempotency_key:str=Header(...,alias="Idempotency-Key",min_length=16,max_length=128),
+    principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.quant_spec import parse_quant_spec,QUANT_RULE
+    from app.strategy_lab.quant_fixture import make_server_fixture
+    from app.strategy_lab.quant_walkforward import run_quant_walk_forward,research_spec_hash
+    from app.strategy_lab.persistence import content_digest,canonical_json
+    rid=getattr(request.state,"request_id","unavailable")
+    try:
+        strategy=_load_strategy(principal,strategy_id)
+        if strategy is None:return _strategy_not_found(request)
+        version=_active_quant_version(strategy,body.version_id)
+        if version is None:return _error(409,"inactive_quant_version","Seleziona e attiva una versione quantitativa.",rid)
+        config,policy=parse_quant_spec(version.version_id,dict(version.parameters))
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,"research_busy","Una simulazione è già in corso; verifica lo storico prima di riprovare.",rid)
+        try:
+            fixture,as_of_ns=make_server_fixture(config,policy)
+            result=run_quant_walk_forward(fixture,as_of_ns=as_of_ns)
+            result_doc=_quant_json_document({"family":QUANT_RULE,"evaluation":result})
+            if len(canonical_json(result_doc).encode("utf-8"))>1_500_000:
+                return _error(413,"response_too_large","Risultato oltre il limite disponibile.",rid)
+            pin=research_spec_hash(config,policy)
+            manifest_doc={"run_kind":"backtest","family":QUANT_RULE,"version_id":version.version_id,
+                          "version_hash":version.content_hash,"research_spec_hash":pin,"fixture_id":fixture.fixture_id,
+                          "snapshot_hash":result.snapshot_hash,"as_of_ns":str(as_of_ns),
+                          "source_kind":"server_generated_synthetic_fixture","simulation_only":True,"synthetic":True,
+                          "version_selection_policy":"active_at_request_start; immutable historical backtest, not atomic active-at-commit guarantee",
+                          "forward_checkpoint":False,"fixture_pair_evaluation_budget":500000}
+            provenance={"simulation_only":True,"synthetic":True,"provider_verified":False,
+                        "rights_scope":"local_fixture_only","source_kind":"server_generated_synthetic_fixture",
+                        "availability_basis":"explicit hypothetical fixture availability; not as-observed provider data",
+                        "engine_version":version.engine_version,"version_hash":version.content_hash}
+            request_hash=content_digest({"version_hash":version.content_hash,"manifest":manifest_doc,"result":result_doc,"provenance":provenance})
+            current=_load_strategy(principal,strategy_id)
+            current_version=None if current is None else _active_quant_version(current,body.version_id)
+            if current_version is None or current_version.content_hash!=version.content_hash:
+                return _error(412,"revision_conflict","La versione attiva è cambiata durante la simulazione.",rid)
+            run_id=uuid5(strategy_id,"quant-fixture:"+idempotency_key)
+            row=save_strategy_run(principal,run_id,strategy_id,body.version_id,"backtest",idempotency_key,
+                                  request_hash,manifest_doc,result_doc,provenance)
+        finally:_QUANT_FIXTURE_GATE.release()
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput) as exc:return _store_error(request,exc)
+    except (KeyError,IndexError,TypeError,ValueError,OverflowError):return _error(400,"validation_error","Configurazione o scenario sintetico non supportati dai limiti del motore.",rid)
+    if row is None:return _error(503,"dependency_unavailable","Il servizio non è configurato.",rid)
+    replayed=bool(row.get("replayed"))
+    run={"run_id":str(row["run_id"]),"created_at":row.get("created_at"),"manifest":row.get("manifest",manifest_doc),
+         "result":row.get("result",result_doc),"provenance":row.get("provenance",provenance)}
+    return JSONResponse(status_code=200 if replayed else 201,content=jsonable_encoder({"run":run,"replayed":replayed}),headers={"Cache-Control":"no-store"})
+
+
+@api.post('/api/v1/me/strategies/{strategy_id}/market-preview',include_in_schema=False)
+def market_preview_route(strategy_id:UUID,body:MarketPreviewInput,request:Request,
+    principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.quant_spec import parse_quant_spec
+    from app.strategy_lab.provider_preview import pinned_query,bounded_provider_preview,ProviderPreviewError
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        strategy=_load_strategy(principal,strategy_id)
+        if strategy is None:return _strategy_not_found(request)
+        version=_active_quant_version(strategy,body.version_id)
+        if version is None:return _error(409,'inactive_quant_version','Seleziona e attiva una versione quantitativa.',rid)
+        config,_=parse_quant_spec(version.version_id,dict(version.parameters))
+        if any(not re.fullmatch(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$',bound) for bound in (body.start,body.end)):raise ValueError('invalid preview bounds')
+        start=datetime.fromisoformat(body.start.replace('Z','+00:00'));end=datetime.fromisoformat(body.end.replace('Z','+00:00'))
+        query=pinned_query(config,body.kind,body.scope,start,end)
+        result=bounded_provider_preview(query)
+        current=_load_strategy(principal,strategy_id)
+        active=None if current is None else _active_quant_version(current,body.version_id)
+        if active is None or active.content_hash!=version.content_hash:return _error(412,'revision_conflict','La versione attiva è cambiata durante la richiesta.',rid)
+        return JSONResponse(content={'preview':result,'version_id':version.version_id,'version_hash':version.content_hash},headers={'Cache-Control':'no-store'})
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput) as exc:return _store_error(request,exc)
+    except ProviderPreviewError as exc:
+        if exc.code=='provider_not_approved':return _error(503,'provider_not_approved','Anteprima provider non abilitata: mancano approvazioni o credenziali verificate.',rid)
+        if exc.code in ('provider_busy','provider_rate_limited'):return _error(429,exc.code,'Provider temporaneamente occupato o limite raggiunto.',rid)
+        if exc.code=='future_requested_window':return _error(400,exc.code,'La finestra deve essere storica.',rid)
+        if exc.code in ('provider_auth_rejected','provider_access_or_entitlement_denied','credentials_missing'):return _error(503,'provider_access_unavailable','Credenziali o diritto di accesso non confermati dal provider.',rid)
+        return _error(502,'provider_preview_failed','Il provider non ha restituito una risposta utilizzabile.',rid)
+    except (KeyError,TypeError,ValueError,OverflowError):return _error(400,'validation_error','Finestra o simboli non supportati dal provider selezionato.',rid)
+
+
+@api.post('/api/v1/me/strategies/{strategy_id}/quant-import',include_in_schema=False)
+def run_quant_import_route(strategy_id:UUID,body:QuantImportInput,request:Request,
+    idempotency_key:str=Header(...,alias='Idempotency-Key',min_length=16,max_length=128),
+    principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.quant_spec import parse_quant_spec,QUANT_RULE
+    from app.strategy_lab.quant_import import parse_retrospective_import
+    from app.strategy_lab.quant_walkforward import run_quant_walk_forward,research_spec_hash
+    from app.strategy_lab.persistence import content_digest,canonical_json
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        strategy=_load_strategy(principal,strategy_id)
+        if strategy is None:return _strategy_not_found(request)
+        version=_active_quant_version(strategy,body.version_id)
+        if version is None:return _error(409,'inactive_quant_version','Seleziona e attiva una versione quantitativa.',rid)
+        config,policy=parse_quant_spec(version.version_id,dict(version.parameters))
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una simulazione è già in corso.',rid)
+        try:
+            dataset=parse_retrospective_import(body.dataset,config,policy)
+            result=run_quant_walk_forward(dataset,as_of_ns=dataset.retrieved_ns)
+            raw_hash=content_digest(body.dataset)
+            result_doc=_quant_json_document({'family':QUANT_RULE,'evaluation':result,'source_snapshot':body.dataset,'source_snapshot_sha256':raw_hash})
+            if len(canonical_json(result_doc).encode('utf-8'))>1_500_000:return _error(413,'response_too_large','Dati e risultato superano il limite di conservazione: suddividi il periodo.',rid)
+            pin=research_spec_hash(config,policy)
+            manifest_doc={'run_kind':'backtest','family':QUANT_RULE,'version_id':version.version_id,'version_hash':version.content_hash,
+                'research_spec_hash':pin,'snapshot_hash':result.snapshot_hash,'source_snapshot_sha256':raw_hash,'as_of_ns':str(dataset.retrieved_ns),
+                'source_kind':'caller_supplied_retrospective','simulation_only':True,'synthetic':False,
+                'version_selection_policy':'active_at_request_start; immutable historical backtest, not atomic active-at-commit guarantee','forward_checkpoint':False}
+            provenance={'simulation_only':True,'synthetic':False,'provider_verified':False,'rights_scope':'caller_asserted_right_to_store_unverified',
+                'source_kind':'caller_supplied_retrospective','source_description':dataset.source_description,
+                'calendar_source_id':dataset.calendar_source_id,'calendar_verified':False,'availability_basis':'explicit hypothetical delay; not as-observed',
+                'availability_delay_ns':str(dataset.availability_delay_ns),'source_snapshot_sha256':raw_hash,'engine_version':version.engine_version,'version_hash':version.content_hash}
+            request_hash=content_digest({'version_hash':version.content_hash,'manifest':manifest_doc,'result':result_doc,'provenance':provenance})
+            current=_load_strategy(principal,strategy_id);active=None if current is None else _active_quant_version(current,body.version_id)
+            if active is None or active.content_hash!=version.content_hash:return _error(412,'revision_conflict','La versione attiva è cambiata durante l’analisi.',rid)
+            run_id=uuid5(strategy_id,'quant-import:'+idempotency_key)
+            row=save_strategy_run(principal,run_id,strategy_id,body.version_id,'backtest',idempotency_key,request_hash,manifest_doc,result_doc,provenance)
+        finally:_QUANT_FIXTURE_GATE.release()
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput) as exc:return _store_error(request,exc)
+    except (KeyError,IndexError,TypeError,ValueError,OverflowError):return _error(400,'validation_error','Importazione retrospettiva non valida. Verifica fonte, diritti, calendario, formato e limiti del periodo.',rid)
+    if row is None:return _error(503,'dependency_unavailable','Il servizio non è configurato.',rid)
+    replayed=bool(row.get('replayed'));run={'run_id':str(row['run_id']),'created_at':row.get('created_at'),
+        'manifest':row.get('manifest',manifest_doc),'result':row.get('result',result_doc),'provenance':row.get('provenance',provenance)}
+    return JSONResponse(status_code=200 if replayed else 201,content=jsonable_encoder({'run':run,'replayed':replayed}),headers={'Cache-Control':'no-store'})
+
+
+@api.post('/api/v1/me/strategies/{strategy_id}/quant-provider-import',include_in_schema=False)
+def run_quant_provider_import_route(strategy_id:UUID,body:ProviderCryptoImportInput,request:Request,
+    idempotency_key:str=Header(...,alias='Idempotency-Key',min_length=16,max_length=128),
+    principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    import re
+    from app.strategy_lab.quant_spec import parse_quant_spec,QUANT_RULE
+    from app.strategy_lab.quant_strategy import Timeframe
+    from app.strategy_lab.quant_import import parse_server_crypto_bundle
+    from app.strategy_lab.quant_walkforward import run_quant_walk_forward,research_spec_hash
+    from app.strategy_lab.provider_preview import bounded_crypto_research_bundle,require_crypto_storage_rights,ProviderPreviewError
+    from app.strategy_lab.persistence import content_digest,canonical_json,_check_json_input_size
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        strategy=_load_strategy(principal,strategy_id)
+        if strategy is None:return _strategy_not_found(request)
+        version=_active_quant_version(strategy,body.version_id)
+        if version is None:return _error(409,'inactive_quant_version','Seleziona e attiva una versione quantitativa.',rid)
+        config,policy=parse_quant_spec(version.version_id,dict(version.parameters))
+        if config.timeframe is not Timeframe.SEC20:return _error(400,'validation_error','L’importazione provider quantitativa è limitata a coppie crypto con timeframe 20s.',rid)
+        require_crypto_storage_rights()
+        raw=body.model_dump(mode='json');_check_json_input_size(raw,maximum_bytes=50_000)
+        pattern=r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$'
+        def instant(value):
+            if not re.fullmatch(pattern,value):raise ValueError('explicit provider microsecond ISO bounds required')
+            return datetime.fromisoformat(value.replace('Z','+00:00')).astimezone(timezone.utc)
+        start,end,eval_start,eval_end=(instant(x) for x in (body.start,body.end,body.evaluation_start,body.evaluation_end))
+        if not start<=eval_start<eval_end<=end or eval_end+timedelta(seconds=config.horizon_seconds)>end:raise ValueError('evaluation plus horizon must be within requested provider data window')
+        intent_hash=content_digest({'version_hash':version.content_hash,'provider_import_request':raw})
+        run_id=uuid5(strategy_id,'quant-provider-import:'+idempotency_key)
+        # An ambiguous retry must not fetch a different retrospective data revision.
+        try:existing=load_strategy_run_detail(principal,strategy_id,run_id)
+        except StoreNotFound:existing=None
+        if existing is not None:
+            if type(existing.get('manifest')) is not dict or existing['manifest'].get('provider_intent_hash')!=intent_hash or str(existing.get('version_id'))!=version.version_id:
+                return _error(412,'idempotency_conflict','La richiesta è già associata a dati diversi.',rid)
+            saved={k:existing.get(k) for k in ('run_id','created_at','manifest','result','provenance')};saved['run_id']=str(existing['run_id'])
+            return JSONResponse(content=jsonable_encoder({'run':saved,'replayed':True}),headers={'Cache-Control':'no-store'})
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una simulazione è già in corso.',rid)
+        try:
+            try:existing=load_strategy_run_detail(principal,strategy_id,run_id)
+            except StoreNotFound:existing=None
+            if existing is not None:
+                if type(existing.get('manifest')) is not dict or existing['manifest'].get('provider_intent_hash')!=intent_hash or str(existing.get('version_id'))!=version.version_id:
+                    return _error(412,'idempotency_conflict','La richiesta è già associata a dati diversi.',rid)
+                saved={k:existing.get(k) for k in ('run_id','created_at','manifest','result','provenance')};saved['run_id']=str(existing['run_id'])
+                return JSONResponse(content=jsonable_encoder({'run':saved,'replayed':True}),headers={'Cache-Control':'no-store'})
+            bundle=bounded_crypto_research_bundle(config,start,end)
+            dataset,snapshot=parse_server_crypto_bundle(bundle,config,policy,availability_delay_ms=body.availability_delay_ms,
+                calendar_source=body.calendar_source,sessions=body.sessions,evaluation_start=body.evaluation_start,evaluation_end=body.evaluation_end)
+            result=run_quant_walk_forward(dataset,as_of_ns=dataset.retrieved_ns)
+            result_doc=_quant_json_document({'family':QUANT_RULE,'evaluation':result,'source_snapshot':snapshot})
+            if len(canonical_json(result_doc).encode('utf-8'))>1_500_000:return _error(413,'response_too_large','Dati e risultato superano il limite di conservazione: restringi la finestra.',rid)
+            manifest={'run_kind':'backtest','family':QUANT_RULE,'version_id':version.version_id,'version_hash':version.content_hash,
+                'research_spec_hash':research_spec_hash(config,policy),'snapshot_hash':result.snapshot_hash,
+                'provider_bundle_sha256':snapshot['provider_bundle_sha256'],'provider_intent_hash':intent_hash,'as_of_ns':str(dataset.retrieved_ns),
+                'source_kind':'provider_download_retrospective','simulation_only':True,'synthetic':False,
+                'version_selection_policy':'active_at_request_start; immutable historical backtest, not atomic active-at-commit guarantee','forward_checkpoint':False}
+            provenance={'simulation_only':True,'synthetic':False,'provider_source':'alpaca_us_crypto_historical','provider_verified':False,
+                'source_kind':'provider_download_retrospective','market_coverage_verified':False,'pagination_complete':True,
+                'rights_scope':'server_configured_provider_read_and_storage_approval','calendar_verified':False,'calendar_source_id':dataset.calendar_source_id,
+                'availability_basis':'explicit hypothetical retrospective delay; not as-observed','availability_delay_ns':str(dataset.availability_delay_ns),
+                'provider_bundle_sha256':snapshot['provider_bundle_sha256'],'engine_version':version.engine_version,'version_hash':version.content_hash}
+            request_hash=content_digest({'manifest':manifest,'result':result_doc,'provenance':provenance})
+            require_crypto_storage_rights()
+            current=_load_strategy(principal,strategy_id);active=None if current is None else _active_quant_version(current,body.version_id)
+            if active is None or active.content_hash!=version.content_hash:return _error(412,'revision_conflict','La versione attiva è cambiata durante l’analisi.',rid)
+            row=save_strategy_run(principal,run_id,strategy_id,body.version_id,'backtest',idempotency_key,request_hash,manifest,result_doc,provenance)
+        finally:_QUANT_FIXTURE_GATE.release()
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput) as exc:return _store_error(request,exc)
+    except ProviderPreviewError as exc:
+        if exc.code in ('provider_storage_not_approved','provider_not_approved'):return _error(503,exc.code,'Diritti di lettura e conservazione provider non abilitati.',rid)
+        if exc.code in ('provider_partial_snapshot','provider_partial_or_invalid_snapshot','provider_missing_records'):return _error(422,exc.code,'Dati provider incompleti: restringi il periodo. Nessun risultato è stato salvato.',rid)
+        if exc.code in ('provider_busy','provider_rate_limited'):return _error(429,exc.code,'Provider temporaneamente occupato o limite raggiunto.',rid)
+        return _error(502,'provider_import_failed','Dati provider non utilizzabili. Nessun risultato salvato.',rid)
+    except (KeyError,IndexError,TypeError,ValueError,OverflowError):return _error(400,'validation_error','Finestra, calendario o dati insufficienti/non validi per l’analisi retrospettiva.',rid)
+    if row is None:return _error(503,'dependency_unavailable','Il servizio non è configurato.',rid)
+    replayed=bool(row.get('replayed'));run={'run_id':str(row['run_id']),'created_at':row.get('created_at'),
+        'manifest':row.get('manifest',manifest),'result':row.get('result',result_doc),'provenance':row.get('provenance',provenance)}
+    return JSONResponse(status_code=200 if replayed else 201,content=jsonable_encoder({'run':run,'replayed':replayed}),headers={'Cache-Control':'no-store'})
+
+
 def foundation_openapi() -> dict:
     if api.openapi_schema:
         return api.openapi_schema
@@ -369,4 +1127,31 @@ api.openapi = foundation_openapi
 
 # Documentation and OpenAPI are available only to in-process tooling via `api.openapi()`.
 # They are not exposed as HTTP routes until the foundation spec and CI gate are active.
-app = FailClosedMeMiddleware(api)
+def _build_http_app():
+    inner = FailClosedMeMiddleware(StrategyLabBodyLimitMiddleware(api))
+    public_origin = os.environ.get("TX_PUBLIC_ORIGIN")
+    csrf_key_hex = os.environ.get("TX_CSRF_HMAC_KEY_HEX")
+    if not public_origin and not csrf_key_hex:
+        # With no selected issuer configuration, protected API routes remain
+        # fail-closed. Do not invent a local identity or development session.
+        return inner
+    if not public_origin or not csrf_key_hex:
+        raise RuntimeError("TX_PUBLIC_ORIGIN and TX_CSRF_HMAC_KEY_HEX must be configured together")
+    if len(csrf_key_hex) != 64:
+        raise RuntimeError("TX_CSRF_HMAC_KEY_HEX must contain exactly 32 bytes as hex")
+    try:
+        csrf_key = bytes.fromhex(csrf_key_hex)
+    except ValueError:
+        raise RuntimeError("TX_CSRF_HMAC_KEY_HEX must contain hexadecimal bytes") from None
+    if len(csrf_key) != 32:
+        raise RuntimeError("TX_CSRF_HMAC_KEY_HEX must contain exactly 32 bytes as hex")
+    return TrustedSessionMiddleware(
+        inner,
+        lambda session_hash: resolve_session_owner(session_hash, GOOGLE_ISSUER),
+        csrf_hmac_key=csrf_key,
+        public_origin=public_origin,
+        trusted_origins={public_origin},
+    )
+
+
+app = _build_http_app()

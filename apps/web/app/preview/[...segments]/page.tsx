@@ -1,4 +1,4 @@
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import PreviewShell from '../../preview-shell';
 import { previewPaths } from '../../navigation';
 
@@ -11,6 +11,7 @@ export function generateStaticParams() {
 }
 
 export default async function PreviewDestinationPage({ params }: { params: Promise<{ segments: string[] }> }) {
+  if (process.env.NODE_ENV === 'production') redirect('/login');
   const { segments } = await params;
   const path = `/preview/${segments.join('/')}`;
   if (!previewPaths.includes(path)) notFound();

@@ -1,0 +1,722 @@
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import copy
+import hashlib
+import json
+import os
+import unittest
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+from uuid import uuid4
+
+from app.auth_boundary import AuthenticatedPrincipal
+from app.main import app
+from app.migrate import apply_migrations
+from app.strategy_lab.core import Bar
+from app.strategy_lab.evaluation import dataset_snapshot_hash
+from asgi_harness import request as asgi_request, response_json
+
+
+ADMIN_DSN = os.environ.get("TX_TEST_ADMIN_DATABASE_URL")
+API_DSN = os.environ.get("TX_TEST_API_DATABASE_URL")
+MIGRATOR_DSN = os.environ.get("TX_MIGRATOR_DATABASE_URL")
+UTC = timezone.utc
+T0 = datetime(2026, 1, 5, 14, 30, tzinfo=UTC)
+INTERVAL = timedelta(minutes=5)
+
+
+@unittest.skipUnless(
+    ADMIN_DSN and API_DSN and MIGRATOR_DSN,
+    "explicit disposable PostgreSQL DSNs not configured",
+)
+class StrategyLabPersistencePostgresTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        import psycopg
+
+        cls.psycopg = psycopg
+        cls.previous_runtime_dsn = os.environ.get("TX_DATABASE_URL")
+        os.environ["TX_DATABASE_URL"] = API_DSN
+        cls.owners = [uuid4(), uuid4()]
+        cls.sessions = [
+            hashlib.sha256(uuid4().bytes + uuid4().bytes).digest()
+            for _ in cls.owners
+        ]
+        now = datetime.now(UTC)
+        with psycopg.connect(ADMIN_DSN) as connection:
+            for index, (owner_id, session_hash) in enumerate(
+                zip(cls.owners, cls.sessions)
+            ):
+                connection.execute(
+                    "INSERT INTO trade_x.app_user (id, issuer, subject) "
+                    "VALUES (%s, %s, %s)",
+                    (
+                        owner_id,
+                        "urn:trade-x:strategy-lab-test",
+                        f"strategy-lab-{index}-{uuid4()}",
+                    ),
+                )
+                connection.execute(
+                    "INSERT INTO trade_x.auth_session "
+                    "(owner_id, issuer, session_id_hash, issued_at, expires_at) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (
+                        owner_id,
+                        "urn:trade-x:strategy-lab-test",
+                        session_hash,
+                        now,
+                        now + timedelta(hours=1),
+                    ),
+                )
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        # Cleanup is limited to the synthetic owners created above. The explicit
+        # admin DSN is the disposable test database used by the foundation tests.
+        try:
+            with cls.psycopg.connect(ADMIN_DSN) as connection:
+                connection.execute("SET LOCAL session_replication_role = 'replica'")
+                for table in (
+                    "strategy_run",
+                    "strategy_promotion_audit",
+                    "strategy_version",
+                    "strategy",
+                    "auth_session",
+                ):
+                    connection.execute(
+                        f"DELETE FROM trade_x.{table} WHERE owner_id = ANY(%s)",
+                        (cls.owners,),
+                    )
+                connection.execute(
+                    "DELETE FROM trade_x.app_user WHERE id = ANY(%s)", (cls.owners,)
+                )
+        finally:
+            if cls.previous_runtime_dsn is None:
+                os.environ.pop("TX_DATABASE_URL", None)
+            else:
+                os.environ["TX_DATABASE_URL"] = cls.previous_runtime_dsn
+
+    def principal(self, index: int = 0) -> AuthenticatedPrincipal:
+        return AuthenticatedPrincipal(
+            owner_id=self.owners[index],
+            session_hash=self.sessions[index],
+        )
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        principal: AuthenticatedPrincipal | None = None,
+        csrf_verified: bool = True,
+        body: dict[str, object] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        def trusted_context(inner_scope, inner_receive, inner_send):
+            state = inner_scope.setdefault("state", {})
+            if csrf_verified:
+                state["tx_csrf_verified"] = True
+            return app(inner_scope, inner_receive, inner_send)
+
+        merged_headers = {"content-type": "application/json"}
+        merged_headers.update(headers or {})
+        payload = b"" if body is None else json.dumps(body, separators=(",", ":")).encode()
+        return asgi_request(
+            trusted_context,
+            method,
+            path,
+            principal=principal,
+            headers=merged_headers,
+            body=payload,
+        )
+
+    def version_payload(self, *, lookback: int = 20) -> dict[str, object]:
+        return {
+            "rule": "breakout_20_closes",
+            "parameters": {"lookback": str(lookback)},
+            "engine_version": "fixture-engine-v1",
+            "dataset_hash": None,
+            "test_reference": None,
+            "decision": "experimental",
+            "reason": "synthetic persistence fixture",
+            "model_metadata": {},
+        }
+
+    def create_strategy_once(
+        self,
+        *,
+        principal: AuthenticatedPrincipal | None = None,
+        name: str = "Fixture strategy",
+        idempotency_key: str | None = None,
+    ) -> tuple[int, dict[str, object]]:
+        key = idempotency_key or str(uuid4())
+        status, _headers, body = self.request(
+            "POST",
+            "/api/v1/me/strategies",
+            principal=principal or self.principal(),
+            body={"name": name, "version": self.version_payload()},
+            headers={"Idempotency-Key": key},
+        )
+        return status, response_json(body)
+
+    def append_version(
+        self,
+        strategy_id: str,
+        *,
+        expected_revision: int,
+        lookback: int = 21,
+        idempotency_key: str | None = None,
+    ) -> tuple[int, dict[str, object]]:
+        key = idempotency_key or str(uuid4())
+        status, _headers, body = self.request(
+            "POST",
+            f"/api/v1/me/strategies/{strategy_id}/versions",
+            principal=self.principal(),
+            body={
+                "expected_revision": expected_revision,
+                "name": "Fixture strategy",
+                "version": self.version_payload(lookback=lookback),
+            },
+            headers={"Idempotency-Key": key},
+        )
+        return status, response_json(body)
+
+    def promote(
+        self,
+        strategy_id: str,
+        version_id: str,
+        *,
+        expected_revision: int,
+        reason: str = "fixture promotion",
+    ) -> tuple[int, dict[str, object]]:
+        status, _headers, body = self.request(
+            "POST",
+            f"/api/v1/me/strategies/{strategy_id}/promotions",
+            principal=self.principal(),
+            body={
+                "expected_revision": expected_revision,
+                "version_id": version_id,
+                "reason": reason,
+            },
+        )
+        return status, response_json(body)
+
+    def strategy_state(self, strategy_id):
+        with self.psycopg.connect(ADMIN_DSN) as connection:
+            return connection.execute(
+                "SELECT revision, active_version_id FROM trade_x.strategy "
+                "WHERE id = %s AND owner_id = %s",
+                (strategy_id, self.owners[0]),
+            ).fetchone()
+    def test_anonymous_client_owner_and_untrusted_csrf_fail_closed(self):
+        status, _headers, body = self.request(
+            "POST",
+            "/api/v1/me/strategies",
+            headers={
+                "X-Owner-ID": str(self.owners[0]),
+                "X-CSRF-Token": "client-supplied",
+                "Idempotency-Key": str(uuid4()),
+            },
+            body={"name": "must not persist", "version": self.version_payload()},
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(response_json(body)["error"]["code"], "unauthenticated")
+
+        status, _headers, _body = self.request(
+            "POST",
+            "/api/v1/me/strategies",
+            principal=self.principal(),
+            csrf_verified=False,
+            headers={
+                "X-CSRF-Token": "client-supplied",
+                "Idempotency-Key": str(uuid4()),
+            },
+            body={"name": "must not persist", "version": self.version_payload()},
+        )
+        self.assertEqual(status, 503)
+
+        invalid_principal = AuthenticatedPrincipal(
+            owner_id=self.owners[0],
+            session_hash=hashlib.sha256(uuid4().bytes).digest(),
+        )
+        status, _headers, body = self.request(
+            "GET", "/api/v1/me/strategies", principal=invalid_principal
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(response_json(body)["error"]["code"], "unauthenticated")
+
+    def test_create_append_promote_and_stale_revision_cas(self):
+        status, payload = self.create_strategy_once()
+        self.assertEqual(status, 201)
+        strategy = payload["strategy"]
+        strategy_id = strategy["id"]
+        versions = strategy["versions"]
+        first_version_id = versions[0]["id"]
+        first_hash = versions[0]["content_hash"]
+        self.assertEqual(strategy["revision"], 1)
+        self.assertIsNone(strategy["active_version_id"])
+
+        status, payload = self.append_version(
+            strategy_id, expected_revision=strategy["revision"]
+        )
+        self.assertEqual(status, 201)
+        strategy = payload["strategy"]
+        self.assertEqual(strategy["revision"], 2)
+        self.assertEqual(len(strategy["versions"]), 2)
+        self.assertEqual(strategy["active_version_id"], None)
+        second_version_id = strategy["versions"][1]["id"]
+        self.assertNotEqual(strategy["versions"][1]["content_hash"], first_hash)
+
+        status, promoted = self.promote(
+            strategy_id, first_version_id, expected_revision=strategy["revision"]
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(promoted["active_version_id"], first_version_id)
+        current = self.strategy_state(strategy_id)
+        self.assertEqual(str(current[1]), first_version_id)
+        current_revision = current[0]
+
+        replay_status, replay = self.promote(
+            strategy_id, first_version_id, expected_revision=current_revision - 1,
+            reason="fixture promotion",
+        )
+        self.assertEqual(replay_status, 200)
+        self.assertEqual(replay["revision"], current_revision)
+        conflict_status, _conflict = self.promote(
+            strategy_id, first_version_id, expected_revision=current_revision - 1,
+            reason="different retry payload",
+        )
+        self.assertEqual(conflict_status, 412)
+
+        stale_status, _stale_body = self.promote(
+            strategy_id, second_version_id, expected_revision=current_revision - 1
+        )
+        self.assertEqual(stale_status, 412)
+        current = self.strategy_state(strategy_id)
+        self.assertEqual(str(current[1]), first_version_id)
+        self.assertEqual(current[0], current_revision)
+
+        status, promoted = self.promote(
+            strategy_id, second_version_id, expected_revision=current_revision
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(promoted["active_version_id"], second_version_id)
+        current = self.strategy_state(strategy_id)
+        self.assertEqual(str(current[1]), second_version_id)
+
+        with self.psycopg.connect(ADMIN_DSN) as connection:
+            version_count = connection.execute(
+                "SELECT count(*) FROM trade_x.strategy_version "
+                "WHERE strategy_id = %s AND owner_id = %s",
+                (strategy_id, self.owners[0]),
+            ).fetchone()[0]
+            promotion_count = connection.execute(
+                "SELECT count(*) FROM trade_x.strategy_promotion_audit "
+                "WHERE strategy_id = %s AND owner_id = %s",
+                (strategy_id, self.owners[0]),
+            ).fetchone()[0]
+        self.assertEqual(version_count, 2)
+        self.assertEqual(promotion_count, 2)
+
+    def test_create_and_version_retries_are_idempotent_and_reject_changed_payloads(self):
+        create_key = str(uuid4())
+        status, created = self.create_strategy_once(idempotency_key=create_key)
+        self.assertEqual(status, 201)
+        strategy = created["strategy"]
+
+        status, replay = self.create_strategy_once(idempotency_key=create_key)
+        self.assertEqual(status, 200)
+        self.assertEqual(replay["strategy"]["id"], strategy["id"])
+
+        status, _conflict = self.create_strategy_once(
+            idempotency_key=create_key, name="Different fixture strategy"
+        )
+        self.assertEqual(status, 412)
+
+        edit_key = str(uuid4())
+        status, edited = self.append_version(
+            strategy["id"], expected_revision=strategy["revision"],
+            lookback=21, idempotency_key=edit_key,
+        )
+        self.assertEqual(status, 201)
+        edited_strategy = edited["strategy"]
+
+        status, retry = self.append_version(
+            strategy["id"], expected_revision=strategy["revision"],
+            lookback=21, idempotency_key=edit_key,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(retry["strategy"]["revision"], edited_strategy["revision"])
+
+        status, _conflict = self.append_version(
+            strategy["id"], expected_revision=strategy["revision"] + 1,
+            lookback=21, idempotency_key=edit_key,
+        )
+        self.assertEqual(status, 412)
+
+        status, _conflict = self.append_version(
+            strategy["id"], expected_revision=strategy["revision"],
+            lookback=22, idempotency_key=edit_key,
+        )
+        self.assertEqual(status, 412)
+
+        with self.psycopg.connect(ADMIN_DSN) as connection:
+            strategy_count = connection.execute(
+                "SELECT count(*) FROM trade_x.strategy WHERE id = %s AND owner_id = %s",
+                (strategy["id"], self.owners[0]),
+            ).fetchone()[0]
+            version_count = connection.execute(
+                "SELECT count(*) FROM trade_x.strategy_version WHERE strategy_id = %s AND owner_id = %s",
+                (strategy["id"], self.owners[0]),
+            ).fetchone()[0]
+        self.assertEqual(strategy_count, 1)
+        self.assertEqual(version_count, 2)
+
+    def test_concurrent_promotions_allow_exactly_one_winner(self):
+        status, payload = self.create_strategy_once()
+        self.assertEqual(status, 201)
+        strategy = payload["strategy"]
+        strategy_id = strategy["id"]
+        first_version_id = strategy["versions"][0]["id"]
+        self.assertIsNone(strategy["active_version_id"])
+
+        status, updated = self.append_version(
+            strategy_id, expected_revision=strategy["revision"]
+        )
+        self.assertEqual(status, 201)
+        revision = updated["strategy"]["revision"]
+        second_version_id = updated["strategy"]["versions"][1]["id"]
+        self.assertEqual(revision, 2)
+        self.assertIsNone(updated["strategy"]["active_version_id"])
+
+        start_together = Barrier(2)
+
+        def promote_at_same_revision(version_id):
+            start_together.wait(timeout=10)
+            return self.promote(
+                strategy_id,
+                version_id,
+                expected_revision=revision,
+                reason="concurrent synthetic promotion",
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(promote_at_same_revision, first_version_id),
+                executor.submit(promote_at_same_revision, second_version_id),
+            ]
+            results = [future.result(timeout=20) for future in futures]
+
+        statuses = [status for status, _body in results]
+        self.assertEqual(sorted(statuses), [200, 412])
+
+        final_revision, active_version_id = self.strategy_state(strategy_id)
+        self.assertEqual(final_revision, revision + 1)
+        self.assertIn(str(active_version_id), {first_version_id, second_version_id})
+
+        with self.psycopg.connect(ADMIN_DSN) as connection:
+            promotion_count = connection.execute(
+                "SELECT count(*) FROM trade_x.strategy_promotion_audit "
+                "WHERE strategy_id = %s AND owner_id = %s",
+                (strategy_id, self.owners[0]),
+            ).fetchone()[0]
+        self.assertEqual(promotion_count, 1)
+
+    def test_cross_owner_strategy_and_version_paths_return_not_found(self):
+        status, payload = self.create_strategy_once()
+        self.assertEqual(status, 201)
+        strategy_id = payload["strategy"]["id"]
+        version_id = payload["strategy"]["versions"][0]["id"]
+
+        status, _headers, body = self.request(
+            "GET", "/api/v1/me/strategies", principal=self.principal(1)
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(response_json(body)["items"], [])
+
+        status, _headers, body = self.request(
+            "POST",
+            f"/api/v1/me/strategies/{strategy_id}/versions",
+            principal=self.principal(1),
+            body={
+                "expected_revision": 1,
+                "name": "foreign edit",
+                "version": self.version_payload(lookback=22),
+            },
+            headers={"Idempotency-Key": str(uuid4())},
+        )
+        self.assertEqual(status, 404)
+        self.assertNotIn(strategy_id, body.decode())
+
+        status, _headers, body = self.request(
+            "POST",
+            f"/api/v1/me/strategies/{strategy_id}/promotions",
+            principal=self.principal(1),
+            body={
+                "expected_revision": 1,
+                "version_id": version_id,
+                "reason": "foreign promotion",
+            },
+        )
+        self.assertEqual(status, 404)
+        self.assertNotIn(strategy_id, body.decode())
+        self.assertNotIn(version_id, body.decode())
+
+    def backtest_payload(self, version_id: str) -> dict[str, object]:
+        bars = []
+        typed_bars = []
+        for index in range(20):
+            start = T0 + index * INTERVAL
+            end = start + INTERVAL
+            item = {
+                "symbol": "TEST",
+                "bar_start": start.isoformat(),
+                "bar_end": end.isoformat(),
+                "available_at": end.isoformat(),
+                "open": "10",
+                "high": "10",
+                "low": "10",
+                "close": "10",
+                "volume": 100,
+            }
+            bars.append(item)
+            typed_bars.append(
+                Bar(
+                    "TEST",
+                    start,
+                    end,
+                    end,
+                    Decimal("10"),
+                    Decimal("10"),
+                    Decimal("10"),
+                    Decimal("10"),
+                    100,
+                )
+            )
+        signal_start = T0 + len(bars) * INTERVAL
+        signal_end = signal_start + INTERVAL
+        signal_item = {
+            "symbol": "TEST", "bar_start": signal_start.isoformat(),
+            "bar_end": signal_end.isoformat(), "available_at": signal_end.isoformat(),
+            "open": "10", "high": "11", "low": "10", "close": "11", "volume": 100,
+        }
+        bars.append(signal_item)
+        typed_bars.append(Bar(
+            "TEST", signal_start, signal_end, signal_end,
+            Decimal("10"), Decimal("11"), Decimal("10"), Decimal("11"), 100,
+        ))
+        entry_start = signal_end
+        entry_end = entry_start + INTERVAL
+        entry_item = {
+            "symbol": "TEST", "bar_start": entry_start.isoformat(),
+            "bar_end": entry_end.isoformat(), "available_at": entry_end.isoformat(),
+            "open": "11", "high": "11.2", "low": "10.8", "close": "11", "volume": 100,
+        }
+        bars.append(entry_item)
+        typed_bars.append(Bar(
+            "TEST", entry_start, entry_end, entry_end,
+            Decimal("11"), Decimal("11.2"), Decimal("10.8"), Decimal("11"), 100,
+        ))
+        exit_start = entry_end
+        exit_end = exit_start + INTERVAL
+        exit_item = {
+            "symbol": "TEST", "bar_start": exit_start.isoformat(),
+            "bar_end": exit_end.isoformat(), "available_at": exit_end.isoformat(),
+            "open": "11", "high": "12.2", "low": "10.6", "close": "10.8", "volume": 100,
+        }
+        bars.append(exit_item)
+        typed_bars.append(Bar(
+            "TEST", exit_start, exit_end, exit_end,
+            Decimal("11"), Decimal("12.2"), Decimal("10.6"), Decimal("10.8"), 100,
+        ))
+        as_of = exit_end + timedelta(minutes=1)
+        snapshot_hash = dataset_snapshot_hash(
+            typed_bars, as_of=as_of, expected_interval=INTERVAL
+        )
+        manifest = {
+            "run_id": str(uuid4()),
+            "requested_start": T0.isoformat(),
+            "requested_end": as_of.isoformat(),
+            "as_of": as_of.isoformat(),
+            "expected_interval_seconds": int(INTERVAL.total_seconds()),
+            "dataset_revisions": [["TEST", "fixture-revision-1"]],
+            "dataset_snapshot_hash": snapshot_hash,
+            "calendar_version": "synthetic-calendar-v1",
+            "calendar_gaps": [],
+            "expected_next_opens": [["TEST", signal_end.isoformat(), entry_start.isoformat()]],
+            "trade_spec": {
+                "direction": "long",
+                "quantity": "1",
+                "stop_distance": "0.5",
+                "target_distance": "1",
+            },
+            "execution_policy": {
+                "spread_bps": "0",
+                "max_volume_participation": "1",
+                "max_entry_gap_bps": "1000",
+                "open_fill_assumption": "quantity_fully_filled",
+            },
+        }
+        return {
+            "version_id": version_id,
+            "manifest": manifest,
+            "bars": bars,
+            "cost_model": {
+                "version": "fixture-cost-v1",
+                "buy_slippage_bps": "0",
+                "sell_slippage_bps": "0",
+                "commission_per_unit": "0.5",
+                "commission_bps": "0",
+            },
+        }
+
+    def test_backtest_idempotency_replay_and_divergent_retry_conflict(self):
+        status, payload = self.create_strategy_once()
+        self.assertEqual(status, 201)
+        strategy = payload["strategy"]
+        strategy_id = strategy["id"]
+        version = strategy["versions"][0]
+        status, promoted = self.promote(
+            strategy_id, version["id"], expected_revision=strategy["revision"]
+        )
+        self.assertEqual(status, 200)
+
+        request_body = self.backtest_payload(version["id"])
+        headers = {"Idempotency-Key": str(uuid4())}
+        status, _headers, body = self.request(
+            "POST",
+            f"/api/v1/me/strategies/{strategy_id}/backtests",
+            principal=self.principal(),
+            body=request_body,
+            headers=headers,
+        )
+        self.assertEqual(status, 201)
+        first = response_json(body)
+        self.assertFalse(first["replayed"])
+        self.assertEqual(len(first["run"]["result"]["closed_cycles"]), 1)
+        self.assertEqual(first["run"]["result"]["closed_cycles"][0]["exit_reason"], "target")
+        self.assertGreater(
+            Decimal(first["run"]["result"]["closed_cycles"][0]["entry"]["commission"]),
+            Decimal("0"),
+        )
+        first_run_id = first["run"]["run_id"]
+
+        status, _headers, body = self.request(
+            "POST",
+            f"/api/v1/me/strategies/{strategy_id}/backtests",
+            principal=self.principal(),
+            body=request_body,
+            headers=headers,
+        )
+        self.assertEqual(status, 200)
+        replay = response_json(body)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["run"]["run_id"], first_run_id)
+        self.assertEqual(replay["run"], first["run"])
+
+        divergent_body = copy.deepcopy(request_body)
+        divergent_body["manifest"]["calendar_version"] = "synthetic-calendar-v2"
+        status, _headers, body = self.request(
+            "POST",
+            f"/api/v1/me/strategies/{strategy_id}/backtests",
+            principal=self.principal(),
+            body=divergent_body,
+            headers=headers,
+        )
+        self.assertEqual(status, 412)
+
+        with self.psycopg.connect(ADMIN_DSN) as connection:
+            stored_runs = connection.execute(
+                "SELECT count(*) FROM trade_x.strategy_run "
+                "WHERE strategy_id = %s AND owner_id = %s",
+                (strategy_id, self.owners[0]),
+            ).fetchone()[0]
+        self.assertEqual(stored_runs, 1)
+
+    def test_concurrent_backtest_retry_persists_one_run(self):
+        status, payload = self.create_strategy_once()
+        self.assertEqual(status, 201)
+        strategy = payload["strategy"]
+        version = strategy["versions"][0]
+        status, _promoted = self.promote(
+            strategy["id"], version["id"], expected_revision=strategy["revision"]
+        )
+        self.assertEqual(status, 200)
+        request_body = self.backtest_payload(version["id"])
+        key = str(uuid4())
+        barrier = Barrier(2)
+
+        def submit_same_run():
+            barrier.wait(timeout=10)
+            return self.request(
+                "POST",
+                f"/api/v1/me/strategies/{strategy['id']}/backtests",
+                principal=self.principal(),
+                body=request_body,
+                headers={"Idempotency-Key": key},
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(submit_same_run) for _ in range(2)]
+            responses = [future.result(timeout=20) for future in futures]
+        statuses = sorted(response[0] for response in responses)
+        self.assertEqual(statuses, [200, 201])
+        payloads = [response_json(response[2]) for response in responses]
+        self.assertEqual(
+            len({item["run"]["run_id"] for item in payloads}), 1
+        )
+        self.assertEqual(sorted(item["replayed"] for item in payloads), [False, True])
+
+        with self.psycopg.connect(ADMIN_DSN) as connection:
+            stored_runs = connection.execute(
+                "SELECT count(*) FROM trade_x.strategy_run "
+                "WHERE strategy_id = %s AND owner_id = %s",
+                (strategy["id"], self.owners[0]),
+            ).fetchone()[0]
+        self.assertEqual(stored_runs, 1)
+
+    def test_version_rows_are_immutable_and_runtime_cannot_access_tables(self):
+        status, payload = self.create_strategy_once()
+        self.assertEqual(status, 201)
+        strategy = payload["strategy"]
+        strategy_id = strategy["id"]
+        version_id = strategy["versions"][0]["id"]
+
+        # Runtime SQL access is denied regardless of the owner-scoped API
+        # functions that are granted to the same role.
+        for table in ("strategy", "strategy_version", "strategy_run"):
+            with self.assertRaises(self.psycopg.Error) as denied:
+                with self.psycopg.connect(API_DSN) as connection:
+                    connection.execute(f"SELECT * FROM trade_x.{table} LIMIT 1")
+            self.assertEqual(denied.exception.sqlstate, "42501")
+
+        # Exercise database immutability as an administrator, but always roll
+        # back even if a missing trigger unexpectedly permits the statement.
+        for statement, params in (
+            (
+                "UPDATE trade_x.strategy_version SET spec = '{}'::jsonb "
+                "WHERE id = %s AND owner_id = %s",
+                (version_id, self.owners[0]),
+            ),
+            (
+                "DELETE FROM trade_x.strategy_version "
+                "WHERE id = %s AND owner_id = %s",
+                (version_id, self.owners[0]),
+            ),
+        ):
+            connection = self.psycopg.connect(ADMIN_DSN)
+            try:
+                with self.assertRaises(self.psycopg.Error) as denied:
+                    connection.execute(statement, params)
+                self.assertIn(denied.exception.sqlstate, {"42501", "55000"})
+            finally:
+                connection.rollback()
+                connection.close()
+
+    def test_migration_runner_is_idempotent(self):
+        migrations = Path(__file__).resolve().parent.parent / "migrations"
+        self.assertEqual(apply_migrations(MIGRATOR_DSN, migrations), [])
