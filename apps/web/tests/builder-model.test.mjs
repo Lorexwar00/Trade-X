@@ -24,3 +24,14 @@ test('export only configuration, bounded exact import shape and hash field, no r
  const p=compileDraft(templateDraft(c),c);const e=makeExport(p,'a'.repeat(64),null);assert.deepEqual(readExport(JSON.stringify(e)),e);assert.throws(()=>readExport(JSON.stringify({...e,bars:[]})));assert.throws(()=>readExport(JSON.stringify({...e,semantic_hash:'wrong'})));
  assert.throws(()=>readFamilies({...catalog,order_execution:true}));
 });
+
+import {ADVANCED_RULE,readAdvancedCatalog,advancedTemplate,hydrateAdvanced,compileAdvanced,validateAdvanced,changeAdvancedMode,alignStages} from '../app/strategy-lab/advanced-builder-model.ts';
+const ac=readAdvancedCatalog(readFamilies(catalog).find(f=>f.rule===ADVANCED_RULE).advanced_catalog);
+test('advanced typed templates roundtrip distinct same-close and temporal flow; no draft IDs',()=>{
+ for(const id of ['mtf-ema-rsi-volume','then-ema-rsi-volume']){const d=advancedTemplate(ac,id),p=compileAdvanced(d,ac);assert.deepEqual(compileAdvanced(hydrateAdvanced(p,ac),ac),p);const raw=JSON.parse(p.pipeline);assert.equal(raw.schema,'filter-pipeline-v2');assert.equal(raw.streams[1].interval_seconds,3600);assert.equal(raw.stages[0].group.filters[0].left.indicator.period,50);assert.equal(raw.stages[0].group.filters[0].left.stream,'hour');assert.equal(raw.mode,id.startsWith('then')?'then':'same_close');assert.equal(raw.stages[0].id,undefined);}
+ const d=advancedTemplate(ac,'then-ema-rsi-volume');d.stages[1].group.filters[1].enabled=false;const p=JSON.parse(compileAdvanced(d,ac).pipeline);assert.equal(p.stages[1].group.filters.length,1);d.stages[0].enabled=false;const aligned=alignStages(d);assert.equal(JSON.parse(compileAdvanced(aligned,ac).pipeline).stages[0].transition,'start');const stateless=changeAdvancedMode(aligned,'same_close');assert.equal(JSON.parse(compileAdvanced(stateless,ac).pipeline).stages[0].window_bars,1);
+});
+test('advanced validation rejects incompatible evidence, previous-event in same-close, invalid window and threshold; export roundtrip',()=>{
+ const d=advancedTemplate(ac,'then-ema-rsi-volume');d.stages[1].window_bars=0;assert.ok(validateAdvanced(d,ac)[d.stages[1].id]);d.stages[1].window_bars=4;const f=d.stages[0].group.filters[0];f.left.indicator.period=201;assert.ok(validateAdvanced(d,ac)[f.id+'-left']);f.left.indicator.period=50;f.right={kind:'previous_event',ref:structuredClone(f.left)};assert.ok(validateAdvanced(d,ac)[f.id]);f.right={kind:'threshold',value:'0'};d.streams[1].bar_mode='session_day';assert.ok(validateAdvanced(d,ac)['stream-hour']);d.streams[1].interval_seconds=86400;assert.deepEqual(validateAdvanced(d,ac),{});
+ const p=compileAdvanced(d,ac),file=makeExport(p,'b'.repeat(64),null,ADVANCED_RULE);assert.equal(file.engine_version,'filter-pipeline-v2');assert.deepEqual(readExport(JSON.stringify(file)),file);assert.throws(()=>readExport(JSON.stringify({...file,engine_version:'filter-pipeline-v1'})));
+});

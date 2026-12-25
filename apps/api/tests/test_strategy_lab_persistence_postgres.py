@@ -292,6 +292,17 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         status,_,raw=self.request('GET',path+'/versions/'+vid,principal=self.principal());self.assertEqual(response_json(raw)['version']['content_hash'],original_hash)
         status,_,raw=self.request('POST',path+'/backtests',principal=self.principal(),body=test_body,headers={'Idempotency-Key':str(uuid4())});self.assertEqual(status,201,raw)
 
+    def test_advanced_v2_immutable_versions_and_no_preview_run_real_postgres(self):
+        from test_strategy_lab_advanced_bridge import simple_spec,manual_dataset
+        spec=simple_spec();status,_,raw=self.request('POST','/api/v1/me/strategies',principal=self.principal(),body={'name':'Advanced PG fixture','version':spec},headers={'Idempotency-Key':str(uuid4())})
+        self.assertEqual(status,201,raw);initial=response_json(raw)['strategy'];sid=initial['id'];vid=initial['versions'][0]['id'];old_hash=initial['versions'][0]['content_hash'];path=f'/api/v1/me/strategies/{sid}'
+        updated=copy.deepcopy(spec);p=json.loads(updated['parameters']['pipeline']);p['stages'][0]['group']['filters'][0]['right']['value']='101';updated['parameters']['pipeline']=json.dumps(p)
+        status,_,raw=self.request('POST',path+'/versions',principal=self.principal(),body={'name':'Advanced PG fixture','version':updated,'expected_revision':1},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(status,201,raw);v2=next(x for x in response_json(raw)['strategy']['versions'] if x['version_number']==2);self.assertNotEqual(v2['content_hash'],old_hash)
+        status,_,raw=self.request('GET',path+'/versions/'+vid,principal=self.principal());self.assertEqual(status,200,raw);self.assertEqual(response_json(raw)['version']['content_hash'],old_hash);self.assertEqual(self.request('GET',path+'/versions/'+vid,principal=self.principal(1))[0],404)
+        status,_,raw=self.request('POST',path+'/promotions',principal=self.principal(),body={'version_id':v2['id'],'expected_revision':2,'reason':'fixture'});self.assertEqual(status,200,raw)
+        status,_,raw=self.request('POST','/api/v1/me/strategies/advanced-preview',principal=self.principal(),body={'version':updated,'dataset':manual_dataset(updated)});self.assertEqual(status,200,raw);self.assertFalse(response_json(raw)['persisted'])
+        with self.psycopg.connect(ADMIN_DSN) as conn:self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],0)
+
     def test_generated_coverage_roundtrip_real_postgres(self):
         # Actual G02 dry-run -> append-only historical run on the disposable
         # integration database. No provider data or production DSN.

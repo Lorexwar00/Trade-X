@@ -620,6 +620,8 @@ def evaluate_run(
     if manifest.cost_model_hash != cost_model_hash(cost_model):
         raise ValueError("manifest/cost hash mismatch")
 
+    if version.rule is Rule.FILTER_PIPELINE_V2:
+        raise ValueError("advanced pipeline signal preview only; no capital backtest or forward")
     pipeline = None
     if version.rule is Rule.FILTER_PIPELINE_V1:
         from app.strategy_lab.filter_pipeline_version import (MAX_RUN_BARS, MAX_RUN_DECISIONS, MAX_RUN_WORK,

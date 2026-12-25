@@ -145,6 +145,947 @@
       "availability": "separate_quote_trade_or_synthetic_fixture"
     },
     {
+      "rule": "filter_pipeline_v2",
+      "family": "advanced_filter_pipeline",
+      "label": "Pipeline avanzata · filtri e sequenze (analisi)",
+      "engine_version": "filter-pipeline-v2",
+      "engine_field_editable": false,
+      "required_parameters": [
+        "pipeline",
+        "simulation"
+      ],
+      "optional_parameters": [],
+      "test_kind": "advanced_signal_preview",
+      "availability": "synthetic_or_caller_owned_multistream_closed_bars_and_quotes",
+      "advanced_catalog": {
+        "metrics": {
+          "close": {
+            "unit": "price",
+            "formula": "Last closed bar close",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 1,
+            "period_max": 1,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "close",
+              "period": 1
+            },
+            "available_without_feed": true
+          },
+          "sma": {
+            "unit": "price",
+            "formula": "Arithmetic mean of last N closes",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "sma",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "ema": {
+            "unit": "price",
+            "formula": "SMA seed N; alpha=2/(N+1)",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": true,
+            "parameters": [],
+            "defaults": {
+              "metric": "ema",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "close_vs_ema_pct": {
+            "unit": "percent",
+            "formula": "100*(close/EMA(N)-1)",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": true,
+            "parameters": [],
+            "defaults": {
+              "metric": "close_vs_ema_pct",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "wma": {
+            "unit": "price",
+            "formula": "Linear weights 1..N oldest to newest",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "wma",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "rsi_wilder": {
+            "unit": "oscillator_points",
+            "formula": "Wilder gain/loss seed; flat=50",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": true,
+            "parameters": [],
+            "defaults": {
+              "metric": "rsi_wilder",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "roc_pct": {
+            "unit": "percent",
+            "formula": "100*(close/close[N previous]-1)",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "roc_pct",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "macd_line": {
+            "unit": "price",
+            "formula": "EMA(fast)-EMA(slow), each SMA seeded",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": true,
+            "parameters": [
+              "slow_period"
+            ],
+            "defaults": {
+              "metric": "macd_line",
+              "period": 12,
+              "slow_period": 26
+            },
+            "available_without_feed": true
+          },
+          "macd_signal": {
+            "unit": "price",
+            "formula": "EMA(signal) of MACD line",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": true,
+            "parameters": [
+              "slow_period",
+              "signal_period"
+            ],
+            "defaults": {
+              "metric": "macd_signal",
+              "period": 12,
+              "slow_period": 26,
+              "signal_period": 9
+            },
+            "available_without_feed": true
+          },
+          "macd_histogram": {
+            "unit": "price",
+            "formula": "MACD line less its signal EMA",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": true,
+            "parameters": [
+              "slow_period",
+              "signal_period"
+            ],
+            "defaults": {
+              "metric": "macd_histogram",
+              "period": 12,
+              "slow_period": 26,
+              "signal_period": 9
+            },
+            "available_without_feed": true
+          },
+          "adx_wilder": {
+            "unit": "oscillator_points",
+            "formula": "Wilder directional movements/TR then DX SMA seed and Wilder smoothing",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high",
+              "low",
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": true,
+            "parameters": [],
+            "defaults": {
+              "metric": "adx_wilder",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "stochastic_k": {
+            "unit": "oscillator_points",
+            "formula": "100*(close-min low)/(max high-min low) last N; flat unavailable",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high",
+              "low",
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "stochastic_k",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "atr": {
+            "unit": "price",
+            "formula": "Wilder mean of true range (prior close required)",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high",
+              "low",
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": true,
+            "parameters": [],
+            "defaults": {
+              "metric": "atr",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "atr_pct": {
+            "unit": "percent",
+            "formula": "100*ATR/current close",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high",
+              "low",
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": true,
+            "parameters": [],
+            "defaults": {
+              "metric": "atr_pct",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "bollinger_upper": {
+            "unit": "price",
+            "formula": "SMA + multiplier * population standard deviation",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": false,
+            "parameters": [
+              "multiplier"
+            ],
+            "defaults": {
+              "metric": "bollinger_upper",
+              "period": 20,
+              "multiplier": "2"
+            },
+            "available_without_feed": true
+          },
+          "bollinger_lower": {
+            "unit": "price",
+            "formula": "SMA - multiplier * population standard deviation",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": false,
+            "parameters": [
+              "multiplier"
+            ],
+            "defaults": {
+              "metric": "bollinger_lower",
+              "period": 20,
+              "multiplier": "2"
+            },
+            "available_without_feed": true
+          },
+          "donchian_prior_high": {
+            "unit": "price",
+            "formula": "Highest high of N previous closed bars, excludes current",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "donchian_prior_high",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "donchian_prior_low": {
+            "unit": "price",
+            "formula": "Lowest low of N previous closed bars, excludes current",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "low"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "donchian_prior_low",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "close_vs_prior_max_close_pct": {
+            "unit": "percent",
+            "formula": "100*(close/max prior N closes-1), not high",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "close_vs_prior_max_close_pct",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "volume": {
+            "unit": "volume",
+            "formula": "Last closed bar volume, no substitution for missing",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "volume"
+            ],
+            "period_min": 1,
+            "period_max": 1,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "volume",
+              "period": 1
+            },
+            "available_without_feed": true
+          },
+          "relative_volume": {
+            "unit": "ratio",
+            "formula": "Current volume / SMA of N previous volumes; zero denominator unavailable",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "volume"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "relative_volume",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "session_bar_vwap_proxy": {
+            "unit": "price",
+            "formula": "Session anchored typical-price (H+L+C)/3 weighted by bar volumes; proxy, not trade VWAP",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high",
+              "low",
+              "close",
+              "volume"
+            ],
+            "period_min": 1,
+            "period_max": 1,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "session_bar_vwap_proxy",
+              "period": 1
+            },
+            "available_without_feed": true
+          },
+          "parkinson_volatility_pct": {
+            "unit": "percent",
+            "formula": "100*sqrt(mean ln(H/L)^2/(4 ln 2)); not annualized",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high",
+              "low"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "parkinson_volatility_pct",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "theil_sen_time_slope": {
+            "unit": "price_per_second",
+            "formula": "Median pairwise time slope of N contiguous closes",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 128,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "theil_sen_time_slope",
+              "period": 20
+            },
+            "available_without_feed": true
+          },
+          "l1_size_imbalance": {
+            "unit": "ratio",
+            "formula": "(bid size-ask size)/(bid size+ask size); requires uncrossed two-sided quote with both sizes>0",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "bid",
+              "ask",
+              "bid_size",
+              "ask_size"
+            ],
+            "period_min": 1,
+            "period_max": 1,
+            "recursive": false,
+            "parameters": [
+              "max_age_seconds"
+            ],
+            "defaults": {
+              "metric": "l1_size_imbalance",
+              "period": 1,
+              "max_age_seconds": 10
+            },
+            "available_without_feed": false
+          },
+          "quote_spread_bps": {
+            "unit": "bps",
+            "formula": "10000*(ask-bid)/mid; uncrossed two-sided quote, no inferred sizes",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "bid",
+              "ask"
+            ],
+            "period_min": 1,
+            "period_max": 1,
+            "recursive": false,
+            "parameters": [
+              "max_age_seconds"
+            ],
+            "defaults": {
+              "metric": "quote_spread_bps",
+              "period": 1,
+              "max_age_seconds": 10
+            },
+            "available_without_feed": false
+          }
+        },
+        "gated_research": {
+          "poc_trade_volume": {
+            "available": false,
+            "reason": "granular_trade_price_size_and_tick_bins_not_authorized_in_bar_flow"
+          },
+          "footprint_l2_l3": {
+            "available": false,
+            "reason": "depth_orderbook_aggressor_evidence_required_no_synthetic_book"
+          },
+          "roll_spread": {
+            "available": false,
+            "engine": "quant-research-v1",
+            "reason": "transaction_price_sequence_required_negative_covariance_only"
+          },
+          "theil_sen_benchmark_regression": {
+            "available": false,
+            "engine": "quant-research-v1",
+            "reason": "paired_returns_and_prefit_history_required"
+          },
+          "residual_zscore": {
+            "available": false,
+            "engine": "quant-research-v1",
+            "reason": "paired_prior_returns_and_prefit_residual_variance_required"
+          },
+          "platt_probability": {
+            "available": false,
+            "engine": "quant-research-v1",
+            "reason": "strictly_prior_completed_labels_and_calibration_required"
+          },
+          "expected_value_net": {
+            "available": false,
+            "engine": "quant-research-v1",
+            "reason": "calibrated_probability_realistic_costs_and_prior_outcomes_required"
+          },
+          "adaptive_threshold": {
+            "available": false,
+            "engine": "quant-research-v1",
+            "reason": "versioned_prior_acceptance_history_required"
+          },
+          "half_kelly": {
+            "available": false,
+            "engine": "quant-research-v1",
+            "reason": "calibrated_outcomes_and_exposure_policy_required"
+          },
+          "expected_shortfall_975": {
+            "available": false,
+            "engine": "quant-research-v1",
+            "reason": "sufficient_prior_completed_loss_scenarios_required"
+          }
+        },
+        "recursive_history": "up_to_4x_minimum; SMA/Wilder seeds; sensitivity at 2x minimum; no automatic performance claim",
+        "schema": "filter-pipeline-v2",
+        "engine_version": "filter-pipeline-v2",
+        "interval_seconds": [
+          60,
+          300,
+          900,
+          1800,
+          3600,
+          14400,
+          86400
+        ],
+        "bar_modes": [
+          "fixed",
+          "session_day"
+        ],
+        "daily_policy": "session_day: one bar per declared trading_day from first open through last close; latest completed declared day during active session only; no fallback if unavailable. fixed 86400 means actual 24-hour bar",
+        "modes": [
+          "same_close",
+          "then"
+        ],
+        "operators": [
+          "gt",
+          "ge",
+          "lt",
+          "le",
+          "eq",
+          "between",
+          "cross_up",
+          "cross_down"
+        ],
+        "group_modes": [
+          "all",
+          "any",
+          "k_of_n"
+        ],
+        "right_kinds": [
+          "threshold",
+          "series",
+          "previous_event"
+        ],
+        "transitions": [
+          "start",
+          "strict_next",
+          "within"
+        ],
+        "stage_kinds": [
+          "positive",
+          "not_within"
+        ],
+        "max_streams": 8,
+        "max_stages": 6,
+        "max_filters_per_stage": 4,
+        "max_repeat": 16,
+        "max_window": 32,
+        "max_elapsed_minutes": 1440,
+        "max_decisions": 64,
+        "max_work": 500000,
+        "overlap_policy": "one_active_nonoverlapping_no_restart_on_expiry_cutoff",
+        "unknown_is_not_false": true,
+        "simulation_schema": "filter-simulation-v1",
+        "simulation_defaults": {
+          "schema": "filter-simulation-v1",
+          "market": "SYNTHETIC",
+          "entry_timing": "next_open",
+          "trade_spec": {
+            "direction": "long",
+            "quantity": "1",
+            "stop_distance": "1",
+            "target_distance": "2"
+          },
+          "execution_policy": {
+            "spread_bps": "0",
+            "max_volume_participation": "1",
+            "max_entry_gap_bps": "10000",
+            "open_fill_assumption": "quantity_fully_filled"
+          },
+          "cost_model": {
+            "version": "manual-v1",
+            "buy_slippage_bps": "0",
+            "sell_slippage_bps": "0",
+            "commission_per_unit": "0",
+            "commission_bps": "0"
+          }
+        },
+        "simulation_fields": [
+          {
+            "group": "trade_spec",
+            "key": "quantity",
+            "label": "Quantità simulata",
+            "unit": "unità",
+            "min": "0",
+            "max": "1000000",
+            "exclusive_min": true
+          },
+          {
+            "group": "trade_spec",
+            "key": "stop_distance",
+            "label": "Distanza stop",
+            "unit": "prezzo",
+            "min": "0",
+            "max": "1000000000",
+            "exclusive_min": true
+          },
+          {
+            "group": "trade_spec",
+            "key": "target_distance",
+            "label": "Distanza target",
+            "unit": "prezzo",
+            "min": "0",
+            "max": "1000000000",
+            "exclusive_min": true
+          },
+          {
+            "group": "execution_policy",
+            "key": "spread_bps",
+            "label": "Spread ipotizzato",
+            "unit": "bps",
+            "min": "0",
+            "max": "1000",
+            "exclusive_min": false
+          },
+          {
+            "group": "execution_policy",
+            "key": "max_volume_participation",
+            "label": "Quota massima del volume",
+            "unit": "frazione",
+            "min": "0",
+            "max": "1",
+            "exclusive_min": true
+          },
+          {
+            "group": "execution_policy",
+            "key": "max_entry_gap_bps",
+            "label": "Gap massimo ingresso",
+            "unit": "bps",
+            "min": "0",
+            "max": "10000",
+            "exclusive_min": false
+          },
+          {
+            "group": "cost_model",
+            "key": "buy_slippage_bps",
+            "label": "Slippage acquisto",
+            "unit": "bps",
+            "min": "0",
+            "max": "1000",
+            "exclusive_min": false
+          },
+          {
+            "group": "cost_model",
+            "key": "sell_slippage_bps",
+            "label": "Slippage vendita",
+            "unit": "bps",
+            "min": "0",
+            "max": "1000",
+            "exclusive_min": false
+          },
+          {
+            "group": "cost_model",
+            "key": "commission_per_unit",
+            "label": "Commissione per unità",
+            "unit": "valuta quotazione",
+            "min": "0",
+            "max": "1000000",
+            "exclusive_min": false
+          },
+          {
+            "group": "cost_model",
+            "key": "commission_bps",
+            "label": "Commissione proporzionale",
+            "unit": "bps",
+            "min": "0",
+            "max": "1000",
+            "exclusive_min": false
+          }
+        ],
+        "simulation_assumptions_status": "pinned_not_executed_in_signal_preview",
+        "templates": [
+          {
+            "id": "mtf-ema-rsi-volume",
+            "label": "EMA50 1h e RSI14/volume 15m allo stesso istante",
+            "pipeline": {
+              "schema": "filter-pipeline-v2",
+              "primary": "asset",
+              "streams": [
+                {
+                  "id": "asset",
+                  "symbol": "DEMO",
+                  "mic": "SYNTHETIC",
+                  "feed": "caller",
+                  "currency": "USD",
+                  "interval_seconds": 900,
+                  "bar_mode": "fixed"
+                },
+                {
+                  "id": "hour",
+                  "symbol": "DEMO",
+                  "mic": "SYNTHETIC",
+                  "feed": "caller",
+                  "currency": "USD",
+                  "interval_seconds": 3600,
+                  "bar_mode": "fixed"
+                }
+              ],
+              "mode": "same_close",
+              "stages": [
+                {
+                  "group": {
+                    "mode": "all",
+                    "filters": [
+                      {
+                        "left": {
+                          "stream": "hour",
+                          "indicator": {
+                            "metric": "close_vs_ema_pct",
+                            "period": 50
+                          }
+                        },
+                        "operator": "gt",
+                        "right": {
+                          "kind": "threshold",
+                          "value": "0"
+                        },
+                        "negate": false
+                      }
+                    ]
+                  },
+                  "transition": "start",
+                  "repeat": 1,
+                  "window_bars": 1,
+                  "kind": "positive",
+                  "max_elapsed_minutes": null
+                },
+                {
+                  "group": {
+                    "mode": "all",
+                    "filters": [
+                      {
+                        "left": {
+                          "stream": "asset",
+                          "indicator": {
+                            "metric": "rsi_wilder",
+                            "period": 14
+                          }
+                        },
+                        "operator": "between",
+                        "right": {
+                          "kind": "threshold",
+                          "value": "30",
+                          "upper": "70"
+                        },
+                        "negate": false
+                      },
+                      {
+                        "left": {
+                          "stream": "asset",
+                          "indicator": {
+                            "metric": "relative_volume",
+                            "period": 20
+                          }
+                        },
+                        "operator": "ge",
+                        "right": {
+                          "kind": "threshold",
+                          "value": "1"
+                        },
+                        "negate": false
+                      }
+                    ]
+                  },
+                  "transition": "start",
+                  "repeat": 1,
+                  "window_bars": 1,
+                  "kind": "positive",
+                  "max_elapsed_minutes": null
+                }
+              ],
+              "reset": null
+            }
+          },
+          {
+            "id": "then-ema-rsi-volume",
+            "label": "EMA50 1h, POI RSI/volume entro quattro barre 15m",
+            "pipeline": {
+              "schema": "filter-pipeline-v2",
+              "primary": "asset",
+              "streams": [
+                {
+                  "id": "asset",
+                  "symbol": "DEMO",
+                  "mic": "SYNTHETIC",
+                  "feed": "caller",
+                  "currency": "USD",
+                  "interval_seconds": 900,
+                  "bar_mode": "fixed"
+                },
+                {
+                  "id": "hour",
+                  "symbol": "DEMO",
+                  "mic": "SYNTHETIC",
+                  "feed": "caller",
+                  "currency": "USD",
+                  "interval_seconds": 3600,
+                  "bar_mode": "fixed"
+                }
+              ],
+              "mode": "then",
+              "stages": [
+                {
+                  "group": {
+                    "mode": "all",
+                    "filters": [
+                      {
+                        "left": {
+                          "stream": "hour",
+                          "indicator": {
+                            "metric": "close_vs_ema_pct",
+                            "period": 50
+                          }
+                        },
+                        "operator": "gt",
+                        "right": {
+                          "kind": "threshold",
+                          "value": "0"
+                        },
+                        "negate": false
+                      }
+                    ]
+                  },
+                  "transition": "start",
+                  "repeat": 1,
+                  "window_bars": 1,
+                  "kind": "positive",
+                  "max_elapsed_minutes": null
+                },
+                {
+                  "group": {
+                    "mode": "all",
+                    "filters": [
+                      {
+                        "left": {
+                          "stream": "asset",
+                          "indicator": {
+                            "metric": "rsi_wilder",
+                            "period": 14
+                          }
+                        },
+                        "operator": "between",
+                        "right": {
+                          "kind": "threshold",
+                          "value": "30",
+                          "upper": "70"
+                        },
+                        "negate": false
+                      },
+                      {
+                        "left": {
+                          "stream": "asset",
+                          "indicator": {
+                            "metric": "relative_volume",
+                            "period": 20
+                          }
+                        },
+                        "operator": "ge",
+                        "right": {
+                          "kind": "threshold",
+                          "value": "1"
+                        },
+                        "negate": false
+                      }
+                    ]
+                  },
+                  "transition": "within",
+                  "repeat": 1,
+                  "window_bars": 4,
+                  "kind": "positive",
+                  "max_elapsed_minutes": null
+                }
+              ],
+              "reset": null
+            }
+          }
+        ],
+        "available_test_modes": [
+          "synthetic_signal_trace",
+          "caller_declared_retrospective_signal_trace"
+        ],
+        "capital_backtest_available": false,
+        "forward_available": false
+      }
+    },
+    {
       "rule": "filter_pipeline_v1",
       "family": "filter_pipeline",
       "label": "Pipeline a filtri (simulazione)",

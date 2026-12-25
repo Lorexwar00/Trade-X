@@ -582,6 +582,22 @@ def strategy_builder_preview_route(body:StrategyVersionInput,request:Request,pri
     return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
 
 
+@api.post("/api/v1/me/strategies/advanced-preview",include_in_schema=False)
+def strategy_advanced_preview_route(body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.advanced_contract import preview_manual
+    from app.strategy_lab.strategy_catalog import lint_version_document
+    from app.strategy_lab.persistence import _check_json_input_size
+    from app.strategy_lab.advanced_pipeline import RULE
+    try:
+        _check_json_input_size(body)
+        if set(body)!={'version','dataset'}:raise ValueError('exact preview envelope required')
+        version=StrategyVersionInput.model_validate(body['version']);lint=lint_version_document(version.model_dump())
+        if lint.get('valid') is not True or lint.get('rule')!=RULE:raise ValueError('advanced immutable spec required')
+        result=preview_manual(lint['normalized_parameters'],body['dataset'])
+    except (ValueError,TypeError,KeyError,OverflowError):return _error(400,'validation_error','Dati o configurazione avanzata non validi, incompleti oppure oltre i limiti.',getattr(request.state,'request_id','unavailable'))
+    return JSONResponse(content={**result,'semantic_hash':lint['semantic_hash']},headers={'Cache-Control':'no-store'})
+
+
 @api.get("/api/v1/me/strategies/data-sources",include_in_schema=False)
 def source_registry_route(principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
     from app.strategy_lab.markets import MARKETS,INSTRUMENTS

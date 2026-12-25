@@ -8,6 +8,8 @@ import {verifiedVersion, versionBacktestPolicy, cloneVersionDraft, type Verified
 import {PIPELINE_RULE,readFamilies,templateDraft,hydratePipeline,compileDraft,validateDraft,readExport,makeExport,type Family,type PipelineDraft} from './builder-model';
 import {BuilderEditor,BuilderPreview,PipelineRunSummary} from './builder';
 import {HistoricalWizard} from './historical-wizard';
+import {ADVANCED_RULE,advancedTemplate,hydrateAdvanced,validateAdvanced,compileAdvanced,type AdvancedDraft} from './advanced-builder-model';
+import {AdvancedBuilder,AdvancedPreview} from './advanced-builder';
 import {makeArchiveIntent, archiveRequest, type ArchiveIntent} from './archive-intent';
 
 type Obj = Record<string, unknown>;
@@ -123,6 +125,7 @@ export default function StrategyLabClient() {
   const [engineVersion, setEngineVersion] = useState('filter-pipeline-v1');
   const [families,setFamilies]=useState<Family[]>([]);
   const [pipelineDraft,setPipelineDraft]=useState<PipelineDraft|null>(null);
+  const [advancedDraft,setAdvancedDraft]=useState<AdvancedDraft|null>(null);
   const [builderPreview,setBuilderPreview]=useState<Obj|null>(null);
   const [lintFeedback,setLintFeedback]=useState('');
   const [search,setSearch]=useState('');
@@ -156,7 +159,7 @@ export default function StrategyLabClient() {
     csrf.current = null; setCanWrite(false); setSessionVisible(false); setBusy(false);
     setLoaded(false); setStrategies({items: [], next: null}); clearSelection(); resetPending();
     setName(''); setRule(PIPELINE_RULE); setParameters('{}'); setEngineVersion('filter-pipeline-v1');
-    setFamilies([]);setPipelineDraft(null);setBuilderPreview(null);setLintFeedback('');setSearch('');setShowArchived(false);setSourceInfo(null);
+    setFamilies([]);setPipelineDraft(null);setAdvancedDraft(null);setBuilderPreview(null);setLintFeedback('');setSearch('');setShowArchived(false);setSourceInfo(null);
     setBacktestInput(''); setReason(''); setPromotionReason(''); setNotice(''); setError(message);
     uncertainWrite.current = false;
     if (previousMayHaveWritten) { verifyPrevious.current = true; setTransitionWarning(true); }
@@ -202,7 +205,7 @@ export default function StrategyLabClient() {
       }
     }
     assertCurrent(ticket);
-    const temporary=payload!==undefined&&(path===ROOT+'/validate'||path===ROOT+'/builder-preview'||path===ROOT+'/calendar-preview'||path.endsWith('/import-validate')||path.endsWith('/market-preview'));
+    const temporary=payload!==undefined&&(path===ROOT+'/validate'||path===ROOT+'/builder-preview'||path===ROOT+'/advanced-preview'||path===ROOT+'/calendar-preview'||path.endsWith('/import-validate')||path.endsWith('/market-preview'));
     if (payload !== undefined&&!temporary) uncertainWrite.current = true;
     let response: Response;
     try { response = await fetch(path, {method: payload === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', body, headers, signal: ticket.signal}); }
@@ -254,6 +257,7 @@ export default function StrategyLabClient() {
     const source=await api(ROOT+'/data-sources');assertCurrent(ticket);setSourceInfo(source);
     const c=catalogue.find(f=>f.rule===PIPELINE_RULE)?.pipeline_catalog;
     if(c)setPipelineDraft(old=>old??templateDraft(c));
+    const advanced=catalogue.find(f=>f.rule===ADVANCED_RULE)?.advanced_catalog;if(advanced)setAdvancedDraft(old=>old??advancedTemplate(advanced));
     setStrategies(result); setLoaded(true); setSessionVisible(true);
   }
   async function selectStrategy(strategyId: string) {
@@ -343,26 +347,28 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);
     setRuns({items: unique([...runs.items, ...result.items], row => row.run_id), next: result.next});
   }
-  const family=families.find(f=>f.rule===rule),pipelineCatalog=family?.pipeline_catalog;
+  const family=families.find(f=>f.rule===rule),pipelineCatalog=family?.pipeline_catalog,advancedCatalog=family?.advanced_catalog;
   function changeDraft(d:PipelineDraft){setPipelineDraft(d);setBuilderPreview(null);setLintFeedback('');}
-  function changeRule(next:string){const f=families.find(x=>x.rule===next);if(!f)throw new Error('Regola non disponibile nel catalogo.');setRule(next);setEngineVersion(f.engine_version);setParameters(JSON.stringify(f.defaults??{}));setCloneBase(null);setBuilderPreview(null);setLintFeedback('');if(f.pipeline_catalog)setPipelineDraft(templateDraft(f.pipeline_catalog));}
+  function changeAdvancedDraft(d:AdvancedDraft){setAdvancedDraft(d);setBuilderPreview(null);setLintFeedback('');}
+  function changeRule(next:string){const f=families.find(x=>x.rule===next);if(!f)throw new Error('Regola non disponibile nel catalogo.');setRule(next);setEngineVersion(f.engine_version);setParameters(JSON.stringify(f.defaults??{}));setCloneBase(null);setBuilderPreview(null);setLintFeedback('');if(f.pipeline_catalog)setPipelineDraft(templateDraft(f.pipeline_catalog));if(f.advanced_catalog)setAdvancedDraft(advancedTemplate(f.advanced_catalog));}
   function versionSpec():Obj{
     if(!family||engineVersion!==family.engine_version)throw new Error('Motore o famiglia non disponibili nel catalogo.');
-    const values=rule===PIPELINE_RULE&&pipelineDraft&&pipelineCatalog?compileDraft(pipelineDraft,pipelineCatalog):jsonObject(parameters);
+    const values=rule===PIPELINE_RULE&&pipelineDraft&&pipelineCatalog?compileDraft(pipelineDraft,pipelineCatalog):rule===ADVANCED_RULE&&advancedDraft&&advancedCatalog?compileAdvanced(advancedDraft,advancedCatalog):jsonObject(parameters);
     if(Object.values(values).some(value=>typeof value!=='string'))throw new Error('Parametri non validi.');
     return {rule,parameters:values,engine_version:engineVersion,decision:'experimental',reason};
   }
   function versionPayload():Obj{if(!name.trim())throw new Error('Nome della strategia obbligatorio.');return {name:name.trim(),version:versionSpec()};}
   async function lintSpec(spec:Obj):Promise<Obj>{const result=await api(ROOT+'/validate',spec);if(result.valid!==true){const items=Array.isArray(result.errors)?result.errors.map(x=>{const e=object(x);return `${String(e.path)}: ${String(e.message)}`;}):['Configurazione rifiutata.'];setLintFeedback(items.join(' · '));throw new Error('Configurazione non valida. Controlla i campi.');}if(typeof result.semantic_hash!=='string'||result.rule!==spec.rule||result.engine_version!==spec.engine_version)throw new Error('Validazione server incoerente.');setLintFeedback('Configurazione valida; la disponibilità dei dati non è verificata.');return result;}
   async function previewDraft(){const spec=versionSpec();const result=await api(ROOT+'/builder-preview',spec);if(result.valid!==true){const msg=Array.isArray(result.errors)?result.errors.map(x=>String(object(x).message)).join(' · '):'Configurazione non valida.';setLintFeedback(msg);throw new Error(msg);}setBuilderPreview(result);}
+  async function previewAdvancedFile(file:File){const spec=versionSpec();if(spec.rule!==ADVANCED_RULE)throw new Error('Seleziona la famiglia avanzata.');const text=await readLocalFile(file);const dataset=object(JSON.parse(text));const result=await api(ROOT+'/advanced-preview',{version:spec,dataset:{...dataset,rights_asserted:true}});if(result.valid!==true||result.persisted!==false)throw new Error('Prova avanzata non valida.');setBuilderPreview(result);}
   async function readLocalFile(file:File,max=1_000_000){const ticket=activeTicket();if(file.size>max)throw new Error('File oltre il limite consentito.');const text=await file.text();assertCurrent(ticket);return text;}
-  async function importSpec(file:File){const raw=readExport(await readLocalFile(file,65536));const f=families.find(x=>x.rule===raw.rule);if(!f?.pipeline_catalog)throw new Error('Motore di importazione non disponibile.');const result=await lintSpec({rule:raw.rule,engine_version:raw.engine_version,parameters:raw.parameters,decision:'experimental',reason:''});if(result.semantic_hash!==raw.semantic_hash)throw new Error('Impronta semantica del file non corrispondente.');const normalized=object(result.normalized_parameters) as Record<string,string>;const draft=hydratePipeline(normalized,f.pipeline_catalog);setRule(raw.rule);setEngineVersion(f.engine_version);setPipelineDraft(draft);setCloneBase(null);setReason('');setBuilderPreview(null);setNotice('Specifica importata in bozza, senza nuove versioni o dati di mercato.');}
-  async function exportSpec(){const spec=versionSpec();if(spec.rule!==PIPELINE_RULE)throw new Error('Export disponibile per le pipeline.');const result=await lintSpec(spec);const normalized=object(result.normalized_parameters) as Record<string,string>;const original=selectedVersionInfo?.rule===PIPELINE_RULE&&selectedVersionInfo.engine_version===spec.engine_version&&Object.keys(normalized).every(k=>selectedVersionInfo.parameters[k]===normalized[k])?selectedVersionInfo.content_hash:null;
-    const file=makeExport(normalized,String(result.semantic_hash),original);const url=URL.createObjectURL(new Blob([JSON.stringify(file,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='Trade-X-configurazione-pipeline.json';a.click();URL.revokeObjectURL(url);setNotice('Esportata solo la configurazione, senza barre, fonti o risultati. Una nuova versione avrà una diversa identità/hash di versione.');}
-  function loadVersionDraft(v:VerifiedVersion,clone:boolean){const f=families.find(x=>x.rule===v.rule);if(!f)throw new Error('Versione leggibile ma famiglia non disponibile nel catalogo.');const draft=cloneVersionDraft(v);if(v.rule===PIPELINE_RULE){if(!f.pipeline_catalog)throw new Error('Catalogo pipeline mancante.');setPipelineDraft(hydratePipeline(v.parameters,f.pipeline_catalog));}setRule(v.rule);setEngineVersion(f.engine_version);setParameters(draft.parameters);setReason('');setBuilderPreview(null);setLintFeedback('');setCloneBase(clone?draft.base:null);}
+  async function importSpec(file:File){const raw=readExport(await readLocalFile(file,65536));const f=families.find(x=>x.rule===raw.rule);if(!f||(!f.pipeline_catalog&&!f.advanced_catalog))throw new Error('Motore di importazione non disponibile.');const result=await lintSpec({rule:raw.rule,engine_version:raw.engine_version,parameters:raw.parameters,decision:'experimental',reason:''});if(result.semantic_hash!==raw.semantic_hash)throw new Error('Impronta semantica del file non corrispondente.');const normalized=object(result.normalized_parameters) as Record<string,string>;if(f.advanced_catalog)setAdvancedDraft(hydrateAdvanced(normalized,f.advanced_catalog));else if(f.pipeline_catalog)setPipelineDraft(hydratePipeline(normalized,f.pipeline_catalog));else throw new Error('Catalogo non disponibile.');setRule(raw.rule);setEngineVersion(f.engine_version);setCloneBase(null);setReason('');setBuilderPreview(null);setNotice('Specifica importata in bozza, senza nuove versioni o dati di mercato.');}
+  async function exportSpec(){const spec=versionSpec();if(spec.rule!==PIPELINE_RULE&&spec.rule!==ADVANCED_RULE)throw new Error('Export disponibile per le pipeline.');const result=await lintSpec(spec);const normalized=object(result.normalized_parameters) as Record<string,string>;const original=selectedVersionInfo!==null&&selectedVersionInfo.rule===spec.rule&&selectedVersionInfo.engine_version===spec.engine_version&&Object.keys(normalized).every(k=>selectedVersionInfo.parameters[k]===normalized[k])?selectedVersionInfo.content_hash:null;
+    const file=makeExport(normalized,String(result.semantic_hash),original,String(spec.rule));const url=URL.createObjectURL(new Blob([JSON.stringify(file,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='Trade-X-configurazione-pipeline.json';a.click();URL.revokeObjectURL(url);setNotice('Esportata solo la configurazione, senza barre, fonti o risultati. Una nuova versione avrà una diversa identità/hash di versione.');}
+  function loadVersionDraft(v:VerifiedVersion,clone:boolean){const f=families.find(x=>x.rule===v.rule);if(!f)throw new Error('Versione leggibile ma famiglia non disponibile nel catalogo.');const draft=cloneVersionDraft(v);if(v.rule===PIPELINE_RULE){if(!f.pipeline_catalog)throw new Error('Catalogo pipeline mancante.');setPipelineDraft(hydratePipeline(v.parameters,f.pipeline_catalog));}else if(v.rule===ADVANCED_RULE){if(!f.advanced_catalog)throw new Error('Catalogo avanzato mancante.');setAdvancedDraft(hydrateAdvanced(v.parameters,f.advanced_catalog));}setRule(v.rule);setEngineVersion(f.engine_version);setParameters(draft.parameters);setReason('');setBuilderPreview(null);setLintFeedback('');setCloneBase(clone?draft.base:null);}
   const draftErrors=rule===PIPELINE_RULE&&pipelineDraft&&pipelineCatalog?validateDraft(pipelineDraft,pipelineCatalog):{};
   const writeBlock=busy?'Operazione in corso.':!canWrite?'Sessione in sola lettura; aggiorna e accedi.':transitionWarning?'Verifica l’esito precedente.':'';
-  const draftBlock=!family?'Catalogo server non disponibile.':rule===PIPELINE_RULE&&(!pipelineDraft||!pipelineCatalog||Object.keys(draftErrors).length>0)?'Completa o correggi i filtri e le assunzioni della pipeline.':'';
+  const draftBlock=!family?'Catalogo server non disponibile.':rule===PIPELINE_RULE&&(!pipelineDraft||!pipelineCatalog||Object.keys(draftErrors).length>0)?'Completa o correggi i filtri e le assunzioni della pipeline.':rule===ADVANCED_RULE&&(!advancedDraft||!advancedCatalog||Object.keys(validateAdvanced(advancedDraft,advancedCatalog)).length>0)?'Completa o correggi i campi della pipeline avanzata.':'';
   const saveBlock=writeBlock||draftBlock||(!name.trim()?'Indica il nome della strategia.':'');
   async function saveStrategy(append: boolean) {
     const ticket = activeTicket();
@@ -552,7 +558,12 @@ export default function StrategyLabClient() {
                 <div className="sl-actions"><button type="button" disabled={Boolean(draftBlock)||hasPending} onClick={()=>void action(previewDraft)}>Prova filtri su esempio sintetico</button><button type="button" disabled={Boolean(draftBlock)||hasPending} onClick={()=>void action(exportSpec)}>Esporta configurazione</button></div>
                 <label>Importa configurazione pipeline<input type="file" accept=".json,application/json" disabled={hasPending} onChange={e=>{const f=e.target.files?.[0];if(f)void action(()=>importSpec(f));e.target.value='';}}/></label>
                 <p className="sl-help">Import/export solo configurazione, non dati o risultati. Il file ha un’impronta semantica; una nuova versione avrà propria identità.</p>{builderPreview&&<BuilderPreview data={builderPreview}/>}
-              </>:family&&rule!==PIPELINE_RULE?<div className="sl-form-grid">{[...family.required_parameters,...family.optional_parameters].map(key=>{const values=jsonObject(parameters);return <label key={key}>{key}{family.optional_parameters.includes(key)?' (facoltativo)':''}<input value={typeof values[key]==='string'?String(values[key]):''} maxLength={160} onChange={e=>{const next={...values};if(!e.target.value&&family.optional_parameters.includes(key))delete next[key];else next[key]=e.target.value;setParameters(JSON.stringify(next));setLintFeedback('');}}/></label>;})}</div>:<p className="sl-help">Regola non disponibile nel catalogo corrente.</p>}
+              </>:rule===ADVANCED_RULE&&advancedDraft&&advancedCatalog?<>
+                <label>Modello avanzato<select value="" onChange={e=>{if(e.target.value){changeAdvancedDraft(advancedTemplate(advancedCatalog,e.target.value));setCloneBase(null);}}}><option value="">Scegli un modello (sostituisce la bozza)</option>{advancedCatalog.templates.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}</select></label>
+                <AdvancedBuilder catalog={advancedCatalog} draft={advancedDraft} onChange={changeAdvancedDraft} manualPreview={file=>void action(()=>previewAdvancedFile(file))}/>
+                <div className="sl-actions"><button type="button" disabled={Boolean(draftBlock)||hasPending} onClick={()=>void action(previewDraft)}>Prova filtri avanzati su esempio sintetico</button><button type="button" disabled={Boolean(draftBlock)||hasPending} onClick={()=>void action(exportSpec)}>Esporta configurazione avanzata</button></div>
+                <label>Importa configurazione avanzata<input type="file" accept=".json,application/json" disabled={hasPending} onChange={e=>{const f=e.target.files?.[0];if(f)void action(()=>importSpec(f));e.target.value='';}}/></label><p className="sl-help">Import/export solo configurazione immutabile. Nessun dato o risultato incluso.</p>{builderPreview&&<AdvancedPreview data={builderPreview}/>}
+              </>:family&&rule!==PIPELINE_RULE&&rule!==ADVANCED_RULE?<div className="sl-form-grid">{[...family.required_parameters,...family.optional_parameters].map(key=>{const values=jsonObject(parameters);return <label key={key}>{key}{family.optional_parameters.includes(key)?' (facoltativo)':''}<input value={typeof values[key]==='string'?String(values[key]):''} maxLength={160} onChange={e=>{const next={...values};if(!e.target.value&&family.optional_parameters.includes(key))delete next[key];else next[key]=e.target.value;setParameters(JSON.stringify(next));setLintFeedback('');}}/></label>;})}</div>:<p className="sl-help">Regola non disponibile nel catalogo corrente.</p>}
               {lintFeedback&&<p className="sl-help" role="status">{lintFeedback}</p>}
               <label>Motore della nuova versione (server)<input readOnly value={engineVersion} maxLength={80} /></label>
               {canAppend&&cloneBase&&<p className='sl-help'>Base verificata v{cloneBase.version_number} · {cloneBase.content_hash.slice(0,12)}. La nuova versione parte come sperimentale con il motore corrente. La base e il suo motore ({cloneBase.engine_version}) restano immutati.</p>}

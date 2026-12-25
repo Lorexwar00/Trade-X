@@ -11,6 +11,9 @@ from app.strategy_lab.strategy_catalog import lint_version_document
 def preview_document(spec: dict) -> dict:
     lint=lint_version_document(spec)
     if not lint['valid']:return {**lint,'persisted':False}
+    if lint['rule']==Rule.FILTER_PIPELINE_V2.value:
+        from app.strategy_lab.advanced_contract import preview_synthetic
+        return {**preview_synthetic(lint['normalized_parameters']),'semantic_hash':lint['semantic_hash']}
     if lint['rule']!=Rule.FILTER_PIPELINE_V1.value:
         return {'valid':False,'errors':[{'path':'rule','code':'wrong_family','message':'La prova filtro richiede una pipeline.'}],'persisted':False}
     version=build_version('synthetic-preview',1,spec,version_id='synthetic-preview',created_at=datetime(2026,1,1,tzinfo=timezone.utc))

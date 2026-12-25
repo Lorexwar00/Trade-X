@@ -87,6 +87,7 @@ class Rule(StrEnum):
     RSI_BOUNCE = "rsi_bounce"
     ORB = "orb"
     QUANT_L1_RESIDUAL = "quant_l1_residual_v1"
+    FILTER_PIPELINE_V2 = "filter_pipeline_v2"
     FILTER_PIPELINE_V1 = "filter_pipeline_v1"
 
 
@@ -105,7 +106,7 @@ def _validate_rule_params(rule: Rule, params: Mapping[str, object]) -> Mapping[s
     if not isinstance(params, Mapping):
         raise ValueError("parameters must be a mapping")
     if rule is Rule.QUANT_L1_RESIDUAL: raise ValueError("quantitative family requires typed quote/trade research engine, not candle rule evaluator")
-    if rule is Rule.FILTER_PIPELINE_V1: raise ValueError("filter pipeline requires its typed sequential evaluator")
+    if rule in (Rule.FILTER_PIPELINE_V1,Rule.FILTER_PIPELINE_V2): raise ValueError("filter pipeline requires its typed sequential evaluator")
 
     allowed_required = {
         Rule.BREAKOUT_20_CLOSES: ({"lookback"}, set()),
@@ -169,6 +170,11 @@ def _validate_rule_params(rule: Rule, params: Mapping[str, object]) -> Mapping[s
 
 
 def _validate_version_parameters(rule: Rule, pairs: tuple[tuple[str, str], ...]) -> None:
+    if rule is Rule.FILTER_PIPELINE_V2:
+        from app.strategy_lab.advanced_contract import canonical_parameters
+        if dict(pairs) != canonical_parameters(dict(pairs)):
+            raise ValueError("advanced pipeline version parameters must be canonical")
+        return
     if rule is Rule.FILTER_PIPELINE_V1:
         from app.strategy_lab.filter_pipeline_version import canonical_parameters
         if dict(pairs) != canonical_parameters(dict(pairs)):
@@ -594,6 +600,7 @@ class StrategyVersion:
         if type(self.decision) is not str or type(self.reason) is not str:
             raise ValueError("decision and reason must be immutable text")
         if self.rule is Rule.QUANT_L1_RESIDUAL and self.engine_version != "quant-research-v1": raise ValueError("unsupported quantitative engine version")
+        if self.rule is Rule.FILTER_PIPELINE_V2 and self.engine_version != "filter-pipeline-v2": raise ValueError("unsupported advanced pipeline engine version")
         if self.rule is Rule.FILTER_PIPELINE_V1 and self.engine_version != "filter-pipeline-v1": raise ValueError("unsupported filter pipeline engine version")
         _validate_version_parameters(self.rule, self.parameters)
 

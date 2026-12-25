@@ -399,7 +399,7 @@ def scan_universe(
                     ScanReason.AMBIGUOUS_ACTIVE_VERSION,
                 ))
                 continue
-            if version.rule is Rule.FILTER_PIPELINE_V1:
+            if version.rule in (Rule.FILTER_PIPELINE_V1,Rule.FILTER_PIPELINE_V2):
                 results.append(_result(instrument,version,cutoff,ScanOutcome.EXCLUDED,
                     ScanReason.FILTER_PIPELINE_NOT_SUPPORTED))
                 continue

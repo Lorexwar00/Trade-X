@@ -135,6 +135,9 @@ def canonical_new_engine(rule: Rule) -> str:
     if rule is Rule.QUANT_L1_RESIDUAL:
         from app.strategy_lab.quant_spec import QUANT_ENGINE_VERSION
         return QUANT_ENGINE_VERSION
+    if rule is Rule.FILTER_PIPELINE_V2:
+        from app.strategy_lab.advanced_pipeline import ENGINE
+        return ENGINE
     if rule is Rule.FILTER_PIPELINE_V1:
         from app.strategy_lab.filter_pipeline_version import ENGINE
         return ENGINE
@@ -163,6 +166,9 @@ def build_version(
     if any(type(key) is not str or type(value) is not str for key, value in metadata.items()):
         raise ValueError("model metadata must be string pairs")
     rule = Rule(spec["rule"])
+    if rule is Rule.FILTER_PIPELINE_V2:
+        from app.strategy_lab.advanced_contract import canonical_parameters
+        parameters = canonical_parameters(parameters)
     if rule is Rule.FILTER_PIPELINE_V1:
         from app.strategy_lab.filter_pipeline_version import canonical_parameters
         parameters = canonical_parameters(parameters)
@@ -215,7 +221,7 @@ def version_from_record(record: Mapping[str, Any]) -> StrategyVersion:
         version_id=str(record.get("version_id", raw.get("version_id"))),
         created_at=created_at,
     )
-    if version.rule is Rule.FILTER_PIPELINE_V1:
+    if version.rule in (Rule.FILTER_PIPELINE_V1,Rule.FILTER_PIPELINE_V2):
         if (raw.get("parameters") != dict(version.parameters) or raw.get("content_hash") != version.content_hash
                 or raw.get("version_id") != version.version_id or raw.get("strategy_id") != version.strategy_id
                 or raw.get("version_number") != version.version_number):
@@ -259,6 +265,7 @@ def evaluate_backtest_with_source(
     """Return evaluator-validated provenance for pipeline runs, never raw proof."""
     source=None
     if version.rule is Rule.QUANT_L1_RESIDUAL: raise ValueError("use dedicated quantitative fixture/research endpoint")
+    if version.rule is Rule.FILTER_PIPELINE_V2: raise ValueError("advanced pipeline supports signal preview only; no capital backtest or forward")
     _check_json_input_size({"manifest": manifest_input, "bars": bars_input, "cost_model": cost_input})
     if type(bars_input) is not list or type(cost_input) is not dict or type(manifest_input) is not dict:
         raise ValueError("backtest request sections must be JSON objects and an array")

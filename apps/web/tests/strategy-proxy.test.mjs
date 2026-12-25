@@ -299,3 +299,11 @@ test('builder preview and archive are exact csrf-guarded endpoints, never arbitr
   assert.equal((await proxyStrategyRequest(request(parts,{...init,query:'?owner_id=foreign'}),parts,settings,expectNoSend)).status,400);
  }
 });
+
+test('advanced owner preview is exact non-idempotent POST only, no arbitrary route or cross-session fetch', async()=>{
+ const parts=['strategies','advanced-preview'],body=JSON.stringify({version:{rule:'filter_pipeline_v2'},dataset:{}});
+ assert.equal((await proxyStrategyRequest(request(parts),parts,settings,expectNoSend)).status,404);
+ assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,[generationHeader]:'B'.repeat(43)},body}),parts,settings,expectNoSend)).status,409);
+ assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'x-csrf-token':'wrong'},body}),parts,settings,expectNoSend)).status,403);
+ const res=await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body}),parts,settings,async(url,init)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/strategies/advanced-preview');assert.equal(init.headers.get('idempotency-key'),null);return json(200,{}, {persisted:false});});assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+});

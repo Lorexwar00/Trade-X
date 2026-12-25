@@ -1,0 +1,134 @@
+"""G04 v2 immutable version and non-persisting research preview boundary.
+No provider connection, orders, capital simulation, observed/forward or raw
+retention. All external bars are asserted caller-owned retrospective, not
+verified provider data. Risk assumptions are pinned for a later simulator.
+"""
+from __future__ import annotations
+from datetime import datetime,timedelta,timezone,date
+from decimal import Decimal as D
+from typing import Mapping
+import json
+from app.strategy_lab.core import Bar,_utc
+from app.strategy_lab.advanced_pipeline import (SCHEMA,RULE,ENGINE,MAX_STREAMS,MAX_SESSIONS,MAX_INPUT_ROWS,MAX_DECISIONS,AdvancedSpec,Stream,Session,Quote,StreamEvidence,Evidence,parse_json,evaluate,_grid,catalog)
+from app.strategy_lab.advanced_indicators import Indicator
+from app.strategy_lab.filter_pipeline import _shape,_parse_decimal,_decimal_text
+from app.strategy_lab.filter_pipeline_version import parse_simulation_json
+
+MAX_PREVIEW_BYTES=1_500_000
+
+
+def parse_version_parameters(parameters:Mapping[str,str]):
+    if not isinstance(parameters,Mapping) or set(parameters)!={'pipeline','simulation'} or any(type(v) is not str for v in parameters.values()):raise ValueError('exact v2 flow and pinned simulation documents required')
+    pipeline=parse_json(parameters['pipeline']);simulation=parse_simulation_json(parameters['simulation'])
+    primary=next(s for s in pipeline.streams if s.id==pipeline.primary)
+    if simulation.market!=primary.mic:raise ValueError('simulation market differs from primary stream')
+    return pipeline,simulation
+
+
+def canonical_parameters(parameters:Mapping[str,str])->dict[str,str]:
+    pipeline,simulation=parse_version_parameters(parameters);return {'pipeline':pipeline.canonical_json(),'simulation':simulation.canonical_json()}
+
+
+def _timestamp(value:object)->datetime:
+    if type(value) is not str or len(value)>40:raise ValueError('bounded aware ISO timestamp required')
+    return _utc(datetime.fromisoformat(value.replace('Z','+00:00')))
+
+
+def _rows(value:object,limit:int):
+    if type(value) is not list or len(value)>limit:raise ValueError('bounded row array required')
+    return value
+
+
+def _optional_decimal(value):return None if value is None else _parse_decimal(value)
+
+
+def parse_preview_dataset(spec:AdvancedSpec,raw:object):
+    d=_shape(raw,{'source_kind','source_description','rights_asserted','requested_start','requested_end','streams'},'advanced retrospective evidence')
+    if d['source_kind']!='caller_declared_retrospective' or d['rights_asserted'] is not True or type(d['source_description']) is not str or not 1<=len(d['source_description'].strip())<=256 or len(d['source_description'])>256 or any(ord(x)<32 for x in d['source_description']):raise ValueError('explicit caller-held rights and source description required')
+    streams=[];count=0
+    for item in _rows(d['streams'],MAX_STREAMS):
+        item=_shape(item,{'stream','sessions','bars','quotes'},'stream evidence')
+        # Stream identity is exact, never inferred from names or provider labels.
+        declared=Stream(**_shape(item['stream'],set(spec.streams[0].document()),'stream scope'))
+        scope=next((x for x in spec.streams if declared==x),None)
+        if scope is None:raise ValueError('stream scope differs from version declaration')
+        # calendar sessions may include a trading_day for a session-day stream
+        sessions=[]
+        for row in _rows(item['sessions'],MAX_SESSIONS):
+            keys={'open','close'}|({'trading_day'} if type(row) is dict and 'trading_day' in row else set());s=_shape(row,keys,'explicit session');args=(_timestamp(s['open']),_timestamp(s['close']))
+            if 'trading_day' in s:args+= (date.fromisoformat(s['trading_day']),)
+            sessions.append(Session(*args))
+        rows=_rows(item['bars'],MAX_INPUT_ROWS);quotes=_rows(item['quotes'],MAX_INPUT_ROWS);count+=len(rows)+len(quotes)
+        if count>MAX_INPUT_ROWS:raise ValueError('aggregate input row limit exceeded')
+        bars=[]
+        for row in rows:
+            r=_shape(row,{'bar_start','bar_end','available_at','open','high','low','close','volume'},'closed bar')
+            bars.append(Bar(scope.symbol,_timestamp(r['bar_start']),_timestamp(r['bar_end']),_timestamp(r['available_at']),*(_parse_decimal(r[k]) for k in ('open','high','low','close')),r['volume']))
+        qrows=[]
+        for row in quotes:
+            r=_shape(row,{'event_at','available_at','bid','ask','bid_size','ask_size'},'quote');qrows.append(Quote(_timestamp(r['event_at']),_timestamp(r['available_at']),_parse_decimal(r['bid']),_parse_decimal(r['ask']),_optional_decimal(r['bid_size']),_optional_decimal(r['ask_size'])))
+        streams.append(StreamEvidence(scope,tuple(sessions),tuple(bars),tuple(qrows)))
+    return Evidence(tuple(streams),d['source_kind'],True),_timestamp(d['requested_start']),_timestamp(d['requested_end']),d['source_description'].strip()
+
+
+def _obs(o):
+    if o is None:return None
+    r=o.reading
+    return {'stream':o.ref.stream,'metric':o.ref.indicator.metric,'cutoff':o.cutoff.isoformat(),'expected_end':None if o.expected_end is None else o.expected_end.isoformat(),'evidence_at':None if o.evidence_at is None else o.evidence_at.isoformat(),'available_at':None if o.available_at is None else o.available_at.isoformat(),'value':None if r.value is None else _decimal_text(r.value),'unit':r.unit,'samples':r.sample_count,'reason':r.reason,'warning':r.warning,'sensitivity':None if r.sensitivity is None else _decimal_text(r.sensitivity)}
+
+
+def _group(g,config):
+    if g is None:return None
+    return {'verdict':g.verdict.value,'mode':config.mode,'k':config.k,'filters':[{'metric':f.condition.left.indicator.metric,'stream':f.condition.left.stream,'operator':f.condition.operator,'condition':f.condition.document(),'verdict':f.verdict.value,'reason':f.reason,'left':_obs(f.left),'right':_obs(f.right),'previous_left':_obs(f.previous_left),'previous_right':_obs(f.previous_right)} for f in g.filters]}
+
+
+def _evidence_document(e:Evidence):
+    return {'kind':e.kind,'rights_asserted':e.rights_asserted,'streams':[{'stream':s.stream.document(),'sessions':[{'open':x.opens.isoformat(),'close':x.closes.isoformat(),'trading_day':None if getattr(x,'trading_day',None) is None else x.trading_day.isoformat()} for x in s.sessions],'bars':s.bars,'quotes':s.quotes} for s in e.streams]}
+
+def _payload(result:dict,spec:AdvancedSpec)->dict:
+    # Preserve the canonical configured comparison even for UNKNOWN or
+    # SKIPPED filters: threshold/upper/NOT and indicator parameters are
+    # essential evidence, not inferable from a missing right Observation.
+    out={k:v for k,v in result.items() if k!='decisions'}
+    out['reset_configured']=spec.reset is not None
+    out['decisions']=[{'cutoff':d.cutoff.isoformat(),'verdict':d.verdict.value,'stage_index':d.stage_index,'state':d.state,'reason':d.reason,'match_start':None if d.match_start is None else d.match_start.isoformat(),'previous_event':None if d.previous_event is None else d.previous_event.isoformat(),'streak':d.streak,'expiry_bar':d.expiry_bar,'groups':[_group(g,s.group) for g,s in zip(d.groups,spec.stages,strict=True)],'reset':_group(d.reset,spec.reset)} for d in result['decisions']]
+    if len(json.dumps(out,separators=(',',':'),ensure_ascii=True).encode())>MAX_PREVIEW_BYTES:raise ValueError('trace response budget exceeded; partition the decision window')
+    return out
+
+
+def preview_manual(parameters:Mapping[str,str],raw:object)->dict:
+    from app.strategy_lab.persistence import content_digest
+    spec,_=parse_version_parameters(parameters);e,start,end,description=parse_preview_dataset(spec,raw);result=_payload(evaluate(spec,e,requested_start=start,requested_end=end),spec)
+    return {**result,'valid':True,'source_description':description,'rights_asserted':True,'evidence_digest':content_digest({'normalized_evidence':_evidence_document(e),'source_description':description,'start':start,'end':end,'spec':spec.canonical_json()}),'test_kind':'signal_trace_only','capital_simulation':False,'data_readiness':'retrospective_caller_declared_not_verified'}
+
+
+def preview_synthetic(parameters:Mapping[str,str])->dict:
+    """Independent deterministic bars and explicitly synthetic single BBO;
+    bounded per stream, may abstain on large warmup or session mismatch.
+    No trade fills or estimated probabilities invented.
+    """
+    from app.strategy_lab.persistence import content_digest
+    spec,_=parse_version_parameters(parameters);cutoff=datetime(2026,3,10,21,tzinfo=timezone.utc);streams=[];nstreams=len(spec.streams);limit=min(600,MAX_INPUT_ROWS//(2*nstreams));max_days=min(100,max(2,limit//20+3))
+    for i,scope in enumerate(spec.streams):
+        session_mode=getattr(scope,'bar_mode','fixed')=='session_day';step=timedelta(seconds=scope.interval_seconds)
+        # Fixture calendar, not real exchange hours; include day slots only
+        # around the requested warm-up need to keep total grid bounded.
+        if session_mode:
+            days=min(100,limit);sessions=tuple(Session(cutoff-timedelta(days=days-j-1,hours=6,minutes=30),cutoff-timedelta(days=days-j-1),(cutoff-timedelta(days=days-j-1)).date()) for j in range(days));ends=tuple(s.closes for s in sessions)
+        else:
+            # use full 24-hour declared fixture sessions with a shared end;
+            # choose recent sessions from required bar bound; not real MIC hours.
+            per_day=86400//scope.interval_seconds;days=min(max_days,max(1,(limit+per_day-1)//per_day))
+            sessions=tuple(Session(cutoff-timedelta(days=days-j),cutoff-timedelta(days=days-j-1)) for j in range(days));ends=_grid(sessions,scope.interval_seconds)
+        bars=[];quotes=[]
+        for j,t in enumerate(ends[-limit:]):
+            session_start=t-timedelta(hours=6,minutes=30) if session_mode else t-step
+            c=D(100+i*10)+D(j)/D(10)+D(j%5)/D(100)
+            bars.append(Bar(scope.symbol,session_start,t,t,c,c+D('0.2'),c-D('0.2'),c,100+j%17))
+            # One explicit synthetic two-sided quote per recent completed bar,
+            # no artificial depth, aggressor or trade labels.
+            if j>=max(0,len(ends[-limit:])-32):quotes.append(Quote(t-timedelta(seconds=1),t,c-D('0.01'),c+D('0.01'),D(11+j%5),D(8+j%3)))
+        streams.append(StreamEvidence(scope,sessions,tuple(bars),tuple(quotes)))
+    primary=next(x for x in streams if x.stream.id==spec.primary);last=primary.bars[-1].bar_end;first=primary.bars[-min(24,len(primary.bars))].bar_end
+    e=Evidence(tuple(streams),'synthetic',True);result=_payload(evaluate(spec,e,requested_start=first,requested_end=last+timedelta(microseconds=1)),spec)
+    return {**result,'valid':True,'source':'deterministic_synthetic_advanced_v1','test_kind':'signal_trace_only','capital_simulation':False,'data_readiness':'synthetic_only','evidence_digest':content_digest({'normalized_evidence':_evidence_document(e),'spec':spec.canonical_json()}),'chart':[{'at':b.bar_end.isoformat(),'close':_decimal_text(b.close)} for b in primary.bars[-32:]]}

@@ -27,6 +27,7 @@ def _family(rule: Rule) -> str:
     if rule in _CLASSIC:return 'legacy_candle'
     if rule is Rule.QUANT_L1_RESIDUAL:return 'quantitative_research'
     if rule is Rule.FILTER_PIPELINE_V1:return 'filter_pipeline'
+    if rule is Rule.FILTER_PIPELINE_V2:return 'advanced_filter_pipeline'
     raise ValueError('unsupported family')
 
 
@@ -45,6 +46,11 @@ def catalog_document() -> dict:
                 'engine_version':canonical_new_engine(rule),'engine_field_editable':False,'defaults':dict(QUANT_PARAMETERS),
                 'required_parameters':list(QUANT_PARAMETERS),'optional_parameters':[],
                 'test_kind':'quantitative_research','availability':'separate_quote_trade_or_synthetic_fixture'})
+        elif f=='advanced_filter_pipeline':
+            families.append({'rule':rule.value,'family':f,'label':'Pipeline avanzata · filtri e sequenze (analisi)',
+                'engine_version':canonical_new_engine(rule),'engine_field_editable':False,'required_parameters':['pipeline','simulation'],
+                'optional_parameters':[],'test_kind':'advanced_signal_preview','availability':'synthetic_or_caller_owned_multistream_closed_bars_and_quotes',
+                'advanced_catalog':_detailed_advanced_catalog()})
         else:
             families.append({'rule':rule.value,'family':f,'label':'Pipeline a filtri (simulazione)',
                 'engine_version':canonical_new_engine(rule),'engine_field_editable':False,'required_parameters':['pipeline','simulation'],
@@ -85,6 +91,22 @@ def _detailed_pipeline_catalog() -> dict:
     return doc
 
 
+def _detailed_advanced_catalog() -> dict:
+    from app.strategy_lab.advanced_pipeline import catalog as advanced_catalog
+    doc=advanced_catalog();v1=_detailed_pipeline_catalog()
+    doc['simulation_schema']=v1['simulation_schema'];doc['simulation_defaults']=v1['simulation_defaults'];doc['simulation_fields']=v1['simulation_fields']
+    doc['simulation_assumptions_status']='pinned_not_executed_in_signal_preview'
+    streams=[{'id':'asset','symbol':'DEMO','mic':'SYNTHETIC','feed':'caller','currency':'USD','interval_seconds':900,'bar_mode':'fixed'},
+             {'id':'hour','symbol':'DEMO','mic':'SYNTHETIC','feed':'caller','currency':'USD','interval_seconds':3600,'bar_mode':'fixed'}]
+    def condition(stream,metric,period,operator,value,upper=None):
+        return {'left':{'stream':stream,'indicator':{'metric':metric,'period':period}},'operator':operator,'right':{'kind':'threshold','value':value,**({'upper':upper} if upper is not None else {})},'negate':False}
+    def stage(filters,transition='start',repeat=1,window=1):return {'group':{'mode':'all','filters':filters},'transition':transition,'repeat':repeat,'window_bars':window,'kind':'positive','max_elapsed_minutes':None}
+    first=stage([condition('hour','close_vs_ema_pct',50,'gt','0')]);second=stage([condition('asset','rsi_wilder',14,'between','30','70'),condition('asset','relative_volume',20,'ge','1')]);then=stage(second['group']['filters'],'within',1,4)
+    doc['templates']=[{'id':'mtf-ema-rsi-volume','label':'EMA50 1h e RSI14/volume 15m allo stesso istante','pipeline':{'schema':doc['schema'],'primary':'asset','streams':streams,'mode':'same_close','stages':[first,second],'reset':None}},
+        {'id':'then-ema-rsi-volume','label':'EMA50 1h, POI RSI/volume entro quattro barre 15m','pipeline':{'schema':doc['schema'],'primary':'asset','streams':streams,'mode':'then','stages':[first,then],'reset':None}}]
+    doc['available_test_modes']=['synthetic_signal_trace','caller_declared_retrospective_signal_trace'];doc['capital_backtest_available']=False;doc['forward_available']=False
+    return doc
+
 def _fault(path: str, code: str, message: str) -> dict:
     return {'path':path,'code':code,'message':message}
 
@@ -99,6 +121,15 @@ def lint_version_document(spec: Mapping[str,object]) -> dict:
     params=spec.get('parameters')
     if spec.get('engine_version')!=canonical_new_engine(rule):
         errors.append(_fault('engine_version','wrong_engine','Motore non compatibile con la famiglia della nuova versione.'))
+    if family=='advanced_filter_pipeline':
+        from app.strategy_lab.advanced_pipeline import parse_json
+        if not isinstance(params,Mapping) or set(params)!={'pipeline','simulation'}:
+            errors.append(_fault('parameters','invalid_shape','Sono richiesti flusso avanzato e assunzioni della simulazione.'))
+        else:
+            try:parse_json(params['pipeline'])
+            except (ValueError,TypeError,KeyError,OverflowError):errors.append(_fault('parameters.pipeline','invalid_pipeline','Controlla strumenti, timeframe, indicatori, gruppi e sequenza.'))
+            try:parse_simulation_json(params['simulation'])
+            except (ValueError,TypeError,KeyError,OverflowError):errors.append(_fault('parameters.simulation','invalid_simulation','Controlla le assunzioni fissate per la futura simulazione.'))
     if family=='filter_pipeline':
         if not isinstance(params,Mapping) or set(params)!={'pipeline','simulation'}:
             errors.append(_fault('parameters','invalid_shape','Sono richiesti flusso e simulazione.'))

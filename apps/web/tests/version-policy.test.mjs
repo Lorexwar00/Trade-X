@@ -18,7 +18,7 @@ test('exact selected immutable version identity is checked before use',()=>{
   assert.equal(versionBacktestPolicy(null,expected.version_id).allowed,false);
 });
 test('generic candle backtest denies quant, pipeline and unknown rules with an explanation',()=>{
-  for(const rule of ['quant_l1_residual_v1','filter_pipeline_v1','unknown']){
+  for(const rule of ['quant_l1_residual_v1','filter_pipeline_v1','filter_pipeline_v2','unknown']){
     const v=verifiedVersion(detail(rule),id,expected),policy=versionBacktestPolicy(v,expected.version_id);
     assert.equal(policy.allowed,false);assert.ok(policy.reason.length>0);
   }
@@ -30,7 +30,7 @@ test('clone uses exact immutable parameters with current canonical engine, prese
   assert.equal(draft.base.content_hash,expected.content_hash);assert.equal(draft.reason,'');assert.equal(draft.test_reference,undefined);
   assert.deepEqual(original.spec.parameters,{lookback:'21'});
   assert.throws(()=>cloneVersionDraft(verifiedVersion(detail('unknown'),id,expected)));
-  for(const [rule,engine] of [['quant_l1_residual_v1','quant-research-v1'],['filter_pipeline_v1','filter-pipeline-v1']]){
+  for(const [rule,engine] of [['quant_l1_residual_v1','quant-research-v1'],['filter_pipeline_v1','filter-pipeline-v1'],['filter_pipeline_v2','filter-pipeline-v2']]){
     assert.equal(cloneVersionDraft(verifiedVersion(detail(rule,engine),id,expected)).engineVersion,engine);
   }
 });
