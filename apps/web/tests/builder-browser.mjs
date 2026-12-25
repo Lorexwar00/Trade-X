@@ -15,14 +15,14 @@ const server=spawn('pnpm',['exec','next','start','--hostname','127.0.0.1','--por
 let serverOutput='';for(const stream of [server.stdout,server.stderr])stream.on('data',x=>{serverOutput=(serverOutput+x).slice(-6000);});
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label,timeout=20000){const stop=Date.now()+timeout;let last;while(Date.now()<stop){try{const result=await fn();if(result)return result;}catch(e){last=e;}await delay(100);}throw new Error(`Timeout: ${label}${last?' ('+last.message+')':''}`);}
-let chrome,ws;
+let chrome,ws,diagnostic;
 try{
  await until(async()=>{const r=await fetch(origin+'/strategy-lab');return r.ok;},'Next built server');
  const executable=[process.env.CHROME_BIN,'google-chrome','chromium','chromium-browser'].filter(Boolean).find(name=>spawnSync('which',[name],{stdio:'ignore'}).status===0);assert.ok(executable,'CI must provide Chromium; no silent skip or download');
  chrome=spawn(executable,['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-sync','--no-first-run','--disable-default-apps','--remote-debugging-port=0',`--user-data-dir=${temp}`,'about:blank'],{stdio:'ignore'});
  const debugPort=await until(async()=>Number((await readFile(join(temp,'DevToolsActivePort'),'utf8')).split('\n')[0]),'Chrome DevTools port');
  const target=(await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).find(x=>x.type==='page');assert.ok(target);ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((ok,no)=>{ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',no,{once:true});});
- let counter=0;const awaiting=new Map();let interceptionError;
+ let counter=0;const awaiting=new Map();let interceptionError,expectedDialog;const dialogs=[];
  function cdp(method,params={}){return new Promise((resolve,reject)=>{const id=++counter;const timer=setTimeout(()=>{awaiting.delete(id);reject(new Error(`CDP timeout: ${method}`));},10000);awaiting.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}));});}
  function response(path,method,payload){
   calls.push({path,method,payload});
@@ -38,17 +38,25 @@ try{
   if(path===root+'/'+sid+'/promotions'){assert.equal(payload.expected_revision,saved.revision);saved={...saved,revision:saved.revision+1,active_version_id:payload.version_id};versions=versions.map(v=>({...v,is_active:v.version_id===payload.version_id}));return {active_version_id:payload.version_id,revision:saved.revision};}
   if(path===root+'/'+sid+'/runs')return {items:run?[run]:[],has_more:false,next_cursor:null};
   if(path===root+'/'+sid+'/quant-status')return {fixture_available:false,active_quant_version:null,provider:{compatible_entitlement_kinds:[],live_read_enabled:false,crypto_research_import_enabled:false,credentials_configured:false}};
-  if(path===root+'/'+sid+'/archive'){saved={...saved,revision:saved.revision+1,archived_at:payload.archived?now:null};return {strategy:saved};}
+  if(path===root+'/'+sid+'/archive'){assert.equal(method,'POST');assert.equal(payload.expected_revision,saved.revision,'archive CAS');assert.equal(payload.archived,saved.archived_at===null,'archive transition must toggle existing state');saved={...saved,revision:saved.revision+1,archived_at:payload.archived?now:null};return {strategy:saved};}
   if(path===root+'/'+sid+'/import-validate'){lastDataset=payload.dataset;return {valid:true,persisted:false,simulation_only:true,backtest_input:{manifest:{fixture:true},bars:[{symbol:'DEMO'}],cost_model:{version:'fixture'}},dataset_manifest:{version_hash:versions.find(v=>v.version_id===payload.version_id).content_hash,bar_count:1,normalized_digest:'b'.repeat(64),dataset_coverage:{expected_decisions:1,available_decisions:1,missing_decisions:0,late_decisions:0}},warnings:['calendar_and_availability_caller_declared']};}
   if(path===root+'/'+sid+'/backtests'){assert.equal(payload.version_id,vid2,'backtest requested the explicitly selected v2');assert.equal(saved.active_version_id,vid2,'v2 is the promoted version in this fixture');run={run_id:rid,version_id:payload.version_id,run_kind:'backtest',created_at:now,manifest:{synthetic:true,manifest_hash:'c'.repeat(64)},result:{filter_traces:[preview.trace],closed_cycles:[],open_cycles:[],skipped:[],dataset_coverage:{expected_decisions:1,available_decisions:1,missing_decisions:0,late_decisions:0}}};return {run};}
   throw new Error('Unexpected mocked API path '+method+' '+path);
  }
  ws.addEventListener('message',async event=>{const msg=JSON.parse(event.data);if(msg.id){const p=awaiting.get(msg.id);if(p){clearTimeout(p.timer);awaiting.delete(msg.id);msg.error?p.reject(Error(msg.error.message)):p.resolve(msg.result);}return;}
-  if(msg.method==='Fetch.requestPaused'){const {requestId,request}=msg.params;try{const path=new URL(request.url).pathname;const body=response(path,request.method,request.postData?JSON.parse(request.postData):null);await cdp('Fetch.fulfillRequest',{requestId,responseCode:request.method==='POST'&&(path===root||path.endsWith('/backtests'))?201:200,responseHeaders:[{name:'Content-Type',value:'application/json'},{name:'Cache-Control',value:'no-store'},{name:'x-tx-session-generation',value:'A'.repeat(43)},{name:'x-csrf-token',value:'fixture-csrf'}],body:Buffer.from(JSON.stringify(body)).toString('base64')});}catch(e){interceptionError=e;await cdp('Fetch.failRequest',{requestId,errorReason:'Failed'});}}
-  if(msg.method==='Page.javascriptDialogOpening')void cdp('Page.handleJavaScriptDialog',{accept:true});
+  if(msg.method==='Fetch.requestPaused'){const {requestId,request}=msg.params;try{const path=new URL(request.url).pathname;if(path===root+'/'+sid+'/archive'){const headers=Object.fromEntries(Object.entries(request.headers).map(([k,v])=>[k.toLowerCase(),v]));assert.equal(headers['x-tx-session-generation'],'A'.repeat(43));assert.equal(headers['x-csrf-token'],'fixture-csrf');}const body=response(path,request.method,request.postData?JSON.parse(request.postData):null);await cdp('Fetch.fulfillRequest',{requestId,responseCode:request.method==='POST'&&(path===root||path.endsWith('/backtests'))?201:200,responseHeaders:[{name:'Content-Type',value:'application/json'},{name:'Cache-Control',value:'no-store'},{name:'x-tx-session-generation',value:'A'.repeat(43)},{name:'x-csrf-token',value:'fixture-csrf'}],body:Buffer.from(JSON.stringify(body)).toString('base64')});}catch(e){interceptionError=e;await cdp('Fetch.failRequest',{requestId,errorReason:'Failed'});}}
+  if(msg.method==='Page.javascriptDialogOpening'){
+   const event={type:msg.params.type,message:msg.params.message,accepted:false,closed:null};dialogs.push(event);
+   const accept=expectedDialog?.message===event.message&&event.type==='confirm'&&expectedDialog.event===null;
+   if(accept)expectedDialog.event=event;else interceptionError=Error('Unexpected or duplicate confirmation: '+event.message);
+   try{await cdp('Page.handleJavaScriptDialog',{accept});event.accepted=accept;}catch(e){interceptionError=e;}
+  }
+  if(msg.method==='Page.javascriptDialogClosed'&&dialogs.length)dialogs.at(-1).closed=msg.params.result;
  });
  await cdp('Page.enable');await cdp('Runtime.enable');await cdp('DOM.enable');await cdp('Fetch.enable',{patterns:[{urlPattern:origin+'/api/strategy-lab/*',requestStage:'Request'}]});
+ await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{window.__g03FocusEvents=[];for(const type of ['focus','blur','visibilitychange','pagehide','pageshow']){const target=type==='visibilitychange'?document:window;target.addEventListener(type,()=>{const events=window.__g03FocusEvents;events.push({type,visibility:document.visibilityState,focus:document.hasFocus(),ms:Math.round(performance.now())});if(events.length>20)events.shift();});}})();`});
  await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});await cdp('Page.navigate',{url:origin+'/strategy-lab'});
+ diagnostic=async()=>{const observed=await cdp('Runtime.evaluate',{expression:`(()=>({busy:document.querySelector('main')?.getAttribute('aria-busy'),visibility:document.visibilityState,focus:document.hasFocus(),focusEvents:window.__g03FocusEvents,alerts:[...document.querySelectorAll('[role=alert],.sl-notice,.sl-toolbar [aria-live]')].map(e=>e.innerText),buttons:[...document.querySelectorAll('button')].filter(e=>/Archivia strategia|Ripristina strategia/.test(e.textContent)).map(e=>({label:e.textContent,disabled:e.matches(':disabled')}))}))()`,returnByValue:true});return {dom:observed.result.value,dialogs,expectedDialog:expectedDialog?.message,archiveCalls:calls.filter(x=>x.path===root+'/'+sid+'/archive'),saved,interceptionError:interceptionError?.message};};
  const evaluate=async(expression)=>{if(interceptionError)throw interceptionError;const result=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.text);return result.result.value;};
  const visible=text=>evaluate(`document.body.innerText.includes(${JSON.stringify(text)})`);
  const buttonQuery=label=>`[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===${JSON.stringify(label)}||x.getAttribute('aria-label')===${JSON.stringify(label)})`;
@@ -56,6 +64,19 @@ try{
  // Wait only before the single positive click, never retry a click/write. Negative
  // assertions below still use the instantaneous click check in a known UI state.
  async function clickReady(label){await until(()=>evaluate(`(()=>{const b=${buttonQuery(label)};return !!b&&!b.matches(':disabled');})()`),'enabled button '+label);assert.equal(await click(label),true,'click '+label);return true;}
+ // Native confirm needs a trusted browser gesture, not a synthetic HTMLElement.click().
+ // The old harness could not distinguish a suppressed dialog from an aborted action.
+ async function confirmClick(label,message){
+  assert.equal(expectedDialog,undefined);const before=dialogs.length;
+  await until(()=>evaluate(`(()=>{const b=${buttonQuery(label)};return !!b&&!b.matches(':disabled');})()`),'enabled confirm button '+label);
+  await evaluate(`(()=>{const b=${buttonQuery(label)};b.scrollIntoView({block:'center',inline:'center',behavior:'instant'});})()`);
+  const point=await until(()=>evaluate(`(()=>{const b=${buttonQuery(label)};if(!b||b.matches(':disabled'))return null;const r=b.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;const top=document.elementFromPoint(x,y);return r.width>0&&r.height>0&&(top===b||b.contains(top))?{x,y}:null;})()`),'visible confirm button hit target '+label);
+  const expected={message,event:null};expectedDialog=expected;
+  await cdp('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,...point});
+  await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,...point});
+  await until(()=>expected.event?.accepted===true&&expected.event.closed===true,'native dialog acceptance '+label);
+  assert.equal(dialogs.length,before+1,'exactly one confirmation');expectedDialog=undefined;
+ }
  // React splits interpolated label text into several direct text nodes and
  // appends an error span. Ignore descendant descriptive/error text, not the
  // field itself; this preserves the exact label across inline validation.
@@ -88,7 +109,15 @@ try{
  assert.equal(await evaluate(`Array.from(document.querySelectorAll('option')).find(x=>x.textContent==='Tabulazione')?.value`),'\t');
  await field('Tipo fonte','caller_supplied_synthetic');await field('Descrizione fonte','synthetic browser fixture');await field('Fonte orari calendario','synthetic fixture');await field('Sessione 1 apertura UTC','2026-01-05T14:30');await field('Sessione 1 chiusura UTC','2026-01-05T14:35');await field('Inizio valutazione UTC','2026-01-05T14:34');await field('Fine esclusiva valutazione UTC','2026-01-05T14:36');await field('Istante recupero storico UTC','2026-01-05T14:36');
  assert.equal(await click('Valida dati senza salvare'),false);await field('Dichiaro di avere diritto a usare i dati e conservare i risultati derivati. Non costituisce una licenza del provider.',true);assert.ok(await clickReady('Valida dati senza salvare'));await until(()=>visible('Validazione completata · nessun salvataggio'),'dry run');assert.equal(lastDataset.format,'csv');assert.equal(lastDataset.rights_to_use_and_store_results,true);assert.equal(run,null);assert.equal(await click('Esegui e registra backtest pipeline'),false);await field('Confermo il salvataggio del risultato di simulazione (non delle barre raw), con questi dati e assunzioni.',true);assert.ok(await clickReady('Esegui e registra backtest pipeline'));await until(()=>visible('Risultato simulato registrato'),'explicit backtest save');assert.equal(run.version_id,vid2);assert.equal(calls.find(x=>x.path.endsWith('/backtests')).payload.version_id,vid2);
- assert.ok(await clickReady('Archivia strategia'));await until(()=>visible('Strategia archiviata: versioni e test rimangono leggibili'),'archive');assert.equal(saved.archived_at,now);assert.equal(await click('Valida dati senza salvare'),false);assert.ok(await clickReady('Ripristina strategia'));await until(()=>visible('Strategia ripristinata; versioni e storico invariati.'),'restore');assert.equal(saved.archived_at,null);
+ const historyBefore={versions:structuredClone(versions),run:structuredClone(run)},revisionBefore=saved.revision;
+ const archiveCalls=()=>calls.filter(x=>x.path===root+'/'+sid+'/archive');
+ await confirmClick('Archivia strategia','Archiviare la strategia senza cancellare versioni e test?');
+ await until(()=>archiveCalls().length===1,'exact archive request');assert.deepEqual(archiveCalls()[0].payload,{expected_revision:revisionBefore,archived:true});
+ await until(()=>visible('Strategia archiviata: versioni e test rimangono leggibili'),'archive');assert.equal(saved.archived_at,now);assert.equal(saved.revision,revisionBefore+1);assert.equal(saved.active_version_id,vid2);assert.equal(await click('Valida dati senza salvare'),false);
+ await confirmClick('Ripristina strategia','Ripristinare questa strategia?');
+ await until(()=>archiveCalls().length===2,'exact restore request');assert.deepEqual(archiveCalls()[1].payload,{expected_revision:revisionBefore+1,archived:false});
+ await until(()=>visible('Strategia ripristinata; versioni e storico invariati.'),'restore');assert.equal(saved.archived_at,null);assert.equal(saved.revision,revisionBefore+2);assert.equal(saved.active_version_id,vid2);assert.deepEqual({versions,run},historyBefore);
+ await until(()=>evaluate(`(()=>{const b=${buttonQuery('Archivia strategia')},v=document.querySelector('[aria-labelledby=sl-history-title]');return !!b&&!b.matches(':disabled')&&!!v&&v.innerText.includes(${JSON.stringify(rid.slice(0,8))})&&document.body.innerText.includes('Specifica selezionata v2');})()`),'restored controls and actual history');assert.equal(archiveCalls().length,2);
  assert.equal(calls.filter(x=>x.path.endsWith('/backtests')).length,1);assert.equal(calls.filter(x=>x.path===root&&x.method==='POST').length,1);
  console.log('G03 Chromium actual DOM PASS: desktop/mobile, fields, stage order/zoom/keyboard, synthetic preview, create/clone/append/promote, spec export/import/tamper, wizard rights/save, archive/restore. Mocked API; real PG and API separately tested.');
-}catch(e){console.error(serverOutput);throw e;}finally{try{ws?.close();}catch{}chrome?.kill();server.kill();await delay(200);await rm(temp,{recursive:true,force:true});}
+}catch(e){console.error(serverOutput);if(diagnostic)try{console.error("G03 synthetic DOM diagnostics",JSON.stringify(await diagnostic()));}catch(d){console.error("G03 diagnostic unavailable",d.message);}throw e;}finally{try{ws?.close();}catch{}chrome?.kill();server.kill();await delay(200);await rm(temp,{recursive:true,force:true});}
