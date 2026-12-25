@@ -2,6 +2,7 @@
 import {useState} from 'react';
 import {type VerifiedVersion} from './version-policy';
 import {type Obj} from './builder-model';
+import {StudyPanel} from './study-panel';
 
 type Terms={currency:string;tick:string;lot:string;multiplier:string;volume_unit:string;quote_size_unit:string};
 type LegPolicy={terms:Terms;sizing:string;sizing_value:string;stop_mode:string;stop_value:string;atr_period:number;target_mode:string;target_value:string;trailing_distance:string|null;max_holding_bars:number|null;target_fraction:string;fill_mode:string;quote_max_age_seconds:number;entry_expiry_minutes:number;short_margin_rate:string;intrabar_policy:string;cost_scenario:string;tag:string};
@@ -27,7 +28,7 @@ function LegFields({d,index,onChange}:{d:LegDraft;index:number;onChange:(x:LegDr
  </section>;
 }
 function InputTag({value,change}:{value:string;change:(v:string)=>void}){return <input value={value} maxLength={64} onChange={e=>change(e.target.value)}/>;}
-export function CapitalPanel({version,blocked,others,readFile,run,loadOther,submit}:{version:VerifiedVersion;blocked:string;others:Option[];readFile:(file:File,max?:number)=>Promise<string>;run:(work:()=>Promise<void>)=>void;loadOther:(id:string)=>Promise<VerifiedVersion>;submit:(legs:Obj[],portfolio:Obj,save:boolean)=>Promise<void>}){
+export function CapitalPanel({version,blocked,others,readFile,run,loadOther,submit,research,compareVersions=[]}:{version:VerifiedVersion;blocked:string;others:Option[];readFile:(file:File,max?:number)=>Promise<string>;run:(work:()=>Promise<void>)=>void;loadOther:(id:string)=>Promise<VerifiedVersion>;submit:(legs:Obj[],portfolio:Obj,save:boolean)=>Promise<void>;research?:(body:Obj,signal:AbortSignal)=>Promise<Obj>;compareVersions?:{id:string;label:string}[]}){
  const [legs,setLegs]=useState<LegDraft[]>(()=>[defaults(version)]),[p,setP]=useState<PortfolioPolicy>(()=>portfolioDefaults(String(primary(version).currency))),[other,setOther]=useState(''),[retain,setRetain]=useState(false);
  const change=(i:number,d:LegDraft)=>{setLegs(xs=>xs.map((x,j)=>j===i?d:x));setRetain(false);};const update=(patch:Partial<PortfolioPolicy>)=>{setP(x=>({...x,...patch}));setRetain(false);};
  const ready=!blocked&&legs.every(l=>l.source==='synthetic'||l.file!==null&&l.rights&&l.file.size<=1000000);
@@ -39,7 +40,7 @@ export function CapitalPanel({version,blocked,others,readFile,run,loadOther,subm
  <p className="sl-help">Per più fonti manuali dichiara lo stesso intervallo. Il file deve avere lo schema multistream già normalizzato dalla prova avanzata. Il rischio monetario allo stop è una stima: gap, costi e liquidità possono peggiorare l’esito.</p>
  <button type="button" disabled={!ready} onClick={()=>run(()=>execute(false))}>Simula capitale senza salvare</button>
  {legs.length===1&&<><label className="sl-check"><input type="checkbox" checked={retain} onChange={e=>setRetain(e.target.checked)}/>Confermo di avere diritto a conservare i risultati derivati e voglio registrare questo test (non le barre/quote raw).</label><button type="button" disabled={!ready||!retain} onClick={()=>run(()=>execute(true))}>Simula e registra risultato di capitale</button></>}
- </fieldset></section>;
+ </fieldset>{research&&legs.length===1&&<StudyPanel version={version} legPolicy={legs[0].policy} portfolioPolicy={p} source={legs[0].source} file={legs[0].file} rights={legs[0].rights} blocked={blocked} compareVersions={compareVersions} run={run} readFile={readFile} request={research}/>}</section>;
 }
 const val=(x:unknown)=>x===null||x===undefined?'non disponibile':String(x);
 export function CapitalSummary({data}:{data:Obj}){

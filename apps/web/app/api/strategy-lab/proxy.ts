@@ -132,7 +132,7 @@ function routePolicy(method: string, segments: readonly string[]): RoutePolicy |
     if (method === 'GET' && action === 'versions') return {query: 'version', idempotency: false};
     if (method === 'GET' && action === 'runs') return {query: 'cursor', idempotency: false};
     if (method === 'GET' && action === 'quant-status') return {query:'none',idempotency:false};
-    if (method === 'POST' && ['market-preview','import-validate','archive','capital-preview'].includes(action)) return {query:'none',idempotency:false};
+    if (method === 'POST' && ['market-preview','import-validate','archive','capital-preview','research-preview'].includes(action)) return {query:'none',idempotency:false};
     if (method === 'POST' && ['versions','promotions','backtests','capital-backtest','quant-fixture','quant-import','quant-provider-import'].includes(action)) {
       return {query: 'none', idempotency: action !== 'promotions'};
     }

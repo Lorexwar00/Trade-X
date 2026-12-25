@@ -328,3 +328,7 @@ test('G06 scanner/news preview owner session and csrf; exact non-persisting POST
  assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'x-csrf-token':'wrong'},body:'{}'}),parts,settings,expectNoSend)).status,403);
  }
 });
+
+test('G07 exact research-preview owner-scoped POST, no persistence key',async()=>{
+ const parts=['strategies',uuid,'research-preview'];assert.equal((await proxyStrategyRequest(request(parts),parts,settings,expectNoSend)).status,404);const res=await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body:'{}'}),parts,settings,async(url,up)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));assert.equal(up.headers.get('idempotency-key'),null);return json(200,{}, {persisted:false});});assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,[generationHeader]:'B'.repeat(43)},body:'{}'}),parts,settings,expectNoSend)).status,409);assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'x-csrf-token':'wrong'},body:'{}'}),parts,settings,expectNoSend)).status,403);
+});

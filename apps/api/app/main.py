@@ -603,7 +603,7 @@ def source_registry_route(principal:AuthenticatedPrincipal=Depends(require_princ
     from app.strategy_lab.markets import MARKETS,INSTRUMENTS
     from app.strategy_lab.source_rights import source_policy_status
     from app.strategy_lab.provider_preview import provider_status
-    data={'research_preview':{'screening':True,'news_context':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
+    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
           'instruments':[{'instrument_id':x.instrument_id,'mic':x.mic,'symbol':x.symbol,'currency':x.currency,'tick_size':str(x.tick_size),'lot_size':str(x.lot_size),'synthetic':True} for x in INSTRUMENTS.values()]}
     return JSONResponse(content=data,headers={'Cache-Control':'no-store'})
 
@@ -1043,6 +1043,32 @@ def portfolio_preview_route(body:dict[str,Any],request:Request,principal:Authent
     except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
     except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Portfolio non valido: controlla versioni, calendari, dati e valuta comune.',rid)
     return JSONResponse(content={'manifest':manifest,'result':result,'provenance':provenance,'persisted':False},headers={'Cache-Control':'no-store'})
+
+
+@api.post('/api/v1/me/strategies/{strategy_id}/research-preview',include_in_schema=False)
+def research_preview_route(strategy_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from time import monotonic
+    from app.strategy_lab.research_study import research_study,StudyCancelled
+    from app.strategy_lab.advanced_contract import _timestamp
+    from app.strategy_lab.persistence import _check_json_input_size
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        _check_json_input_size(body)
+        if set(body)!={'version_ids','dataset','leg_policy','portfolio_policy','config'} or type(body['version_ids']) is not list or not 1<=len(body['version_ids'])<=8 or any(type(x) is not str for x in body['version_ids']):raise ValueError('explicit bounded immutable version list required')
+        ids=[UUID(x) for x in body['version_ids']]
+        if len(set(ids))!=len(ids):raise ValueError('duplicate immutable version')
+        if body['dataset'] is not None and (type(body['dataset']) is not dict or _timestamp(body['dataset']['requested_end'])>datetime.now(timezone.utc)):raise ValueError('historical caller window required')
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una ricerca è già in corso.',rid)
+        try:
+            _capital_preview_strategy(principal,strategy_id)
+            versions=[_capital_version(principal,strategy_id,vid) for vid in ids]
+            deadline=monotonic()+20
+            result=research_study(versions,body['dataset'],body['leg_policy'],body['portfolio_policy'],body['config'],cancelled=lambda:monotonic()>=deadline)
+        finally:_QUANT_FIXTURE_GATE.release()
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except StudyCancelled:return _error(408,'research_cancelled','Limite temporale della ricerca raggiunto; riduci finestre o candidati. Nessun risultato salvato.',rid)
+    except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Studio non valido: controlla versioni comparabili, fonte/diritti, calendario, finestre, costi e limiti.',rid)
+    return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
 
 
 @api.post('/api/v1/me/strategies/screen-preview',include_in_schema=False)

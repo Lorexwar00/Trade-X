@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import {useEffect, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
-import {SESSION_GENERATION_HEADER, StrategySessionGate} from './session-gate';
+import {SESSION_GENERATION_HEADER, StrategySessionGate, isTemporaryPreviewPath} from './session-gate';
 import {verifiedVersion, versionBacktestPolicy, cloneVersionDraft, type VerifiedVersion} from './version-policy';
 import {PIPELINE_RULE,readFamilies,templateDraft,hydratePipeline,compileDraft,validateDraft,readExport,makeExport,type Family,type PipelineDraft} from './builder-model';
 import {BuilderEditor,BuilderPreview,PipelineRunSummary} from './builder';
@@ -181,7 +181,7 @@ export default function StrategyLabClient() {
     if (!needsExplicitLoad.current) { setNotice(''); setError(''); }
   }
 
-  async function api(path: string, payload?: Obj, idempotent = false): Promise<Obj> {
+  async function api(path: string, payload?: Obj, idempotent = false, previewSignal?:AbortSignal): Promise<Obj> {
     const ticket = activeTicket();
     const expected = gate.marker;
     const headers: Record<string, string> = {accept: 'application/json'};
@@ -207,11 +207,12 @@ export default function StrategyLabClient() {
       }
     }
     assertCurrent(ticket);
-    const temporary=payload!==undefined&&(path===ROOT+'/validate'||path===ROOT+'/builder-preview'||path===ROOT+'/advanced-preview'||path===ROOT+'/calendar-preview'||path.endsWith('/import-validate')||path.endsWith('/market-preview'));
+    const temporary=payload!==undefined&&isTemporaryPreviewPath(path,ROOT);
+    if(previewSignal&&!temporary)throw new Error('Interruzione esplicita solo per anteprime transitorie.');
     if (payload !== undefined&&!temporary) uncertainWrite.current = true;
     let response: Response;
-    try { response = await fetch(path, {method: payload === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', body, headers, signal: ticket.signal}); }
-    catch { assertCurrent(ticket); throw new ApiFault(502, 'Connessione interrotta. Verifica l’esito della richiesta; non viene effettuato alcun reinvio automatico.'); }
+    try { response = await fetch(path, {method: payload === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', body, headers, signal: previewSignal?AbortSignal.any([ticket.signal,previewSignal]):ticket.signal}); }
+    catch { assertCurrent(ticket); throw new ApiFault(502, temporary?'Anteprima interrotta. Nessuna scrittura prevista e nessun reinvio automatico.':'Connessione interrotta. Verifica l’esito della richiesta; non viene effettuato alcun reinvio automatico.'); }
     assertCurrent(ticket);
     let data: unknown;
     try { data = await response.json(); }
@@ -471,6 +472,7 @@ export default function StrategyLabClient() {
     if(save){const saved=object((await api(`${ROOT}/${sid}/capital-backtest`,{...body,rights_to_store_results:true},true)).run);assertCurrent(ticket);if(saved.version_id!==versionId)throw new Error('Versione della simulazione incoerente.');verifyCapitalIdentity(saved);const savedId=id(saved.run_id);const history=page(await api(`${ROOT}/${sid}/runs`+query(null)),run,'cursor');assertCurrent(ticket);setRuns(history);setDetails({title:`Risultato capitale simulato ${savedId}`,data:saved});setNotice('Risultato di capitale simulato registrato; nessun ordine o dato raw conservato.');}
     else{const result=await api(`${ROOT}/${sid}/capital-preview`,body);assertCurrent(ticket);if(result.persisted!==false||result.version_id!==versionId)throw new Error('Risposta simulazione incoerente.');verifyCapitalIdentity(result);setDetails({title:'Simulazione di capitale · non salvata',data:result});}
   }
+  async function studyPreview(body:Obj,signal:AbortSignal){const ticket=activeTicket();if(!selected||selected.archived_at||!selectedVersionInfo||selectedVersionInfo.rule!==ADVANCED_RULE||!Array.isArray(body.version_ids)||body.version_ids[0]!==selectedVersionInfo.version_id)throw new Error('Versione di base non valida.');const result=await api(`${ROOT}/${selected.id}/research-preview`,body,false,signal);assertCurrent(ticket);if(signal.aborted)throw new Error('Anteprima interrotta.');const m=object(result.manifest);if(result.persisted!==false||result.as_observed!==false||result.promotion_performed!==false||m.base_version_id!==selectedVersionInfo.version_id||m.base_version_hash!==selectedVersionInfo.content_hash)throw new Error('Risposta studio non coerente.');return result;}
   async function researchPreview(kind:'screen-preview'|'news-preview',body:Obj){const ticket=activeTicket();const result=await api(`${ROOT}/${kind}`,body);assertCurrent(ticket);return result;}
   async function downloadHistoricalPreview(){
     const ticket=activeTicket();
@@ -627,7 +629,7 @@ export default function StrategyLabClient() {
             </fieldset>
             {selectedVersion?.is_active?<p className="sl-help">Versione già attiva.</p>:!promotionReason.trim()?<p className="sl-help">Per attivare una versione, selezionala e indica il motivo.</p>:null}
           </section>
-          {selectedVersionInfo?.rule===ADVANCED_RULE&&selectedVersionInfo.version_id===versionId&&families.find(f=>f.rule===ADVANCED_RULE)?.advanced_catalog?.capital_simulation_available===true&&<CapitalPanel key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} others={strategies.items} run={work=>void action(work)} readFile={readLocalFile} loadOther={loadCapitalOther} submit={executeCapital}/>}
+          {selectedVersionInfo?.rule===ADVANCED_RULE&&selectedVersionInfo.version_id===versionId&&families.find(f=>f.rule===ADVANCED_RULE)?.advanced_catalog?.capital_simulation_available===true&&<CapitalPanel key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} others={strategies.items} run={work=>void action(work)} readFile={readLocalFile} loadOther={loadCapitalOther} submit={executeCapital} research={sourceInfo&&object(sourceInfo.research_preview??{}).chronological_study===true?studyPreview:undefined} compareVersions={versions.items.map(v=>({id:v.version_id,label:`v${v.version_number} · ${v.content_hash.slice(0,12)}`}))}/>}
           {selectedVersionInfo?.rule===PIPELINE_RULE&&selectedVersionInfo.version_id===versionId&&<HistoricalWizard key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} run={work=>void action(work)} readFile={readLocalFile} validate={dataset=>api(`${ROOT}/${selected.id}/import-validate`,{version_id:versionId,dataset})} save={executePipelineBacktest}/>}
           <section className="sl-panel" aria-labelledby="sl-quant-title">
             <h2 id="sl-quant-title">Motore quantitativo · L1 + residuo</h2>
