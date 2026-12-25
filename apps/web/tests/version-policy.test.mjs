@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {verifiedVersion,versionBacktestPolicy,cloneVersionDraft} from '../app/strategy-lab/version-policy.ts';
+import {makeArchiveIntent,archiveRequest} from '../app/strategy-lab/archive-intent.ts';
 const id='22222222-2222-4222-8222-222222222222';
 const expected={version_id:'33333333-3333-4333-8333-333333333333',version_number:1,content_hash:'a'.repeat(64)};
 function detail(rule='breakout_20_closes',engine='historical-engine'){
@@ -32,4 +33,15 @@ test('clone uses exact immutable parameters with current canonical engine, prese
   for(const [rule,engine] of [['quant_l1_residual_v1','quant-research-v1'],['filter_pipeline_v1','filter-pipeline-v1']]){
     assert.equal(cloneVersionDraft(verifiedVersion(detail(rule,engine),id,expected)).engineVersion,engine);
   }
+});
+
+test('archive intent pins owner generation, selected strategy, state and revision; no automatic replay',()=>{
+  const generation='A'.repeat(43), target={id,revision:3,archived_at:null};
+  const intent=makeArchiveIntent(target,generation);assert.equal(Object.isFrozen(intent),true);
+  assert.deepEqual(archiveRequest(intent,target,generation),{expected_revision:3,archived:true});
+  for(const [selection,owner] of [[null,generation],[{...target,id:'other'},generation],[{...target,revision:4},generation],[{...target,archived_at:'timestamp'},generation],[target,'B'.repeat(43)],[target,null]])assert.throws(()=>archiveRequest(intent,selection,owner),/scaduta/);
+  assert.throws(()=>makeArchiveIntent(target,null));assert.throws(()=>makeArchiveIntent({...target,revision:0},generation));
+  const archived={...target,revision:4,archived_at:'timestamp'},restore=makeArchiveIntent(archived,generation);
+  assert.deepEqual(archiveRequest(restore,archived,generation),{expected_revision:4,archived:false});
+  assert.throws(()=>archiveRequest(restore,{...archived,archived_at:null},generation));
 });

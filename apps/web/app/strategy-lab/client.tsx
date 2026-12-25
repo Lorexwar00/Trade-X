@@ -8,6 +8,7 @@ import {verifiedVersion, versionBacktestPolicy, cloneVersionDraft, type Verified
 import {PIPELINE_RULE,readFamilies,templateDraft,hydratePipeline,compileDraft,validateDraft,readExport,makeExport,type Family,type PipelineDraft} from './builder-model';
 import {BuilderEditor,BuilderPreview,PipelineRunSummary} from './builder';
 import {HistoricalWizard} from './historical-wizard';
+import {makeArchiveIntent, archiveRequest, type ArchiveIntent} from './archive-intent';
 
 type Obj = Record<string, unknown>;
 type Strategy = {id: string; name: string; revision: number; active_version_id: string | null; archived_at:string|null};
@@ -93,6 +94,8 @@ export default function StrategyLabClient() {
   const needsExplicitLoad = useRef(false);
   const uncertainWrite = useRef(false);
   const verifyPrevious = useRef(false);
+  const archiveAttempt = useRef<ArchiveIntent|null>(null);
+  const [archiveIntent,setArchiveIntent] = useState<ArchiveIntent|null>(null);
   const [sessionVisible, setSessionVisible] = useState(false);
   const [transitionWarning, setTransitionWarning] = useState(false);
   // Keep the exact idempotency key for an ambiguous transport failure, never in persistent storage.
@@ -134,6 +137,7 @@ export default function StrategyLabClient() {
 
   function resetPending() { pending.current = null; setHasPending(false); }
   function clearSelection() {
+    setArchiveIntent(null);
     setSelected(null); setVersions({items: [], next: null}); setRuns({items: [], next: null});
     setVersionId(''); setSelectedVersionInfo(null); setCloneBase(null); setDetails(null); setQuantStatus(null); setQuantImportInput(''); setQuantImportRights(false); setProviderImportInput(''); setPreviewKind('stock_bars'); setPreviewStart(''); setPreviewEnd('');
   }
@@ -146,7 +150,8 @@ export default function StrategyLabClient() {
     if (!gate.isCurrent(ticket)) throw new Error('Operazione interrotta.');
   }
   function clearOwnerData(message: string) {
-    const previousMayHaveWritten = pending.current !== null || uncertainWrite.current;
+    const previousMayHaveWritten = pending.current !== null || uncertainWrite.current || archiveAttempt.current !== null;
+    archiveAttempt.current=null;
     gate.interrupt(true); needsExplicitLoad.current = true;
     csrf.current = null; setCanWrite(false); setSessionVisible(false); setBusy(false);
     setLoaded(false); setStrategies({items: [], next: null}); clearSelection(); resetPending();
@@ -156,7 +161,14 @@ export default function StrategyLabClient() {
     uncertainWrite.current = false;
     if (previousMayHaveWritten) { verifyPrevious.current = true; setTransitionWarning(true); }
   }
+  function requireArchiveVerification() {
+    // Never let an interrupted archive transition leave a stale selected row.
+    // Re-read is allowed; another write requires explicit operator verification.
+    verifyPrevious.current=true;setTransitionWarning(true);uncertainWrite.current=false;clearSelection();
+  }
   function shieldOwnerData() {
+    setArchiveIntent(null);
+    if(archiveAttempt.current){archiveAttempt.current=null;requireArchiveVerification();}
     // Hide and stop prior operations immediately on visibility/focus changes.
     // Drafts stay in memory ONLY until the old marker is revalidated; a
     // mismatch clears them all, without retrying or leaking them to the new owner.
@@ -265,7 +277,7 @@ export default function StrategyLabClient() {
     if(initial) await chooseVersion(row.id,initial);
   }
   async function chooseVersion(strategyId:string,item:Version) {
-    const ticket=activeTicket();setVersionId(item.version_id);setSelectedVersionInfo(null);setCloneBase(null);setBuilderPreview(null);setLintFeedback('');setDetails(null);setBacktestInput('');
+    const ticket=activeTicket();setArchiveIntent(null);setVersionId(item.version_id);setSelectedVersionInfo(null);setCloneBase(null);setBuilderPreview(null);setLintFeedback('');setDetails(null);setBacktestInput('');
     const raw=(await api(`${ROOT}/${strategyId}/versions/${item.version_id}`)).version;
     assertCurrent(ticket);const v=verifiedVersion(raw,strategyId,item);setSelectedVersionInfo(v);
     // Selecting an immutable version hydrates its fields exactly; appending
@@ -364,7 +376,28 @@ export default function StrategyLabClient() {
     setNotice('Versione salvata. Nessuna nuova versione viene attivata automaticamente.');
     await refreshList(); assertCurrent(ticket); await selectStrategy(saved.id); assertCurrent(ticket);
   }
-  async function archiveSelected(archived:boolean){const ticket=activeTicket();if(!selected)throw new Error('Seleziona una strategia.');const strategyId=selected.id;const saved=strategy((await api(`${ROOT}/${strategyId}/archive`,{expected_revision:selected.revision,archived})).strategy);assertCurrent(ticket);if(saved.id!==strategyId||(saved.archived_at!==null)!==archived)throw new Error('Risposta archiviazione incoerente.');setShowArchived(archived);await refreshList();assertCurrent(ticket);await selectStrategy(strategyId);setNotice(archived?'Strategia archiviata: versioni e test rimangono leggibili; ripristina per nuove attività.':'Strategia ripristinata; versioni e storico invariati.');}
+  function prepareArchive() {
+    if(!selected||!sessionVisible||!canWrite||busy||transitionWarning||hasPending||!csrf.current||!gate.marker)return;
+    setArchiveIntent(makeArchiveIntent(selected,gate.marker));
+  }
+  async function archiveSelected(intent:ArchiveIntent) {
+    const ticket=activeTicket();setArchiveIntent(null);
+    const payload=archiveRequest(intent,selected,gate.marker);
+    if(!sessionVisible||!canWrite||verifyPrevious.current||pending.current!==null||!csrf.current)throw new Error('La conferma non appartiene più a una sessione scrivibile.');
+    archiveAttempt.current=intent;
+    try {
+      const response=await api(`${ROOT}/${intent.strategyId}/archive`,payload);
+      const saved=strategy(response.strategy);assertCurrent(ticket);
+      if(saved.id!==intent.strategyId||saved.revision!==intent.revision+1||(saved.archived_at!==null)!==intent.archived)throw new Error('Risposta archiviazione incoerente.');
+      setShowArchived(intent.archived);await refreshList();assertCurrent(ticket);await selectStrategy(intent.strategyId);assertCurrent(ticket);
+      setNotice(intent.archived?'Strategia archiviata: versioni e test rimangono leggibili; ripristina per nuove attività.':'Strategia ripristinata; versioni e storico invariati.');
+    } catch (e) {
+      // A failed write, stale CAS or incomplete refresh must be reconciled by
+      // an explicit read; no replay, no stale selection, no further writes.
+      if(gate.isCurrent(ticket))requireArchiveVerification();
+      throw e;
+    } finally {if(archiveAttempt.current===intent)archiveAttempt.current=null;}
+  }
   async function promote() {
     const ticket = activeTicket();
     if (!selected || selected.archived_at || !versionId || !selectedVersionInfo || selectedVersionInfo.version_id!==versionId || !promotionReason.trim()) throw new Error('Seleziona e verifica una versione e indica una motivazione.');
@@ -536,7 +569,12 @@ export default function StrategyLabClient() {
         {selected && <>
           <section className="sl-panel">
             <h2>{selected.name}</h2><p>Revisione {selected.revision} · {selected.archived_at?'Archiviata · ultima versione attiva conservata:':'Versione attiva:'} {selected.active_version_id ?? 'nessuna'}</p>
-            <button type="button" disabled={Boolean(writeBlock)||hasPending} onClick={()=>{const archived=selected.archived_at===null;if(window.confirm(archived?'Archiviare la strategia senza cancellare versioni e test?':'Ripristinare questa strategia?'))void action(()=>archiveSelected(archived));}}>{selected.archived_at?'Ripristina strategia':'Archivia strategia'}</button>
+            <button type="button" disabled={Boolean(writeBlock)||hasPending||archiveIntent!==null} onClick={prepareArchive}>{selected.archived_at?'Ripristina strategia':'Archivia strategia'}</button>
+            {archiveIntent&&<div className="sl-panel" role="group" aria-labelledby="sl-archive-confirm-title" onKeyDown={e=>{if(e.key==='Escape')setArchiveIntent(null);}}>
+              <p id="sl-archive-confirm-title" role="status">{archiveIntent.archived?'Archiviare la strategia senza cancellare versioni e test?':'Ripristinare questa strategia?'}</p>
+              <div className="sl-actions"><button type="button" disabled={Boolean(writeBlock)||hasPending} onClick={()=>void action(()=>archiveSelected(archiveIntent))}>{archiveIntent.archived?'Conferma archiviazione':'Conferma ripristino'}</button>
+                <button type="button" onClick={()=>setArchiveIntent(null)}>Annulla conferma</button></div>
+            </div>}
             {selected.archived_at&&<p className="sl-help" role="status">Questa strategia non può avviare nuove analisi o versioni; lo storico resta accessibile. Puoi copiarne la configurazione in una nuova strategia.</p>}
             <h3>Versioni immutabili</h3>
             {!versions.items.length && <p>Nessuna versione disponibile.</p>}
