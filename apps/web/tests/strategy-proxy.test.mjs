@@ -319,3 +319,12 @@ test('G05 capital/portfolio proxy exact scoped routes and retention-only idempot
   assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...headers,'x-csrf-token':'wrong'},body:'{}'}),parts,settings,expectNoSend)).status,403);
  }
 });
+
+test('G06 scanner/news preview owner session and csrf; exact non-persisting POST routes',async()=>{
+ for(const leaf of ['screen-preview','news-preview']){
+ const parts=['strategies',leaf];assert.equal((await proxyStrategyRequest(request(parts),parts,settings,expectNoSend)).status,404);
+ const res=await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body:'{}'}),parts,settings,async(url,init)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));assert.equal(init.headers.get('idempotency-key'),null);return json(200,{}, {persisted:false});});assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+ assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,[generationHeader]:'B'.repeat(43)},body:'{}'}),parts,settings,expectNoSend)).status,409);
+ assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'x-csrf-token':'wrong'},body:'{}'}),parts,settings,expectNoSend)).status,403);
+ }
+});

@@ -603,7 +603,7 @@ def source_registry_route(principal:AuthenticatedPrincipal=Depends(require_princ
     from app.strategy_lab.markets import MARKETS,INSTRUMENTS
     from app.strategy_lab.source_rights import source_policy_status
     from app.strategy_lab.provider_preview import provider_status
-    data={'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
+    data={'research_preview':{'screening':True,'news_context':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
           'instruments':[{'instrument_id':x.instrument_id,'mic':x.mic,'symbol':x.symbol,'currency':x.currency,'tick_size':str(x.tick_size),'lot_size':str(x.lot_size),'synthetic':True} for x in INSTRUMENTS.values()]}
     return JSONResponse(content=data,headers={'Cache-Control':'no-store'})
 
@@ -1043,6 +1043,67 @@ def portfolio_preview_route(body:dict[str,Any],request:Request,principal:Authent
     except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
     except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Portfolio non valido: controlla versioni, calendari, dati e valuta comune.',rid)
     return JSONResponse(content={'manifest':manifest,'result':result,'provenance':provenance,'persisted':False},headers={'Cache-Control':'no-store'})
+
+
+@api.post('/api/v1/me/strategies/screen-preview',include_in_schema=False)
+def screen_preview_route(body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.screening import parse_universe,resolve_universe,parse_filters,parse_screen_data,screen,synthetic_screen
+    from app.strategy_lab.advanced_contract import _timestamp
+    from app.strategy_lab.persistence import _check_json_input_size
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        _check_json_input_size(body)
+        if set(body)!={'mode','as_of','versions','filters','universe','datasets'} or body['mode'] not in ('synthetic','caller_declared') or type(body['versions']) is not list or not 1<=len(body['versions'])<=8 or type(body['datasets']) is not list or len(body['datasets'])>64:raise ValueError('bounded exact screening request')
+        cut=_timestamp(body['as_of']);filters=parse_filters(body['filters']);selectors=[];seen=set()
+        if body['mode']=='caller_declared' and cut>datetime.now(timezone.utc):raise ValueError('caller historical cutoff cannot be future')
+        for item in body['versions']:
+            if type(item) is not dict or set(item)!={'strategy_id','version_id'} or any(type(item[k]) is not str for k in item):raise ValueError('explicit owner version selectors required')
+            sid,vid=UUID(item['strategy_id']),UUID(item['version_id'])
+            if sid in seen:raise ValueError('one version per strategy')
+            seen.add(sid);selectors.append((sid,vid))
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una ricerca è già in corso.',rid)
+        try:
+            for sid,_ in selectors:_capital_preview_strategy(principal,sid)
+            versions=[_capital_version(principal,sid,vid) for sid,vid in selectors]
+            if body['mode']=='synthetic':
+                if body['universe'] is not None or body['datasets']:raise ValueError('server fixture accepts no caller evidence')
+                result=synthetic_screen(versions,filters,as_of=cut)
+            else:
+                universe=parse_universe(body['universe']);members,_,_=resolve_universe(universe,cut);known={v.version_id:v for v in versions};datasets=[];keys=set();row_count=0
+                for item in body['datasets']:
+                    if type(item) is not dict or type(item.get('instrument_id')) is not str or type(item.get('version_id')) is not str:raise ValueError('explicit dataset scope')
+                    key=(item['instrument_id'],item['version_id'])
+                    if key in keys or key[0] not in members or key[1] not in known:raise ValueError('duplicate or unavailable dataset scope')
+                    keys.add(key);d=parse_screen_data(item,known[key[1]],members[key[0]]);row_count+=sum(len(s.bars)+len(s.quotes) for s in d.evidence.streams)
+                    if row_count>5000:raise ValueError('aggregate row cap')
+                    datasets.append(d)
+                result=screen(universe,versions,datasets,filters,as_of=cut)
+        finally:_QUANT_FIXTURE_GATE.release()
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Scanner non valido: controlla versioni, universo, fonte, diritti, calendario e limiti.',rid)
+    return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
+
+
+@api.post('/api/v1/me/strategies/news-preview',include_in_schema=False)
+def news_preview_route(body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.news_context import parse_news_filters,caller_news,synthetic_news
+    from app.strategy_lab.advanced_contract import _timestamp
+    from app.strategy_lab.persistence import _check_json_input_size
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        _check_json_input_size(body)
+        if set(body)!={'mode','as_of','filters','package'} or body['mode'] not in ('synthetic','caller_declared'):raise ValueError('exact news metadata request')
+        cut=_timestamp(body['as_of']);filters=parse_news_filters(body['filters'])
+        if body['mode']=='caller_declared' and cut>datetime.now(timezone.utc):raise ValueError('caller historical cutoff cannot be future')
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una ricerca è già in corso.',rid)
+        try:
+            if body['mode']=='synthetic':
+                if body['package'] is not None:raise ValueError('server fixture accepts no caller metadata')
+                result=synthetic_news(filters,cut)
+            else:result=caller_news(body['package'],filters,cut)
+        finally:_QUANT_FIXTURE_GATE.release()
+    except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','News o calendario macro non validi: verifica fonti, metadati, scope e limiti.',rid)
+    return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
 
 
 def _quant_provider_status(config=None) -> dict[str,object]:

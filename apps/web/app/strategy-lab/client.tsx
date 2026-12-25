@@ -11,6 +11,7 @@ import {HistoricalWizard} from './historical-wizard';
 import {ADVANCED_RULE,advancedTemplate,hydrateAdvanced,validateAdvanced,compileAdvanced,type AdvancedDraft} from './advanced-builder-model';
 import {AdvancedBuilder,AdvancedPreview} from './advanced-builder';
 import {CapitalPanel,CapitalSummary} from './capital-panel';
+import {ResearchPanel} from './research-panel';
 import {makeArchiveIntent, archiveRequest, type ArchiveIntent} from './archive-intent';
 
 type Obj = Record<string, unknown>;
@@ -470,6 +471,7 @@ export default function StrategyLabClient() {
     if(save){const saved=object((await api(`${ROOT}/${sid}/capital-backtest`,{...body,rights_to_store_results:true},true)).run);assertCurrent(ticket);if(saved.version_id!==versionId)throw new Error('Versione della simulazione incoerente.');verifyCapitalIdentity(saved);const savedId=id(saved.run_id);const history=page(await api(`${ROOT}/${sid}/runs`+query(null)),run,'cursor');assertCurrent(ticket);setRuns(history);setDetails({title:`Risultato capitale simulato ${savedId}`,data:saved});setNotice('Risultato di capitale simulato registrato; nessun ordine o dato raw conservato.');}
     else{const result=await api(`${ROOT}/${sid}/capital-preview`,body);assertCurrent(ticket);if(result.persisted!==false||result.version_id!==versionId)throw new Error('Risposta simulazione incoerente.');verifyCapitalIdentity(result);setDetails({title:'Simulazione di capitale · non salvata',data:result});}
   }
+  async function researchPreview(kind:'screen-preview'|'news-preview',body:Obj){const ticket=activeTicket();const result=await api(`${ROOT}/${kind}`,body);assertCurrent(ticket);return result;}
   async function downloadHistoricalPreview(){
     const ticket=activeTicket();
     if(!selected||!versionId||selected.active_version_id!==versionId||!quantStatus)throw new Error('Attiva prima una versione quantitativa.');
@@ -594,6 +596,7 @@ export default function StrategyLabClient() {
           </section>
         </div>
         {sourceInfo&&<section className="sl-panel"><h2>Fonti e disponibilità dati</h2><p>Calendari, mapping e strumenti di esempio sono fixture, non una conferma di copertura reale. Accesso privato alle sole anteprime già autorizzate; raccolta continua e persistenza provider non abilitate.</p><details><summary>Stato tecnico delle fonti</summary><pre className="sl-json">{JSON.stringify(sourceInfo,null,2)}</pre></details></section>}
+        {sourceInfo&&object(sourceInfo.research_preview??{}).screening===true&&<ResearchPanel strategies={strategies.items} selected={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} readFile={readLocalFile} request={researchPreview}/>}
         {selected && <>
           <section className="sl-panel">
             <h2>{selected.name}</h2><p>Revisione {selected.revision} · {selected.archived_at?'Archiviata · ultima versione attiva conservata:':'Versione attiva:'} {selected.active_version_id ?? 'nessuna'}</p>

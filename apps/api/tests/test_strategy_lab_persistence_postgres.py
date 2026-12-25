@@ -330,6 +330,18 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         status,_,raw=self.request('POST',path+'/capital-backtest',principal=self.principal(),body=retained,headers={'Idempotency-Key':key});self.assertEqual(status,200,raw);self.assertEqual(response_json(raw)['run']['run_id'],rid)
         self.assertEqual(self.request('POST',path+'/capital-backtest',principal=self.principal(),body=retained,headers={'Idempotency-Key':str(uuid4())})[0],409)
 
+    def test_scanner_news_real_postgres_owner_archive_no_runs(self):
+        from test_strategy_lab_advanced_bridge import simple_spec
+        from test_strategy_lab_screening_bridge import SCREEN,NEWS
+        path='/api/v1/me/strategies';status,_,raw=self.request('POST',path,principal=self.principal(),body={'name':'G06 PG fixture','version':simple_spec()},headers={'Idempotency-Key':str(uuid4())})
+        self.assertEqual(status,201,raw);row=response_json(raw)['strategy'];sid=row['id'];vid=row['versions'][0]['id'];p={**SCREEN,'versions':[{'strategy_id':sid,'version_id':vid}]}
+        status,headers,raw=self.request('POST',path+'/screen-preview',principal=self.principal(),body=p);self.assertEqual(status,200,raw);self.assertFalse(response_json(raw)['persisted']);self.assertEqual(headers['cache-control'],'no-store');self.assertTrue(all(r['version_id']==vid for r in response_json(raw)['rows']))
+        self.assertEqual(self.request('POST',path+'/screen-preview',principal=self.principal(1),body=p)[0],404)
+        self.assertEqual(self.request('POST',path+'/news-preview',principal=self.principal(),body=NEWS)[0],200)
+        self.assertEqual(self.request('POST',path+'/'+sid+'/archive',principal=self.principal(),body={'expected_revision':1,'archived':True})[0],200)
+        self.assertEqual(self.request('POST',path+'/screen-preview',principal=self.principal(),body=p)[0],409)
+        with self.psycopg.connect(ADMIN_DSN) as conn:self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],0)
+
     def test_generated_coverage_roundtrip_real_postgres(self):
         # Actual G02 dry-run -> append-only historical run on the disposable
         # integration database. No provider data or production DSN.
