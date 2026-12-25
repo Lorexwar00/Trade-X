@@ -265,7 +265,7 @@ class OwnerPipelineRoutesTests(TestCase):
 
     def test_quant_provider_routes_reject_new_family_without_fetch_or_write(self):
         strategy=stored();body={'version_id':str(VERSION)};base=f'{PATH}/{STRATEGY}'
-        with patch('app.main._load_strategy',return_value=strategy),patch('app.main.save_strategy_run') as save,patch('app.strategy_lab.provider_preview.bounded_provider_preview') as fetch:
+        with patch('app.main._load_strategy_active_only',return_value=strategy),patch('app.main.save_strategy_run') as save,patch('app.strategy_lab.provider_preview.bounded_provider_preview') as fetch:
             self.assertEqual(post(base+'/quant-fixture',body)[0],409)
             self.assertEqual(post(base+'/market-preview',{**body,'kind':'stock_bars','start':'2026-01-05T15:00:00Z','end':'2026-01-05T15:01:00Z'})[0],409)
             self.assertEqual(post(base+'/quant-import',{**body,'dataset':{}})[0],409)

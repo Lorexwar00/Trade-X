@@ -351,7 +351,8 @@ def _matches(f: FilterSpec, current: D, previous: D | None) -> bool:
 
 def evaluate_pipeline(spec: PipelineSpec, bars: Sequence[Bar], *, as_of: datetime,
                       expected_bar_end: datetime,
-                      scheduled_gap: Callable[[datetime, datetime], bool] | None = None) -> PipelineTrace:
+                      scheduled_gap: Callable[[datetime, datetime], bool] | None = None,
+                      metric_cache=None,cache_scope=None) -> PipelineTrace:
     """Evaluate ordered groups at one pinned instant, with three-valued logic.
 
     ALL fails on any known false; ANY passes on any known true. Otherwise an
@@ -372,11 +373,17 @@ def evaluate_pipeline(spec: PipelineSpec, bars: Sequence[Bar], *, as_of: datetim
     if expected_end > cutoff:
         raise ValueError('future decision bar')
     current = _series(bars, spec, cutoff, expected_end, scheduled_gap)
+    if metric_cache is not None:
+        from app.strategy_lab.resource_budget import ScopedMetricCache,CacheScope,MetricKey
+        if type(metric_cache) is not ScopedMetricCache or type(cache_scope) is not CacheScope or cache_scope.symbol!=spec.symbol or cache_scope.interval!=spec.interval_seconds or cache_scope.formula!='filter-pipeline-v1':
+            raise ValueError('request cache scope differs from pipeline')
+    elif cache_scope is not None:raise ValueError('cache scope without cache')
     prior: _Series | None = None
+    prior_cutoff: datetime | None = None
     cache: dict[tuple[Metric, int, bool], tuple[D | None, str | None]] = {}
 
     def value_for(f: FilterSpec, previous: bool) -> tuple[D | None, str | None]:
-        nonlocal prior
+        nonlocal prior,prior_cutoff
         key = (f.metric, f.period, previous)
         if key not in cache:
             source = current
@@ -386,9 +393,14 @@ def evaluate_pipeline(spec: PipelineSpec, bars: Sequence[Bar], *, as_of: datetim
                         prior = _Series((), 0, 'previous_bar_unavailable')
                     else:
                         prev_end = current.rows[-2].bar_end
+                        prior_cutoff=prev_end
                         prior = _series(bars, spec, prev_end, prev_end, scheduled_gap)
                 source = prior
-            cache[key] = _metric(source, f.metric, f.period)
+            if metric_cache is not None and (not previous or prior_cutoff is not None):
+                key_cutoff=prior_cutoff if previous else cutoff
+                key_end=prior_cutoff if previous else expected_end
+                cache[key]=metric_cache.get_or_compute(cache_scope,MetricKey(f.metric.value,f.period,key_cutoff,key_end),lambda:_metric(source,f.metric,f.period))
+            else:cache[key] = _metric(source, f.metric, f.period)
         return cache[key]
 
     traces = []

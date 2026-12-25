@@ -268,6 +268,37 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT count(*) FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s",(sid,self.owners[0])).fetchone()[0],2)
         self.assertEqual(str(self.strategy_state(sid)[1]),second["id"])
 
+    def test_generated_coverage_roundtrip_real_postgres(self):
+        # Actual G02 dry-run -> append-only historical run on the disposable
+        # integration database. No provider data or production DSN.
+        from test_strategy_lab_filter_pipeline_bridge import version_input
+        from test_strategy_lab_data_contracts import payload
+        key=str(uuid4())
+        status,_,raw=self.request('POST','/api/v1/me/strategies',principal=self.principal(),
+             body={'name':'Coverage proof PG','version':version_input()},headers={'Idempotency-Key':key})
+        self.assertEqual(status,201,raw)
+        strategy=response_json(raw)['strategy'];sid=strategy['id'];vid=strategy['versions'][0]['id']
+        source=payload();source['rows']=[r for i,r in enumerate(source['rows']) if i not in (0,4)]
+        path=f'/api/v1/me/strategies/{sid}'
+        status,_,raw=self.request('POST',path+'/import-validate',principal=self.principal(),body={'version_id':vid,'dataset':source})
+        self.assertEqual(status,200,raw);dry=response_json(raw);self.assertTrue(dry['valid'])
+        proof=dry['dataset_manifest']['dataset_coverage'];self.assertEqual(proof['expected_decisions'],5)
+        self.assertEqual(proof['leading_missing_decisions'],1);self.assertEqual(proof['trailing_missing_decisions'],1)
+        body={'version_id':vid,**dry['backtest_input']};run_key=str(uuid4())
+        status,_,raw=self.request('POST',path+'/backtests',principal=self.principal(),body=body,headers={'Idempotency-Key':run_key})
+        self.assertEqual(status,201,raw);run=response_json(raw)['run']
+        for field in ('manifest','result','provenance'):
+            self.assertEqual(run[field]['dataset_coverage'],proof);self.assertNotIn('bars',run[field])
+        status,_,raw=self.request('GET',path+'/runs/'+run['run_id'],principal=self.principal())
+        self.assertEqual(status,200,raw);self.assertEqual(response_json(raw)['run']['manifest']['dataset_coverage'],proof)
+        self.assertEqual(self.request('GET',path+'/runs/'+run['run_id'],principal=self.principal(1))[0],404)
+        with self.psycopg.connect(ADMIN_DSN) as conn:
+            rows=conn.execute('SELECT manifest,result,provenance FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchall()
+            self.assertEqual(len(rows),1)
+            for column in rows[0]:self.assertEqual(column['dataset_coverage'],proof)
+        bad=copy.deepcopy(body);bad['manifest']['dataset_coverage']['expected_decisions']=0
+        self.assertEqual(self.request('POST',path+'/backtests',principal=self.principal(),body=bad,headers={'Idempotency-Key':str(uuid4())})[0],400)
+
     def test_anonymous_client_owner_and_untrusted_csrf_fail_closed(self):
         status, _headers, body = self.request(
             "POST",

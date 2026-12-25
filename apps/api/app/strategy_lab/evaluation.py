@@ -606,6 +606,7 @@ def evaluate_run(
     *,
     expected_next_open: Mapping[tuple[str, datetime], datetime] | None = None,
     active_version_id: str | None = None,
+    cache_scope=None,
 ) -> EvaluationResult:
     if not isinstance(manifest, RunManifest) or not isinstance(version, StrategyVersion):
         raise ValueError("manifest and version types are invalid")
@@ -653,6 +654,11 @@ def evaluate_run(
         per_decision = sum(2 if f.operator in (Operator.CROSS_UP, Operator.CROSS_DOWN) else 1 for stage in pipeline.stages for f in stage.filters)
         if not 1 <= decisions <= MAX_RUN_DECISIONS or len(known_bars) * decisions * per_decision > MAX_RUN_WORK:
             raise ValueError("pipeline backtest decision/work limit; partition the window")
+    metric_cache=None
+    if cache_scope is not None:
+        from app.strategy_lab.resource_budget import ScopedMetricCache
+        if pipeline is None:raise ValueError('request cache only supports pipeline')
+        metric_cache=ScopedMetricCache(cache_scope)
     params = {} if pipeline is not None else _version_params(version)
     allowed_gaps = {
         (gap.symbol, gap.previous_bar_end, gap.next_bar_start)
@@ -708,7 +714,7 @@ def evaluate_run(
             if pipeline is not None:
                 filter_traces.append(evaluate_pipeline(pipeline, by_symbol[decision_bar.symbol],
                     as_of=decision_time, expected_bar_end=decision_bar.bar_end,
-                    scheduled_gap=gap_for(decision_bar.symbol)))
+                    scheduled_gap=gap_for(decision_bar.symbol),metric_cache=metric_cache,cache_scope=cache_scope))
             continue
         if busy_until.get(
             decision_bar.symbol, datetime.min.replace(tzinfo=timezone.utc)
@@ -721,7 +727,7 @@ def evaluate_run(
         try:
             if pipeline is not None:
                 trace = evaluate_pipeline(pipeline, by_symbol[decision_bar.symbol],
-                    as_of=decision_time, expected_bar_end=decision_bar.bar_end, scheduled_gap=symbol_gaps)
+                    as_of=decision_time, expected_bar_end=decision_bar.bar_end, scheduled_gap=symbol_gaps,metric_cache=metric_cache,cache_scope=cache_scope)
                 filter_traces.append(trace)
                 signal = Signal(decision_bar.symbol,version.rule,decision_time,decision_bar.bar_end,
                                 (("pipeline_verdict","pass"),)) if trace.verdict is Verdict.PASS else None

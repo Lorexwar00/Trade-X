@@ -243,7 +243,21 @@ def evaluate_backtest(
     manifest_input: Mapping[str, Any],
     bars_input: list[Mapping[str, Any]],
     cost_input: Mapping[str, Any],
+    *,owner_id=None,
 ) -> tuple[RunManifest, CostModel, object]:
+    manifest,cost,result,_source=evaluate_backtest_with_source(version,manifest_input,bars_input,cost_input,owner_id=owner_id)
+    return manifest,cost,result
+
+
+def evaluate_backtest_with_source(
+    version: StrategyVersion,
+    manifest_input: Mapping[str, Any],
+    bars_input: list[Mapping[str, Any]],
+    cost_input: Mapping[str, Any],
+    *,owner_id=None,
+) -> tuple[RunManifest, CostModel, object, dict|None]:
+    """Return evaluator-validated provenance for pipeline runs, never raw proof."""
+    source=None
     if version.rule is Rule.QUANT_L1_RESIDUAL: raise ValueError("use dedicated quantitative fixture/research endpoint")
     _check_json_input_size({"manifest": manifest_input, "bars": bars_input, "cost_model": cost_input})
     if type(bars_input) is not list or type(cost_input) is not dict or type(manifest_input) is not dict:
@@ -251,8 +265,8 @@ def evaluate_backtest(
     if version.rule is Rule.FILTER_PIPELINE_V1:
         from app.strategy_lab.filter_pipeline_version import (MAX_RUN_BARS, SIMULATION_SCHEMA,
             manual_source, parse_version_parameters, parse_simulation)
-        _, simulation = parse_version_parameters(dict(version.parameters))
-        manual_source(manifest_input, simulation)
+        pipeline, simulation = parse_version_parameters(dict(version.parameters))
+        source=manual_source(manifest_input, simulation)
         if len(bars_input)>MAX_RUN_BARS:
             raise ValueError("invalid bounded pipeline run inputs")
         declared = parse_simulation({'schema':SIMULATION_SCHEMA,'market':manifest_input.get('market'),
@@ -298,6 +312,10 @@ def evaluate_backtest(
         )
         for item in bars_input
     )
+    if version.rule is Rule.FILTER_PIPELINE_V1:
+        from app.strategy_lab.dataset_coverage import validate_optional_coverage
+        proof=validate_optional_coverage(dict(manifest_input),pipeline,bars,version.content_hash)
+        if proof is not None:source["dataset_coverage"]=proof
     gaps_raw = manifest_input.get("calendar_gaps", [])
     next_raw = manifest_input.get("expected_next_opens", [])
     revisions_raw = manifest_input.get("dataset_revisions", [])
@@ -345,8 +363,15 @@ def evaluate_backtest(
         expected_next_opens=expected_next,
         freeze_at=None,
     )
-    result = evaluate_run(manifest, version, bars, cost)
-    return manifest, cost, result
+    scope=None
+    if owner_id is not None and version.rule is Rule.FILTER_PIPELINE_V1:
+        from app.strategy_lab.resource_budget import CacheScope
+        # Request-local cache only, source revision binds snapshots and
+        # calendar claims; no reuse across owner, source or request.
+        scope=CacheScope(owner_id,manifest_input['source_kind'],content_digest({'dataset':manifest.dataset_snapshot_hash,'calendar':manifest.calendar_version,'gaps':manifest.calendar_gaps,'revisions':manifest.dataset_revisions}),
+                         'caller_asserted_results_only',version.engine_version,pipeline.symbol,pipeline.interval_seconds)
+    result = evaluate_run(manifest, version, bars, cost,cache_scope=scope)
+    return manifest, cost, result, source
 
 
 def backtest_request_hash(

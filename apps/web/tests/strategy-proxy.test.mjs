@@ -275,3 +275,18 @@ test('catalog and structural lint are exact owner-scoped endpoints without persi
   });
   assert.equal(tested.status,200);
 });
+
+test('data source registry, fixture calendar and import dryrun are explicit non-persisting endpoints', async () => {
+  const paths=[['strategies','data-sources'],['strategies','calendar-preview'],['strategies',uuid,'import-validate']];
+  for(const [index,parts] of paths.entries()){
+    const post=index!==0;
+    const init=post?{method:'POST',headers:csrfHeaders,body:'{}'}:{};
+    const response=await proxyStrategyRequest(request(parts,init),parts,settings,async(url,up)=>{
+      assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));
+      assert.equal(up.headers.get('idempotency-key'),null);return json();
+    });
+    assert.equal(response.status,200);
+    if(post)assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',body:'{}'}),parts,settings,expectNoSend)).status,403);
+    assert.equal((await proxyStrategyRequest(request(parts,{...init,query:'?q=1'}),parts,settings,expectNoSend)).status,400);
+  }
+});

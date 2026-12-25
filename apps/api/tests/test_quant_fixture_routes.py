@@ -71,7 +71,7 @@ class QuantRouteTests(unittest.TestCase):
     def test_status_owner_scoped_no_provider_keys_and_no_network(self):
         _,strategy=stored()
         self.assertEqual(request(app,'GET',PATH+'/quant-status')[0],401)
-        with patch('app.main._load_strategy',return_value=strategy),patch.dict('os.environ',{'TX_ALPACA_KEY_ID':'secret-fixture-id','TX_ALPACA_SECRET_KEY':'secret-fixture-key'}):
+        with patch('app.main._load_strategy_active_only',return_value=strategy),patch.dict('os.environ',{'TX_ALPACA_KEY_ID':'secret-fixture-id','TX_ALPACA_SECRET_KEY':'secret-fixture-key'}):
             status,headers,body=request(app,'GET',PATH+'/quant-status',principal=PRINCIPAL)
         self.assertEqual(status,200);self.assertEqual(headers['cache-control'],'no-store')
         data=response_json(body);self.assertTrue(data['fixture_available']);self.assertTrue(data['provider']['credentials_configured'])
@@ -92,7 +92,7 @@ class QuantRouteTests(unittest.TestCase):
         def save(*args):
             saved.append(args)
             return {'run_id':args[1],'manifest':args[7],'result':args[8],'provenance':args[9],'created_at':NOW,'replayed':len(saved)>1}
-        with patch('app.main._load_strategy',return_value=strategy),patch('app.main.save_strategy_run',side_effect=save),patch('app.strategy_lab.quant_fixture.FIXTURE_BASE_BARS',30):
+        with patch('app.main._load_strategy_active_only',return_value=strategy),patch('app.main.save_strategy_run',side_effect=save),patch('app.strategy_lab.quant_fixture.FIXTURE_BASE_BARS',30):
             status,headers,body=post()
             replay,_,replay_body=post()
         self.assertEqual((status,replay),(201,200));self.assertEqual(headers['cache-control'],'no-store')
@@ -107,10 +107,10 @@ class QuantRouteTests(unittest.TestCase):
 
     def test_active_version_change_rechecked_before_store(self):
         _,strategy=stored();changed={**strategy,'active_version_id':None}
-        with patch('app.main._load_strategy',side_effect=[strategy,changed]),patch('app.strategy_lab.quant_fixture.FIXTURE_BASE_BARS',25),patch('app.main.save_strategy_run') as store:
+        with patch('app.main._load_strategy_active_only',side_effect=[strategy,changed]),patch('app.strategy_lab.quant_fixture.FIXTURE_BASE_BARS',25),patch('app.main.save_strategy_run') as store:
             status,_,_=post()
         self.assertEqual(status,412);store.assert_not_called()
-        with patch('app.main._load_strategy',return_value=changed),patch('app.main.save_strategy_run') as store:
+        with patch('app.main._load_strategy_active_only',return_value=changed),patch('app.main.save_strategy_run') as store:
             self.assertEqual(post()[0],409);store.assert_not_called()
 
     def test_market_preview_requires_owner_csrf_and_server_approval(self):
@@ -118,16 +118,16 @@ class QuantRouteTests(unittest.TestCase):
         body=json.dumps(payload).encode();path=PATH+'/market-preview'
         self.assertEqual(request(app,'POST',path,headers=HEADERS,body=body)[0],401)
         self.assertEqual(request(app,'POST',path,headers=HEADERS,body=body,principal=PRINCIPAL)[0],503)
-        with patch('app.main._load_strategy',return_value=strategy),patch.dict('os.environ',{},clear=True),patch('app.strategy_lab.provider_preview.subprocess.Popen') as popen:
+        with patch('app.main._load_strategy_active_only',return_value=strategy),patch.dict('os.environ',{},clear=True),patch('app.strategy_lab.provider_preview.subprocess.Popen') as popen:
             status,_,_=request(trusted_write,'POST',path,headers=HEADERS,body=body,principal=PRINCIPAL)
             self.assertEqual(status,503);popen.assert_not_called()
-        with patch('app.main._load_strategy',return_value=strategy),patch('app.strategy_lab.provider_preview.bounded_provider_preview',return_value={'records':[],'as_observed':False,'persisted':False}) as fetch:
+        with patch('app.main._load_strategy_active_only',return_value=strategy),patch('app.strategy_lab.provider_preview.bounded_provider_preview',return_value={'records':[],'as_observed':False,'persisted':False}) as fetch:
             status,headers,data=request(trusted_write,'POST',path,headers=HEADERS,body=body,principal=PRINCIPAL)
             self.assertEqual(status,200);self.assertEqual(headers['cache-control'],'no-store')
             self.assertEqual(fetch.call_args.args[0].symbols,('AAA','BBB'))
             self.assertFalse(response_json(data)['preview']['persisted'])
         bad={**payload,'start':'2026-06-01T10:00:00.000000001Z'}
-        with patch('app.main._load_strategy',return_value=strategy),patch('app.strategy_lab.provider_preview.bounded_provider_preview') as fetch:
+        with patch('app.main._load_strategy_active_only',return_value=strategy),patch('app.strategy_lab.provider_preview.bounded_provider_preview') as fetch:
             self.assertEqual(request(trusted_write,'POST',path,headers=HEADERS,body=json.dumps(bad).encode(),principal=PRINCIPAL)[0],400)
             fetch.assert_not_called()
 
@@ -142,7 +142,7 @@ class RetrospectiveRouteTests(unittest.TestCase):
         def save(*args):
             records.append(args)
             return {'run_id':args[1],'manifest':args[7],'result':args[8],'provenance':args[9],'created_at':NOW,'replayed':False}
-        with patch('app.main._load_strategy',return_value=strategy),patch('app.main.save_strategy_run',side_effect=save):
+        with patch('app.main._load_strategy_active_only',return_value=strategy),patch('app.main.save_strategy_run',side_effect=save):
             status,headers,raw=request(trusted_write,'POST',path,principal=PRINCIPAL,headers=HEADERS,body=json.dumps(body).encode())
             self.assertEqual(status,201);self.assertEqual(headers['cache-control'],'no-store')
             run=response_json(raw)['run'];self.assertFalse(run['provenance']['synthetic']);self.assertFalse(run['provenance']['provider_verified'])
@@ -153,33 +153,18 @@ class RetrospectiveRouteTests(unittest.TestCase):
             self.assertEqual(request(trusted_write,'POST',path,principal=PRINCIPAL,headers=HEADERS,body=json.dumps(denied).encode())[0],400)
             self.assertEqual(len(records),1)
 
-    def test_provider_import_gate_and_replay_before_refetch(self):
-        from test_quant_import import source_fixture,provider_bundle,APPROVED
-        from app.database import StoreNotFound
-        cfg,_,data,_=source_fixture(crypto=True);bundle=provider_bundle(data,cfg)
+    def test_provider_import_durable_gate_even_with_legacy_flags(self):
+        from test_quant_import import source_fixture,APPROVED
+        cfg,_,data,_=source_fixture(crypto=True)
         params={**QUANT_PARAMETERS,'asset_symbol':'BTC/USD','benchmark_symbol':'ETH/USD','timeframe':'20s','horizon_seconds':'20'}
         version=build_version(str(STRATEGY),1,{'rule':QUANT_RULE,'parameters':params,'engine_version':QUANT_ENGINE_VERSION},version_id=str(VERSION),created_at=NOW)
         strategy={'id':STRATEGY,'active_version_id':VERSION,'versions':[{'id':VERSION,'version_number':1,'created_at':NOW,'spec':version_spec(version),'content_hash':version.content_hash}]}
-        payload={'version_id':str(VERSION),'start':data['sessions'][0]['open'],'end':data['retrieved_at'],'availability_delay_ms':0,'calendar_source':data['calendar_source'],'sessions':data['sessions'],'evaluation_start':data['evaluation_start'],'evaluation_end':datetime.fromisoformat(data['evaluation_end'].replace('Z','+00:00')).isoformat()}
-        path=PATH+'/quant-provider-import';body=json.dumps(payload).encode()
-        with patch('app.main._load_strategy',return_value=strategy),patch.dict('os.environ',{**APPROVED,'TX_ALPACA_STORAGE_RIGHTS_VERIFIED':'false'},clear=True),patch('app.strategy_lab.provider_preview.bounded_crypto_research_bundle') as fetch:
-            self.assertEqual(request(trusted_write,'POST',path,principal=PRINCIPAL,headers=HEADERS,body=body)[0],503);fetch.assert_not_called()
-        saved=[]
-        def save(*args):
-            row={'run_id':args[1],'version_id':args[3],'manifest':args[7],'result':args[8],'provenance':args[9],'created_at':NOW,'replayed':False};saved.append(row);return row
-        def lookup(*args):
-            if not saved:raise StoreNotFound
-            return saved[0]
-        with patch('app.main._load_strategy',return_value=strategy),patch.dict('os.environ',APPROVED,clear=True),patch('app.strategy_lab.provider_preview.bounded_crypto_research_bundle',return_value=bundle) as fetch,patch('app.main.load_strategy_run_detail',side_effect=lookup),patch('app.main.save_strategy_run',side_effect=save):
-            status,_,raw=request(trusted_write,'POST',path,principal=PRINCIPAL,headers=HEADERS,body=body)
-            self.assertEqual(status,201,raw)
-            run=response_json(raw)['run'];self.assertFalse(run['provenance']['synthetic']);self.assertEqual(run['provenance']['source_kind'],'provider_download_retrospective')
-            self.assertFalse(run['provenance']['market_coverage_verified']);self.assertIn('provider_bundle',run['result']['source_snapshot'])
-            replay,_,raw2=request(trusted_write,'POST',path,principal=PRINCIPAL,headers=HEADERS,body=body)
-            self.assertEqual(replay,200,raw2);self.assertTrue(response_json(raw2)['replayed']);self.assertEqual(fetch.call_count,1);self.assertEqual(len(saved),1)
-        with patch('app.main._load_strategy',return_value=strategy),patch.dict('os.environ',APPROVED,clear=True),patch('app.strategy_lab.provider_preview.bounded_crypto_research_bundle') as fetch,patch('app.main.load_strategy_run_detail',side_effect=[StoreNotFound(),saved[0]]):
-            replay,_,raw2=request(trusted_write,'POST',path,principal=PRINCIPAL,headers=HEADERS,body=body)
-            self.assertEqual(replay,200,raw2);self.assertTrue(response_json(raw2)['replayed']);fetch.assert_not_called()
+        payload={'version_id':str(VERSION),'start':data['sessions'][0]['open'],'end':data['retrieved_at'],'availability_delay_ms':0,'calendar_source':data['calendar_source'],'sessions':data['sessions'],'evaluation_start':data['evaluation_start'],'evaluation_end':data['evaluation_end']}
+        for storage in ('false','true'):
+            with patch('app.main._load_strategy_active_only',return_value=strategy),patch.dict('os.environ',{**APPROVED,'TX_ALPACA_STORAGE_RIGHTS_VERIFIED':storage},clear=True),patch('app.strategy_lab.provider_preview.bounded_crypto_research_bundle') as fetch,patch('app.main.save_strategy_run') as store:
+                status,_,raw=request(trusted_write,'POST',PATH+'/quant-provider-import',principal=PRINCIPAL,headers=HEADERS,body=json.dumps(payload).encode())
+                self.assertEqual(status,503);self.assertEqual(response_json(raw)['error']['code'],'provider_retention_not_enforced')
+                fetch.assert_not_called();store.assert_not_called()
 
 
 

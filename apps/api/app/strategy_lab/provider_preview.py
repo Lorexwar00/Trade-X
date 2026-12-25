@@ -48,14 +48,35 @@ def provider_status(environ:Mapping[str,str]|None=None)->dict:
             'approved_entitlement_kinds':enabled,'provider_status':'approved_historical_preview_only' if enabled else 'disabled_pending_server_approval',
             'adapter_scope':['US IEX stock 1m retrospective','US crypto historical BBO and trades'],
             'source_claim':'retrospective provider preview only, not as-observed or persisted research evidence',
-            'storage_rights_verified':_flag(env,'TX_ALPACA_STORAGE_RIGHTS_VERIFIED'), 'crypto_research_import_enabled':common and crypto and _flag(env,'TX_ALPACA_STORAGE_RIGHTS_VERIFIED'),
+            'storage_rights_verified':False, 'crypto_research_import_enabled':False,
+            'legacy_storage_flag':_flag(env,'TX_ALPACA_STORAGE_RIGHTS_VERIFIED'),
+            'storage_block_reason':'provider_retention_not_enforced',
             'continuous_forward':False}
 
 
 def require_crypto_storage_rights(environ:Mapping[str,str]|None=None)->None:
+    from app.strategy_lab.source_rights import require_provider_durable_research
+    require_provider_durable_research()
+
+
+def _require_legacy_bundle_parse_flags(environ:Mapping[str,str]|None=None)->None:
+    # Pure parser compatibility for already provided bundles/mock fixtures.
+    # This is not permission to fetch, persist, export or retain provider data.
     env=os.environ if environ is None else environ
     state=provider_status(env)
-    if state.get('crypto_research_import_enabled') is not True:raise ProviderPreviewError('provider_storage_not_approved')
+    if not _flag(env,'TX_ALPACA_STORAGE_RIGHTS_VERIFIED') or not {'crypto_trades','crypto_quotes'}.issubset(state['approved_entitlement_kinds']):
+        raise ProviderPreviewError('provider_storage_not_approved')
+
+
+def compatible_preview_kinds(config:StrategyConfig,status:Mapping[str,object])->list[str]:
+    anchor=datetime(2026,1,1,tzinfo=timezone.utc)
+    result=[]
+    for kind in sorted(KINDS):
+        if kind not in status.get('approved_entitlement_kinds',[]):continue
+        try:pinned_query(config,kind,'asset_and_benchmark' if kind=='stock_bars' else 'asset',anchor,anchor+timedelta(minutes=1))
+        except ValueError:continue
+        result.append(kind)
+    return result
 
 
 def _access(kind:str,env:Mapping[str,str])->ReadAccessProof:

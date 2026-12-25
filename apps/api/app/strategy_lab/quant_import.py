@@ -246,9 +246,9 @@ def parse_retrospective_import(data:dict,config:StrategyConfig,policy:Simulation
 def parse_server_crypto_bundle(bundle:tuple[dict,dict],config:StrategyConfig,policy:SimulationPolicy,*,
                                availability_delay_ms:int,calendar_source:str,sessions:list,
                                evaluation_start:str,evaluation_end:str,now_ns:int|None=None)->tuple[RetrospectiveDataset,dict]:
-    from app.strategy_lab.provider_preview import require_crypto_storage_rights,ProviderPreviewError
+    from app.strategy_lab.provider_preview import _require_legacy_bundle_parse_flags,ProviderPreviewError
     from app.strategy_lab.alpaca_readonly import AVAILABILITY_BASIS
-    require_crypto_storage_rights()
+    _require_legacy_bundle_parse_flags()
     if type(bundle) is not tuple or len(bundle)!=2 or config.timeframe is not Timeframe.SEC20:raise ValueError('server crypto trade/BBO bundle required')
     trade_preview,quote_preview=bundle
     for preview,kind,syms in ((trade_preview,'crypto_trades',[config.asset_symbol,config.benchmark_symbol]),(quote_preview,'crypto_quotes',[config.asset_symbol])):
@@ -277,3 +277,23 @@ def parse_server_crypto_bundle(bundle:tuple[dict,dict],config:StrategyConfig,pol
         'bars':[],'quotes':qrows,'trades':trows}
     dataset=parse_retrospective_import(normalized,config,policy,now_ns=now_ns,trusted_source_kind='provider_download_retrospective')
     return dataset,{'provider_bundle':source_snapshot,'provider_bundle_sha256':source_hash,'normalized_import':normalized}
+
+
+def derive_provider_fixture_summary(bundle,config,policy,**kwargs)->dict:
+    """Pure, in-memory fixture proof of aggregate-only output.
+    No route invokes this with provider data in G02, no durable grant implied.
+    """
+    from app.strategy_lab.quant_walkforward import run_quant_walk_forward
+    from app.strategy_lab.persistence import content_digest,canonical_json
+    import json
+    dataset,evidence=parse_server_crypto_bundle(bundle,config,policy,**kwargs)
+    result=run_quant_walk_forward(dataset,as_of_ns=dataset.retrieved_ns)
+    # Allowlist only aggregate counts, contextual metrics and hashes; no
+    # opportunities, quote/trade/bar arrays, raw snapshot or normalized inputs.
+    summary={'schema':'provider-retrospective-aggregate-v1','source_kind':'provider_download_retrospective',
+        'provider_bundle_sha256':evidence['provider_bundle_sha256'],'snapshot_hash':result.snapshot_hash,
+        'scored_count':result.scored_count,'seeded_count':result.seeded_count,
+        'completed_label_count':result.completed_label_count,'contextual':json.loads(canonical_json(result.contextual)),
+        'calendar_verified':False,'provider_verified':False,'as_observed':False,'raw_persisted':False,
+        'replay_possible_without_authorized_source':False,'simulation_only':True,'persisted':False,'retention_authorized':False}
+    return {**summary,'summary_hash':content_digest(summary)}

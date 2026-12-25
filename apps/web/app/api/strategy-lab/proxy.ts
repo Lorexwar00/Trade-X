@@ -123,8 +123,8 @@ function routePolicy(method: string, segments: readonly string[]): RoutePolicy |
     if (method === 'POST') return {query: 'none', idempotency: true};
     return null;
   }
-  if (segments.length === 2 && segments[1] === 'catalog' && method === 'GET') return {query:'none',idempotency:false};
-  if (segments.length === 2 && segments[1] === 'validate' && method === 'POST') return {query:'none',idempotency:false};
+  if (segments.length === 2 && ['catalog','data-sources'].includes(segments[1]) && method === 'GET') return {query:'none',idempotency:false};
+  if (segments.length === 2 && ['validate','calendar-preview'].includes(segments[1]) && method === 'POST') return {query:'none',idempotency:false};
   if (!UUID.test(segments[1] ?? '')) return null;
   if (segments.length === 2) return method === 'GET' ? {query: 'none', idempotency: false} : null;
   if (segments.length === 3) {
@@ -132,7 +132,7 @@ function routePolicy(method: string, segments: readonly string[]): RoutePolicy |
     if (method === 'GET' && action === 'versions') return {query: 'version', idempotency: false};
     if (method === 'GET' && action === 'runs') return {query: 'cursor', idempotency: false};
     if (method === 'GET' && action === 'quant-status') return {query:'none',idempotency:false};
-    if (method === 'POST' && action === 'market-preview') return {query:'none',idempotency:false};
+    if (method === 'POST' && ['market-preview','import-validate'].includes(action)) return {query:'none',idempotency:false};
     if (method === 'POST' && ['versions','promotions','backtests','quant-fixture','quant-import','quant-provider-import'].includes(action)) {
       return {query: 'none', idempotency: action !== 'promotions'};
     }

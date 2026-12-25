@@ -31,7 +31,7 @@ POLICY_KEYS = {'spread_bps','max_volume_participation','max_entry_gap_bps','open
 COST_KEYS = {'version','buy_slippage_bps','sell_slippage_bps','commission_per_unit','commission_bps'}
 MANIFEST_KEYS = {'requested_start','requested_end','as_of','expected_interval_seconds',
     'dataset_snapshot_hash','calendar_version','calendar_gaps','expected_next_opens','dataset_revisions',
-    'trade_spec','execution_policy','market','source_kind','source_description','rights_to_use_and_store_results'}
+    'trade_spec','execution_policy','market','source_kind','source_description','rights_to_use_and_store_results','dataset_coverage'}
 SOURCE_KINDS = frozenset({'caller_supplied_retrospective','caller_supplied_synthetic'})
 
 
@@ -129,11 +129,14 @@ def manual_source(manifest_input: Mapping[str,object], simulation: PinnedSimulat
     if manifest_input.get('rights_to_use_and_store_results') is not True:
         raise ValueError('caller must assert rights to use data and retain derived simulation results')
     # This is an assertion, not a rights approval or provider provenance proof.
-    return {'market':simulation.market,'source_kind':kind,'source_description':description,
+    source={'market':simulation.market,'source_kind':kind,'source_description':description,
             'rights_to_use_and_store_results_asserted':True,'provider_verified':False,
             'availability_basis':'caller_declared_retrospective_availability_not_as_observed',
             'calendar_basis':'caller_declared_calendar_not_verified','calendar_verified':False,
             'synthetic':kind=='caller_supplied_synthetic','forward_checkpoint':False}
+    # Only the evaluator's recomputed proof may enter the provenance envelope.
+    # Historical manual manifests retain their exact shape/hash. Never copy raw proof.
+    return source
 
 
 def validate_manifest(pipeline: PipelineSpec, simulation: PinnedSimulation,

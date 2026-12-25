@@ -251,6 +251,8 @@ export default function StrategyLabClient() {
     const quantitative = await api(path + '/quant-status');
     assertCurrent(ticket);
     setQuantStatus(quantitative);
+    const compatible=object(quantitative.provider).compatible_entitlement_kinds;
+    setPreviewKind(Array.isArray(compatible)&&typeof compatible[0]==='string'?compatible[0]:'');
     setSelected(row); setName(row.name); setVersions(versionPage); setRuns(runPage);
     const initial=versionPage.items.find(item => item.is_active) ?? versionPage.items[0];
     if(initial) await chooseVersion(row.id,initial);
@@ -381,11 +383,13 @@ export default function StrategyLabClient() {
   async function downloadHistoricalPreview(){
     const ticket=activeTicket();
     if(!selected||!versionId||selected.active_version_id!==versionId||!quantStatus)throw new Error('Attiva prima una versione quantitativa.');
-    const allowed=object(quantStatus.provider).approved_entitlement_kinds;
+    const allowed=object(quantStatus.provider).compatible_entitlement_kinds;
     if(!Array.isArray(allowed)||!allowed.includes(previewKind))throw new Error('Diritto di accesso al feed non approvato.');
     const result=await api(`${ROOT}/${selected.id}/market-preview`,{version_id:id(versionId),kind:previewKind,scope:previewKind==='stock_bars'?'asset_and_benchmark':'asset',start:previewStart.trim(),end:previewEnd.trim()});
     assertCurrent(ticket);setDetails({title:'Anteprima dati storici provider · non salvati',data:result});
-    setNotice('Dati storici ricevuti. Non sono evidenza as-observed e non sono stati usati per eseguire un forward test.');
+    const preview=object(result.preview);
+    const partial=preview.pagination_complete!==true;
+    setNotice((partial?'Anteprima parziale: restringi la finestra; ':'Anteprima ricevuta: ')+ 'non salvata, copertura non verificata e nessuna evidenza as-observed o forward test.');
   }
   async function executeQuantImport(){
     const ticket=activeTicket();
@@ -520,11 +524,11 @@ export default function StrategyLabClient() {
                 <button type="button" disabled={quantStatus.fixture_available!==true||selected.active_version_id!==versionId} onClick={()=>void action(executeQuantFixture)}>Esegui scenario sintetico quantitativo</button>
               </fieldset>
               <fieldset disabled={busy||!canWrite||transitionWarning||quantStatus.fixture_available!==true||selected.active_version_id!==versionId||object(quantStatus.provider).live_read_enabled!==true}>
-                <legend>Scarica anteprima storica (solo feed autorizzati)</legend>
-                <label>Tipo dati<select value={previewKind} onChange={event=>setPreviewKind(event.target.value)}><option value="stock_bars">Azioni USA IEX · 1 minuto</option><option value="crypto_quotes">Crypto USA · quote L1</option><option value="crypto_trades">Crypto USA · trade</option></select></label>
+                <legend>Visualizza anteprima storica (solo feed autorizzati; non salvata)</legend>
+                <label>Tipo dati<select value={previewKind} onChange={event=>setPreviewKind(event.target.value)}><option value="">Nessun feed compatibile</option>{[['stock_bars','Azioni USA IEX · 1 minuto'],['crypto_quotes','Crypto USA · quote L1'],['crypto_trades','Crypto USA · trade']].filter(([kind])=>Array.isArray(object(quantStatus.provider).compatible_entitlement_kinds)&&(object(quantStatus.provider).compatible_entitlement_kinds as unknown[]).includes(kind)).map(([kind,label])=><option key={kind} value={kind}>{label}</option>)}</select></label>
                 <label>Inizio ISO con fuso/UTC<input value={previewStart} onChange={event=>setPreviewStart(event.target.value)} placeholder="2026-06-01T10:00:00Z" maxLength={64}/></label>
                 <label>Fine eclusiva ISO con fuso/UTC<input value={previewEnd} onChange={event=>setPreviewEnd(event.target.value)} placeholder="2026-06-01T11:00:00Z" maxLength={64}/></label>
-                <button type="button" disabled={!previewStart.trim()||!previewEnd.trim()||!Array.isArray(object(quantStatus.provider).approved_entitlement_kinds)||!(object(quantStatus.provider).approved_entitlement_kinds as unknown[]).includes(previewKind)} onClick={()=>void action(downloadHistoricalPreview)}>Scarica anteprima</button>
+                <button type="button" disabled={!previewStart.trim()||!previewEnd.trim()||!Array.isArray(object(quantStatus.provider).compatible_entitlement_kinds)||!(object(quantStatus.provider).compatible_entitlement_kinds as unknown[]).includes(previewKind)} onClick={()=>void action(downloadHistoricalPreview)}>Visualizza anteprima</button>
               </fieldset>
               <fieldset disabled={busy||!canWrite||transitionWarning||quantStatus.fixture_available!==true||selected.active_version_id!==versionId}>
                 <legend>Importa dati storici tuoi · analisi retrospettiva</legend>
@@ -535,12 +539,12 @@ export default function StrategyLabClient() {
                 <button type="button" disabled={!quantImportRights||!quantImportInput.trim()} onClick={()=>void action(executeQuantImport)}>Esegui e conserva analisi retrospettiva</button>
               </fieldset>
               <fieldset disabled={busy||!canWrite||transitionWarning||selected.active_version_id!==versionId||object(quantStatus.provider).crypto_research_import_enabled!==true}>
-                <legend>Analisi storica crypto 20s da Alpaca · conserva lo snapshot</legend>
+                <legend>Ricerca storica crypto 20s da Alpaca · non abilitata</legend>
                 <p className="sl-help">Utilizza i due simboli crypto della versione quantitativa 20s attiva. Inizio/fine della richiesta sopra. Sono necessari permessi verificati di lettura e conservazione; pagine parziali o dati mancanti non producono un risultato salvato.</p>
                 <label>Calendario dichiarato e finestra JSON<textarea value={providerImportInput} onChange={event=>setProviderImportInput(event.target.value)} rows={5} placeholder={'{"availability_delay_ms":0,"calendar_source":"Fonte calendario", "sessions":[{"open":"...Z","close":"...Z"}], "evaluation_start":"...Z", "evaluation_end":"...Z"}'}/></label>
                 <button type="button" disabled={!previewStart.trim()||!previewEnd.trim()||!providerImportInput.trim()} onClick={()=>void action(executeProviderResearchImport)}>Scarica, analizza e conserva dati storici</button>
               </fieldset>
-              <p className="sl-help">Conservazione provider: {object(quantStatus.provider).storage_rights_verified===true?'approvata lato server':'non abilitata'}. Il download e l’analisi non avviano un ordine o un forward automatico.</p>
+              <p className="sl-help">Conservazione provider: non abilitata. Servono diritti per fonte/feed e retention verificabile. L’anteprima è transitoria, non è un file, un ordine o un forward automatico.</p>
               <p className="sl-help">Le osservazioni sono generate sul server, etichettate come sintetiche e salvate nello storico. Le serie insufficienti non producono valori inventati. Il numero di campioni è limitato dal costo computazionale. Timeframe/orizzonti o lookback lunghi possono lasciare evidenza insufficiente.</p>
             </>}
           </section>
