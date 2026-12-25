@@ -1,0 +1,1734 @@
+{
+  "version_hash": "2d7245d094a4da5b7087fc72ffce69c8d58fa257944e4a3ac1ddbaeac04b9f6f",
+  "settings": {
+    "train_count": 32,
+    "validation_count": 12,
+    "oos_count": 8,
+    "gap_count": 2,
+    "min_validation": 8,
+    "min_oos": 8,
+    "max_score_shift": "0.2",
+    "max_class_shift": "0.25",
+    "max_calibration_bias": "0.2",
+    "context": null
+  },
+  "synthetic": {
+    "schema": "offline-adaptive-study-v1",
+    "simulation_only": true,
+    "synthetic": true,
+    "as_observed": false,
+    "provider_verified": false,
+    "persisted": false,
+    "promotion_performed": false,
+    "promotion_eligible": false,
+    "actual_forward_verified": false,
+    "real_inference_enabled": false,
+    "status": "INCONCLUSIVE",
+    "reasons": [
+      "model_not_better_than_constant_train_prevalence"
+    ],
+    "model": {
+      "model_schema": "offline-l2-logistic-v1",
+      "strategy_id": "22222222-2222-4222-8222-222222222222",
+      "version_id": "33333333-3333-4333-8333-333333333333",
+      "version_hash": "2d7245d094a4da5b7087fc72ffce69c8d58fa257944e4a3ac1ddbaeac04b9f6f",
+      "config_fingerprint": "2a49bea27f03df025fff52a7f6a771d1f4423349d86c1080e6a6f3890c77940b",
+      "engine_version": "quant-research-v1",
+      "source_scope": {
+        "kind": "server_generated_synthetic_fixture",
+        "description": "trade-x:fixture:quant-l1-residual-v1",
+        "rights": "local_fixture_only",
+        "availability": "synthetic_assumption",
+        "provider_verified": false
+      },
+      "training_evidence_digest": "af280372d04ed9ee006ef6842df7b8bdf333fd52339d6f8c19871b1b6aa306df",
+      "fit_training_digest": "f7ac0161a67180b2640537ff6c06c341f5eeeec71332a4cf3482e7db9203f4ea",
+      "completed_through_ns": "1704079260000000000",
+      "target": "gross_positive_hypothetical_midpoint_return",
+      "feature": "existing_weighted_L1_residual_score_scaled_div20",
+      "slope_scaled": "-0.2764152338412401228244557375925700",
+      "intercept": "0.2518212784538730503301353450484707",
+      "iterations": 64,
+      "algorithm": "fixed_64_step_L2_gradient_no_rng",
+      "context": null,
+      "base_threshold": "0.60",
+      "training_sample_count": 32,
+      "benchmark_probability": "0.5625",
+      "adaptive_threshold": "0.5875",
+      "train_threshold_acceptance_rate": "0",
+      "target_acceptance": "0.25",
+      "threshold_learning_rate": "0.05",
+      "threshold_min": "0.50",
+      "threshold_max": "0.90",
+      "model_digest": "48650152724e94878de0499f3e9bb7122416ecdda80d9ff23cf527a4edbde8fd"
+    },
+    "train": {
+      "expected": 32,
+      "context_matched": 32,
+      "labeled": 32,
+      "missing_count": 0,
+      "missing": [],
+      "start_ns": "1704077340000000000",
+      "cutoff_ns": "1704079380000000000",
+      "evidence_digest": "af280372d04ed9ee006ef6842df7b8bdf333fd52339d6f8c19871b1b6aa306df",
+      "contexts": [
+        {
+          "decision_ns": "1704077340000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704077340000000000"
+        },
+        {
+          "decision_ns": "1704077400000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704077400000000000"
+        },
+        {
+          "decision_ns": "1704077460000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704077460000000000"
+        },
+        {
+          "decision_ns": "1704077520000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704077520000000000"
+        },
+        {
+          "decision_ns": "1704077580000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704077580000000000"
+        },
+        {
+          "decision_ns": "1704077640000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704077640000000000"
+        },
+        {
+          "decision_ns": "1704077700000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704077700000000000"
+        },
+        {
+          "decision_ns": "1704077760000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704077760000000000"
+        },
+        {
+          "decision_ns": "1704077820000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704077820000000000"
+        },
+        {
+          "decision_ns": "1704077880000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704077880000000000"
+        },
+        {
+          "decision_ns": "1704077940000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704077940000000000"
+        },
+        {
+          "decision_ns": "1704078000000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078000000000000"
+        },
+        {
+          "decision_ns": "1704078060000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078060000000000"
+        },
+        {
+          "decision_ns": "1704078120000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078120000000000"
+        },
+        {
+          "decision_ns": "1704078180000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078180000000000"
+        },
+        {
+          "decision_ns": "1704078240000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078240000000000"
+        },
+        {
+          "decision_ns": "1704078300000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078300000000000"
+        },
+        {
+          "decision_ns": "1704078360000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078360000000000"
+        },
+        {
+          "decision_ns": "1704078420000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078420000000000"
+        },
+        {
+          "decision_ns": "1704078480000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078480000000000"
+        },
+        {
+          "decision_ns": "1704078540000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078540000000000"
+        },
+        {
+          "decision_ns": "1704078600000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078600000000000"
+        },
+        {
+          "decision_ns": "1704078660000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078660000000000"
+        },
+        {
+          "decision_ns": "1704078720000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078720000000000"
+        },
+        {
+          "decision_ns": "1704078780000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078780000000000"
+        },
+        {
+          "decision_ns": "1704078840000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078840000000000"
+        },
+        {
+          "decision_ns": "1704078900000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078900000000000"
+        },
+        {
+          "decision_ns": "1704078960000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704078960000000000"
+        },
+        {
+          "decision_ns": "1704079020000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079020000000000"
+        },
+        {
+          "decision_ns": "1704079080000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079080000000000"
+        },
+        {
+          "decision_ns": "1704079140000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079140000000000"
+        },
+        {
+          "decision_ns": "1704079200000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079200000000000"
+        }
+      ],
+      "statistics": {
+        "sample_count": 32,
+        "positive_count": 18,
+        "negative_or_flat_count": 14,
+        "prevalence": "0.5625",
+        "mean_scaled_score": "0.002181322930653210136821421301023934"
+      }
+    },
+    "validation": {
+      "expected": 12,
+      "context_matched": 12,
+      "labeled": 12,
+      "missing_count": 0,
+      "missing": [],
+      "start_ns": "1704079380000000000",
+      "cutoff_ns": "1704080220000000000",
+      "evidence_digest": "87ea06a3b84806b72318a9b3969bc6b0c58938cb1e5ba862941c9682bce44d0a",
+      "contexts": [
+        {
+          "decision_ns": "1704079380000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079380000000000"
+        },
+        {
+          "decision_ns": "1704079440000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079440000000000"
+        },
+        {
+          "decision_ns": "1704079500000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079500000000000"
+        },
+        {
+          "decision_ns": "1704079560000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079560000000000"
+        },
+        {
+          "decision_ns": "1704079620000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079620000000000"
+        },
+        {
+          "decision_ns": "1704079680000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079680000000000"
+        },
+        {
+          "decision_ns": "1704079740000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079740000000000"
+        },
+        {
+          "decision_ns": "1704079800000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079800000000000"
+        },
+        {
+          "decision_ns": "1704079860000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079860000000000"
+        },
+        {
+          "decision_ns": "1704079920000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079920000000000"
+        },
+        {
+          "decision_ns": "1704079980000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704079980000000000"
+        },
+        {
+          "decision_ns": "1704080040000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704080040000000000"
+        }
+      ],
+      "status": "diagnostic_pass",
+      "reasons": [],
+      "statistics": {
+        "sample_count": 12,
+        "positive_count": 7,
+        "negative_or_flat_count": 5,
+        "prevalence": "0.5833333333333333333333333333333333",
+        "mean_scaled_score": "0.01006769832467346882925533665704642"
+      },
+      "brier": "0.2396380775569941758677947190325617",
+      "benchmark_brier": "0.2434895833333333333333333333333333",
+      "calibration_bias": "0.0214028483657363175350113893945330",
+      "score_shift": "0.007886375394020258692433915356022486",
+      "class_shift": "0.0208333333333333333333333333333333",
+      "threshold_diagnostics": {
+        "base": {
+          "threshold": "0.60",
+          "label_count": 12,
+          "accepted_count": 0,
+          "mean_hypothetical_net_return": null,
+          "net_return_insufficient_sample": true
+        },
+        "adaptive": {
+          "threshold": "0.5875",
+          "label_count": 12,
+          "accepted_count": 0,
+          "mean_hypothetical_net_return": null,
+          "net_return_insufficient_sample": true
+        }
+      }
+    },
+    "oos": {
+      "expected": 8,
+      "context_matched": 8,
+      "labeled": 8,
+      "missing_count": 0,
+      "missing": [],
+      "start_ns": "1704080220000000000",
+      "cutoff_ns": "1704096000000000001",
+      "evidence_digest": "5faed572297c1a2bea9aae78a1c5126600eef789a7ca2e8f95ba82d8a87fc16d",
+      "contexts": [
+        {
+          "decision_ns": "1704080220000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704080220000000000"
+        },
+        {
+          "decision_ns": "1704080280000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704080280000000000"
+        },
+        {
+          "decision_ns": "1704080340000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704080340000000000"
+        },
+        {
+          "decision_ns": "1704080400000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704080400000000000"
+        },
+        {
+          "decision_ns": "1704080460000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704080460000000000"
+        },
+        {
+          "decision_ns": "1704080520000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704080520000000000"
+        },
+        {
+          "decision_ns": "1704080580000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704080580000000000"
+        },
+        {
+          "decision_ns": "1704080640000000000",
+          "market": "SYNTH",
+          "timezone": "UTC",
+          "session": "synthetic_24h",
+          "regime": "synthetic_unclassified",
+          "month": 1,
+          "context_evidence_id": "fixture_context_only",
+          "context_available_ns": "1704080640000000000"
+        }
+      ],
+      "status": "INCONCLUSIVE",
+      "reasons": [
+        "model_not_better_than_constant_train_prevalence"
+      ],
+      "statistics": {
+        "sample_count": 8,
+        "positive_count": 5,
+        "negative_or_flat_count": 3,
+        "prevalence": "0.625",
+        "mean_scaled_score": "0.01255708575280735386405156573765909"
+      },
+      "brier": "0.2387660698049789672983215427469792",
+      "benchmark_brier": "0.23828125",
+      "calibration_bias": "0.0632371223369131952370157681158412",
+      "score_shift": "0.01037576282215414372723014443663516",
+      "class_shift": "0.0625",
+      "threshold_diagnostics": {
+        "base": {
+          "threshold": "0.60",
+          "label_count": 8,
+          "accepted_count": 0,
+          "mean_hypothetical_net_return": null,
+          "net_return_insufficient_sample": true
+        },
+        "adaptive": {
+          "threshold": "0.5875",
+          "label_count": 8,
+          "accepted_count": 0,
+          "mean_hypothetical_net_return": null,
+          "net_return_insufficient_sample": true
+        }
+      }
+    },
+    "oos_opened": true,
+    "selection_seal": {
+      "scope": {
+        "schema": "offline-adaptive-study-v1",
+        "strategy_id": "22222222-2222-4222-8222-222222222222",
+        "version_id": "33333333-3333-4333-8333-333333333333",
+        "version_hash": "2d7245d094a4da5b7087fc72ffce69c8d58fa257944e4a3ac1ddbaeac04b9f6f",
+        "research_spec_hash": "7f5d126c372e0a10c789a8c5b7e2271952308a26425a1d7979017d1405132464",
+        "source": {
+          "kind": "server_generated_synthetic_fixture",
+          "description": "trade-x:fixture:quant-l1-residual-v1",
+          "rights": "local_fixture_only",
+          "availability": "synthetic_assumption",
+          "provider_verified": false
+        },
+        "settings": {
+          "train_count": 32,
+          "validation_count": 12,
+          "oos_count": 8,
+          "gap_count": 2,
+          "min_validation": 8,
+          "min_oos": 8,
+          "max_score_shift": "0.2",
+          "max_class_shift": "0.25",
+          "max_calibration_bias": "0.2",
+          "context": null
+        },
+        "as_of_ns": "1704096000000000000",
+        "selection_policy": "predeclared chronological train → gap → validation → gap; freeze one model before single OOS; no refit/selection from OOS",
+        "seed": null,
+        "determinism": "fixed Decimal context, fixed iterations, no random optimizer",
+        "split": {
+          "train": [
+            "1704077340000000000",
+            "1704077400000000000",
+            "1704077460000000000",
+            "1704077520000000000",
+            "1704077580000000000",
+            "1704077640000000000",
+            "1704077700000000000",
+            "1704077760000000000",
+            "1704077820000000000",
+            "1704077880000000000",
+            "1704077940000000000",
+            "1704078000000000000",
+            "1704078060000000000",
+            "1704078120000000000",
+            "1704078180000000000",
+            "1704078240000000000",
+            "1704078300000000000",
+            "1704078360000000000",
+            "1704078420000000000",
+            "1704078480000000000",
+            "1704078540000000000",
+            "1704078600000000000",
+            "1704078660000000000",
+            "1704078720000000000",
+            "1704078780000000000",
+            "1704078840000000000",
+            "1704078900000000000",
+            "1704078960000000000",
+            "1704079020000000000",
+            "1704079080000000000",
+            "1704079140000000000",
+            "1704079200000000000"
+          ],
+          "embargo": [
+            "1704079260000000000",
+            "1704079320000000000"
+          ],
+          "validation": [
+            "1704079380000000000",
+            "1704079440000000000",
+            "1704079500000000000",
+            "1704079560000000000",
+            "1704079620000000000",
+            "1704079680000000000",
+            "1704079740000000000",
+            "1704079800000000000",
+            "1704079860000000000",
+            "1704079920000000000",
+            "1704079980000000000",
+            "1704080040000000000"
+          ],
+          "oos_embargo": [
+            "1704080100000000000",
+            "1704080160000000000"
+          ],
+          "oos": [
+            "1704080220000000000",
+            "1704080280000000000",
+            "1704080340000000000",
+            "1704080400000000000",
+            "1704080460000000000",
+            "1704080520000000000",
+            "1704080580000000000",
+            "1704080640000000000"
+          ]
+        },
+        "work_cap": 2000000,
+        "work_policy": "bounded full input admission; actual future row count excluded from selection seal"
+      },
+      "train_digest": "af280372d04ed9ee006ef6842df7b8bdf333fd52339d6f8c19871b1b6aa306df",
+      "train_report_digest": "b38e62df33124ebcf9877d4226e08df179b79521404344639de0088f8451ffb7",
+      "model_digest": "48650152724e94878de0499f3e9bb7122416ecdda80d9ff23cf527a4edbde8fd",
+      "validation_report_digest": "1937234e520905ab9c6b8a8125b9c942f5b3d28d70e33199c8155324bdee43ac",
+      "selected": true,
+      "selection_reason": "validation_gate_pass"
+    },
+    "selection_digest": "6a231e63243d717de6afde2f08c8c0927f26d01061ab6942f47b34e2170e4ce7",
+    "context_suggestion": null,
+    "manifest": {
+      "schema": "offline-adaptive-study-v1",
+      "strategy_id": "22222222-2222-4222-8222-222222222222",
+      "version_id": "33333333-3333-4333-8333-333333333333",
+      "version_hash": "2d7245d094a4da5b7087fc72ffce69c8d58fa257944e4a3ac1ddbaeac04b9f6f",
+      "research_spec_hash": "7f5d126c372e0a10c789a8c5b7e2271952308a26425a1d7979017d1405132464",
+      "source": {
+        "kind": "server_generated_synthetic_fixture",
+        "description": "trade-x:fixture:quant-l1-residual-v1",
+        "rights": "local_fixture_only",
+        "availability": "synthetic_assumption",
+        "provider_verified": false
+      },
+      "settings": {
+        "train_count": 32,
+        "validation_count": 12,
+        "oos_count": 8,
+        "gap_count": 2,
+        "min_validation": 8,
+        "min_oos": 8,
+        "max_score_shift": "0.2",
+        "max_class_shift": "0.25",
+        "max_calibration_bias": "0.2",
+        "context": null
+      },
+      "as_of_ns": "1704096000000000000",
+      "selection_policy": "predeclared chronological train → gap → validation → gap; freeze one model before single OOS; no refit/selection from OOS",
+      "seed": null,
+      "determinism": "fixed Decimal context, fixed iterations, no random optimizer",
+      "split": {
+        "train": [
+          "1704077340000000000",
+          "1704077400000000000",
+          "1704077460000000000",
+          "1704077520000000000",
+          "1704077580000000000",
+          "1704077640000000000",
+          "1704077700000000000",
+          "1704077760000000000",
+          "1704077820000000000",
+          "1704077880000000000",
+          "1704077940000000000",
+          "1704078000000000000",
+          "1704078060000000000",
+          "1704078120000000000",
+          "1704078180000000000",
+          "1704078240000000000",
+          "1704078300000000000",
+          "1704078360000000000",
+          "1704078420000000000",
+          "1704078480000000000",
+          "1704078540000000000",
+          "1704078600000000000",
+          "1704078660000000000",
+          "1704078720000000000",
+          "1704078780000000000",
+          "1704078840000000000",
+          "1704078900000000000",
+          "1704078960000000000",
+          "1704079020000000000",
+          "1704079080000000000",
+          "1704079140000000000",
+          "1704079200000000000"
+        ],
+        "embargo": [
+          "1704079260000000000",
+          "1704079320000000000"
+        ],
+        "validation": [
+          "1704079380000000000",
+          "1704079440000000000",
+          "1704079500000000000",
+          "1704079560000000000",
+          "1704079620000000000",
+          "1704079680000000000",
+          "1704079740000000000",
+          "1704079800000000000",
+          "1704079860000000000",
+          "1704079920000000000",
+          "1704079980000000000",
+          "1704080040000000000"
+        ],
+        "oos_embargo": [
+          "1704080100000000000",
+          "1704080160000000000"
+        ],
+        "oos": [
+          "1704080220000000000",
+          "1704080280000000000",
+          "1704080340000000000",
+          "1704080400000000000",
+          "1704080460000000000",
+          "1704080520000000000",
+          "1704080580000000000",
+          "1704080640000000000"
+        ]
+      },
+      "work_cap": 2000000,
+      "work_policy": "bounded full input admission; actual future row count excluded from selection seal"
+    },
+    "evidence_scope": "development_and_single_oos",
+    "original_snapshot_hash": "e635fea7aca77e22734df5a4fe8479bd6db25e4bdadd5992178469570d56a6b9",
+    "activation_blockers": [
+      "actual_observed_forward_evidence_unavailable",
+      "trusted_source_rights_and_capture_unverified",
+      "model_registry_and_executable_observed_family_not_installed",
+      "manual_promotion_required"
+    ],
+    "report_digest": "033f5c0d25b802d11787009292c47ba7518a8f985d9d1dc54b64383a7481114d"
+  },
+  "manual_data": {
+    "source_description": "owned test historical export",
+    "rights_to_store": true,
+    "availability_delay_ms": 0,
+    "retrieved_at": "2024-01-01T00:30:00Z",
+    "market": "TEST",
+    "timezone": "UTC",
+    "calendar_source": "caller declared test session",
+    "sessions": [
+      {
+        "open": "2024-01-01T00:00:00Z",
+        "close": "2024-01-02T00:00:00Z"
+      }
+    ],
+    "evaluation_start": "2024-01-01T00:28:00Z",
+    "evaluation_end": "2024-01-01T00:28:00.000001000Z",
+    "bars": [
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:00:00Z",
+        "end": "2024-01-01T00:01:00Z",
+        "open": "100.000000000000",
+        "high": "100.450164000000",
+        "low": "99.960000000000",
+        "close": "100.410000000000",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:01:00Z",
+        "end": "2024-01-01T00:02:00Z",
+        "open": "100.410000000000",
+        "high": "100.450164000000",
+        "low": "100.136977980480",
+        "close": "100.177048800000",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:02:00Z",
+        "end": "2024-01-01T00:03:00Z",
+        "open": "100.177048800000",
+        "high": "100.617988097998",
+        "low": "100.136977980480",
+        "close": "100.577756995200",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:03:00Z",
+        "end": "2024-01-01T00:04:00Z",
+        "open": "100.577756995200",
+        "high": "100.617988097998",
+        "low": "100.098176904252",
+        "close": "100.138232197131",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:04:00Z",
+        "end": "2024-01-01T00:05:00Z",
+        "open": "100.138232197131",
+        "high": "100.263439034376",
+        "low": "100.098176904252",
+        "close": "100.223349694499",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:05:00Z",
+        "end": "2024-01-01T00:06:00Z",
+        "open": "100.223349694499",
+        "high": "100.263439034376",
+        "low": "100.113132072373",
+        "close": "100.153193349712",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:06:00Z",
+        "end": "2024-01-01T00:07:00Z",
+        "open": "100.153193349712",
+        "high": "100.281424691124",
+        "low": "100.113132072373",
+        "close": "100.241328159860",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:07:00Z",
+        "end": "2024-01-01T00:08:00Z",
+        "open": "100.241328159860",
+        "high": "100.802888099518",
+        "low": "100.201231628596",
+        "close": "100.762583066291",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:08:00Z",
+        "end": "2024-01-01T00:09:00Z",
+        "open": "100.762583066291",
+        "high": "100.802888099518",
+        "low": "100.433205095110",
+        "close": "100.473394452891",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:09:00Z",
+        "end": "2024-01-01T00:10:00Z",
+        "open": "100.473394452891",
+        "high": "100.749790732627",
+        "low": "100.433205095110",
+        "close": "100.709506929855",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:10:00Z",
+        "end": "2024-01-01T00:11:00Z",
+        "open": "100.709506929855",
+        "high": "100.749790732627",
+        "low": "100.528286214706",
+        "close": "100.568513620154",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:11:00Z",
+        "end": "2024-01-01T00:12:00Z",
+        "open": "100.568513620154",
+        "high": "100.608741025602",
+        "low": "100.425747362767",
+        "close": "100.465933736261",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:12:00Z",
+        "end": "2024-01-01T00:13:00Z",
+        "open": "100.465933736261",
+        "high": "100.546322557799",
+        "low": "100.425747362767",
+        "close": "100.506120109756",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:13:00Z",
+        "end": "2024-01-01T00:14:00Z",
+        "open": "100.506120109756",
+        "high": "100.579502844244",
+        "low": "100.465917661712",
+        "close": "100.539287129392",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:14:00Z",
+        "end": "2024-01-01T00:15:00Z",
+        "open": "100.539287129392",
+        "high": "100.936560079341",
+        "low": "100.499071414540",
+        "close": "100.896201598701",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:15:00Z",
+        "end": "2024-01-01T00:16:00Z",
+        "open": "100.896201598701",
+        "high": "100.946653735349",
+        "low": "100.855843118062",
+        "close": "100.906291218861",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:16:00Z",
+        "end": "2024-01-01T00:17:00Z",
+        "open": "100.906291218861",
+        "high": "100.995108129142",
+        "low": "100.865928702373",
+        "close": "100.954726238646",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:17:00Z",
+        "end": "2024-01-01T00:18:00Z",
+        "open": "100.954726238646",
+        "high": "100.995108129142",
+        "low": "100.884070044846",
+        "close": "100.924439820774",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:18:00Z",
+        "end": "2024-01-01T00:19:00Z",
+        "open": "100.924439820774",
+        "high": "100.964809596703",
+        "low": "100.725682054876",
+        "close": "100.765988450256",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:19:00Z",
+        "end": "2024-01-01T00:20:00Z",
+        "open": "100.765988450256",
+        "high": "100.806294845636",
+        "low": "100.599774952307",
+        "close": "100.640030964693",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:20:00Z",
+        "end": "2024-01-01T00:21:00Z",
+        "open": "100.640030964693",
+        "high": "101.012531924103",
+        "low": "100.599774952307",
+        "close": "100.972143066877",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:21:00Z",
+        "end": "2024-01-01T00:22:00Z",
+        "open": "100.972143066877",
+        "high": "101.182232977736",
+        "low": "100.931754209650",
+        "close": "101.141776267229",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:22:00Z",
+        "end": "2024-01-01T00:23:00Z",
+        "open": "101.141776267229",
+        "high": "101.303651657309",
+        "low": "101.101319556722",
+        "close": "101.263146398750",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:23:00Z",
+        "end": "2024-01-01T00:24:00Z",
+        "open": "101.263146398750",
+        "high": "101.303651657309",
+        "low": "101.215555555310",
+        "close": "101.256057978502",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:24:00Z",
+        "end": "2024-01-01T00:25:00Z",
+        "open": "101.256057978502",
+        "high": "101.296560401693",
+        "low": "101.018185221977",
+        "close": "101.058608665444",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:25:00Z",
+        "end": "2024-01-01T00:26:00Z",
+        "open": "101.058608665444",
+        "high": "101.240570753862",
+        "low": "101.018185221977",
+        "close": "101.200090717575",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:26:00Z",
+        "end": "2024-01-01T00:27:00Z",
+        "open": "101.200090717575",
+        "high": "101.240570753862",
+        "low": "100.843992695963",
+        "close": "100.884346434536",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:27:00Z",
+        "end": "2024-01-01T00:28:00Z",
+        "open": "100.884346434536",
+        "high": "101.368768853872",
+        "low": "100.843992695963",
+        "close": "101.328237558848",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:28:00Z",
+        "end": "2024-01-01T00:29:00Z",
+        "open": "101.328237558848",
+        "high": "101.483315562677",
+        "low": "101.287706263825",
+        "close": "101.442738467290",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "start": "2024-01-01T00:29:00Z",
+        "end": "2024-01-01T00:30:00Z",
+        "open": "101.442738467290",
+        "high": "101.483315562677",
+        "low": "101.356530399286",
+        "close": "101.397089234980",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:00:00Z",
+        "end": "2024-01-01T00:01:00Z",
+        "open": "100.000000000000",
+        "high": "100.140040000000",
+        "low": "99.960000000000",
+        "close": "100.100000000000",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:01:00Z",
+        "end": "2024-01-01T00:02:00Z",
+        "open": "100.100000000000",
+        "high": "100.140040000000",
+        "low": "99.939888048000",
+        "close": "99.979880000000",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:02:00Z",
+        "end": "2024-01-01T00:03:00Z",
+        "open": "99.979880000000",
+        "high": "100.219911695904",
+        "low": "99.939888048000",
+        "close": "100.179839760000",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:03:00Z",
+        "end": "2024-01-01T00:04:00Z",
+        "open": "100.179839760000",
+        "high": "100.219911695904",
+        "low": "99.969530218795",
+        "close": "100.009534032408",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:04:00Z",
+        "end": "2024-01-01T00:05:00Z",
+        "open": "100.009534032408",
+        "high": "100.099562614944",
+        "low": "99.969530218795",
+        "close": "100.059538799424",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:05:00Z",
+        "end": "2024-01-01T00:06:00Z",
+        "open": "100.059538799424",
+        "high": "100.199662177559",
+        "low": "100.019514983904",
+        "close": "100.159598338224",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:06:00Z",
+        "end": "2024-01-01T00:07:00Z",
+        "open": "100.159598338224",
+        "high": "100.199662177559",
+        "low": "99.999391057490",
+        "close": "100.039406820218",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:07:00Z",
+        "end": "2024-01-01T00:08:00Z",
+        "open": "100.039406820218",
+        "high": "100.279581428112",
+        "low": "99.999391057490",
+        "close": "100.239485633858",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:08:00Z",
+        "end": "2024-01-01T00:09:00Z",
+        "open": "100.239485633858",
+        "high": "100.279581428112",
+        "low": "100.029050876877",
+        "close": "100.069078508281",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:09:00Z",
+        "end": "2024-01-01T00:10:00Z",
+        "open": "100.069078508281",
+        "high": "100.159160692754",
+        "low": "100.029050876877",
+        "close": "100.119113047535",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:10:00Z",
+        "end": "2024-01-01T00:11:00Z",
+        "open": "100.119113047535",
+        "high": "100.259319853447",
+        "low": "100.079065402316",
+        "close": "100.219232160582",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:11:00Z",
+        "end": "2024-01-01T00:12:00Z",
+        "open": "100.219232160582",
+        "high": "100.259319853447",
+        "low": "100.058929494357",
+        "close": "100.098969081990",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:12:00Z",
+        "end": "2024-01-01T00:13:00Z",
+        "open": "100.098969081990",
+        "high": "100.339286686962",
+        "low": "100.058929494357",
+        "close": "100.299167020154",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:13:00Z",
+        "end": "2024-01-01T00:14:00Z",
+        "open": "100.299167020154",
+        "high": "100.339286686962",
+        "low": "100.088606972845",
+        "close": "100.128658436219",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:14:00Z",
+        "end": "2024-01-01T00:15:00Z",
+        "open": "100.128658436219",
+        "high": "100.218794254544",
+        "low": "100.088606972845",
+        "close": "100.178722765437",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:15:00Z",
+        "end": "2024-01-01T00:16:00Z",
+        "open": "100.178722765437",
+        "high": "100.319013048798",
+        "low": "100.138651276331",
+        "close": "100.278901488203",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:16:00Z",
+        "end": "2024-01-01T00:17:00Z",
+        "open": "100.278901488203",
+        "high": "100.319013048798",
+        "low": "100.118503379694",
+        "close": "100.158566806417",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:17:00Z",
+        "end": "2024-01-01T00:18:00Z",
+        "open": "100.158566806417",
+        "high": "100.399027493606",
+        "low": "100.118503379694",
+        "close": "100.358883940030",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:18:00Z",
+        "end": "2024-01-01T00:19:00Z",
+        "open": "100.358883940030",
+        "high": "100.399027493606",
+        "low": "100.148198527797",
+        "close": "100.188273837332",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:19:00Z",
+        "end": "2024-01-01T00:20:00Z",
+        "open": "100.188273837332",
+        "high": "100.278463321440",
+        "low": "100.148198527797",
+        "close": "100.238367974250",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:20:00Z",
+        "end": "2024-01-01T00:21:00Z",
+        "open": "100.238367974250",
+        "high": "100.378741784762",
+        "low": "100.198272627061",
+        "close": "100.338606342225",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:21:00Z",
+        "end": "2024-01-01T00:22:00Z",
+        "open": "100.338606342225",
+        "high": "100.378741784762",
+        "low": "100.178112734608",
+        "close": "100.218200014614",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:22:00Z",
+        "end": "2024-01-01T00:23:00Z",
+        "open": "100.218200014614",
+        "high": "100.458803869209",
+        "low": "100.178112734608",
+        "close": "100.418636414643",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:23:00Z",
+        "end": "2024-01-01T00:24:00Z",
+        "open": "100.418636414643",
+        "high": "100.458803869209",
+        "low": "100.207825562845",
+        "close": "100.247924732738",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:24:00Z",
+        "end": "2024-01-01T00:25:00Z",
+        "open": "100.247924732738",
+        "high": "100.338167914583",
+        "low": "100.207825562845",
+        "close": "100.298048695105",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:25:00Z",
+        "end": "2024-01-01T00:26:00Z",
+        "open": "100.298048695105",
+        "high": "100.438506082497",
+        "low": "100.257929475627",
+        "close": "100.398346743800",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:26:00Z",
+        "end": "2024-01-01T00:27:00Z",
+        "open": "100.398346743800",
+        "high": "100.438506082497",
+        "low": "100.237757580216",
+        "close": "100.277868727707",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:27:00Z",
+        "end": "2024-01-01T00:28:00Z",
+        "open": "100.277868727707",
+        "high": "100.518615834949",
+        "low": "100.237757580216",
+        "close": "100.478424465163",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:28:00Z",
+        "end": "2024-01-01T00:29:00Z",
+        "open": "100.478424465163",
+        "high": "100.518615834949",
+        "low": "100.267488099115",
+        "close": "100.307611143572",
+        "volume": "100.000000000000"
+      },
+      {
+        "symbol": "BBB",
+        "start": "2024-01-01T00:29:00Z",
+        "end": "2024-01-01T00:30:00Z",
+        "open": "100.307611143572",
+        "high": "100.397908055123",
+        "low": "100.267488099115",
+        "close": "100.357764949144",
+        "volume": "100.000000000000"
+      }
+    ],
+    "quotes": [
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:22:00Z",
+        "bid": "101.131662089602",
+        "bid_size": "80.000000000000",
+        "ask": "101.151890444856",
+        "ask_size": "20.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:22:02Z",
+        "bid": "101.135707356086",
+        "bid_size": "80.000000000000",
+        "ask": "101.155936520473",
+        "ask_size": "20.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:23:00Z",
+        "bid": "101.253020084110",
+        "bid_size": "80.000000000000",
+        "ask": "101.273272713389",
+        "ask_size": "20.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:23:02Z",
+        "bid": "101.252783827063",
+        "bid_size": "80.000000000000",
+        "ask": "101.273036409086",
+        "ask_size": "20.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:24:00Z",
+        "bid": "101.245932372704",
+        "bid_size": "20.000000000000",
+        "ask": "101.266183584300",
+        "ask_size": "80.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:24:02Z",
+        "bid": "101.239351387100",
+        "bid_size": "20.000000000000",
+        "ask": "101.259601282367",
+        "ask_size": "80.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:25:00Z",
+        "bid": "101.048502804577",
+        "bid_size": "20.000000000000",
+        "ask": "101.068714526310",
+        "ask_size": "80.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:25:02Z",
+        "bid": "101.053218401375",
+        "bid_size": "20.000000000000",
+        "ask": "101.073431066321",
+        "ask_size": "80.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:26:00Z",
+        "bid": "101.189970708503",
+        "bid_size": "80.000000000000",
+        "ask": "101.210210726647",
+        "ask_size": "20.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:26:02Z",
+        "bid": "101.179446951550",
+        "bid_size": "80.000000000000",
+        "ask": "101.199684864731",
+        "ask_size": "20.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:27:00Z",
+        "bid": "100.874257999893",
+        "bid_size": "20.000000000000",
+        "ask": "100.894434869180",
+        "ask_size": "80.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:27:02Z",
+        "bid": "100.889052891066",
+        "bid_size": "20.000000000000",
+        "ask": "100.909232719627",
+        "ask_size": "80.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:28:00Z",
+        "bid": "101.318104735092",
+        "bid_size": "80.000000000000",
+        "ask": "101.338370382604",
+        "ask_size": "20.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:28:02Z",
+        "bid": "101.321921050371",
+        "bid_size": "80.000000000000",
+        "ask": "101.342187461222",
+        "ask_size": "20.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:29:00Z",
+        "bid": "101.432594193443",
+        "bid_size": "80.000000000000",
+        "ask": "101.452882741137",
+        "ask_size": "20.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:29:02Z",
+        "bid": "101.431072704530",
+        "bid_size": "80.000000000000",
+        "ask": "101.451360947895",
+        "ask_size": "20.000000000000"
+      },
+      {
+        "symbol": "AAA",
+        "t": "2024-01-01T00:30:00Z",
+        "bid": "101.386949526056",
+        "bid_size": "20.000000000000",
+        "ask": "101.407228943903",
+        "ask_size": "80.000000000000"
+      }
+    ],
+    "trades": []
+  },
+  "manual": {
+    "schema": "offline-adaptive-study-v1",
+    "simulation_only": true,
+    "synthetic": false,
+    "as_observed": false,
+    "provider_verified": false,
+    "persisted": false,
+    "promotion_performed": false,
+    "promotion_eligible": false,
+    "actual_forward_verified": false,
+    "real_inference_enabled": false,
+    "status": "INCONCLUSIVE",
+    "reasons": [
+      "insufficient_declared_opportunities_for_exact_split"
+    ],
+    "model": null,
+    "train": null,
+    "validation": null,
+    "oos": null,
+    "oos_opened": false,
+    "selection_seal": null,
+    "selection_digest": null,
+    "context_suggestion": null,
+    "manifest": {
+      "schema": "offline-adaptive-study-v1",
+      "strategy_id": "22222222-2222-4222-8222-222222222222",
+      "version_id": "33333333-3333-4333-8333-333333333333",
+      "version_hash": "2d7245d094a4da5b7087fc72ffce69c8d58fa257944e4a3ac1ddbaeac04b9f6f",
+      "research_spec_hash": "7f5d126c372e0a10c789a8c5b7e2271952308a26425a1d7979017d1405132464",
+      "source": {
+        "kind": "caller_supplied_retrospective",
+        "description": "owned test historical export",
+        "calendar": "declared-calendar:f638b2a01f3b6b5a81a77d85065dce8fa9b4c5e33205b515555731c4bf1d8cac",
+        "delay_ns": "0",
+        "rights": "caller_assertion_not_verified",
+        "availability": "caller_declared_retrospective_assumption",
+        "provider_verified": false
+      },
+      "settings": {
+        "train_count": 32,
+        "validation_count": 12,
+        "oos_count": 8,
+        "gap_count": 2,
+        "min_validation": 8,
+        "min_oos": 8,
+        "max_score_shift": "0.2",
+        "max_class_shift": "0.25",
+        "max_calibration_bias": "0.2",
+        "context": null
+      },
+      "as_of_ns": "1704068880000000999",
+      "selection_policy": "predeclared chronological train → gap → validation → gap; freeze one model before single OOS; no refit/selection from OOS",
+      "seed": null,
+      "determinism": "fixed Decimal context, fixed iterations, no random optimizer"
+    },
+    "evidence_scope": "development_only",
+    "original_snapshot_hash": null,
+    "activation_blockers": [
+      "actual_observed_forward_evidence_unavailable",
+      "trusted_source_rights_and_capture_unverified",
+      "model_registry_and_executable_observed_family_not_installed",
+      "manual_promotion_required"
+    ],
+    "report_digest": "8e32f156a214f02c8bdfee84e296d9c7624b030f36e996c8a4c0948eaf7e6f95"
+  }
+}

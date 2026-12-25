@@ -374,6 +374,22 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         with self.psycopg.connect(ADMIN_DSN) as conn:self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],0)
         self.assertEqual(self.request('POST',path+'/archive',principal=self.principal(),body={'expected_revision':1,'archived':True})[0],200);self.assertEqual(self.request('POST',path+'/research-preview',principal=self.principal(),body=p)[0],409)
 
+    def test_adaptive_model_real_postgres_owner_version_no_write(self):
+        from test_strategy_lab_adaptive_model import SETTINGS
+        from app.strategy_lab.quant_spec import QUANT_RULE,QUANT_PARAMETERS,QUANT_ENGINE_VERSION
+        root='/api/v1/me/strategies';p=self.principal()
+        code,_,raw=self.request('POST',root,principal=p,body={'name':'G09 PG fixture','version':{'rule':QUANT_RULE,'parameters':QUANT_PARAMETERS,'engine_version':QUANT_ENGINE_VERSION}},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw)
+        row=response_json(raw)['strategy'];sid=row['id'];vid=row['versions'][0]['id'];h=row['versions'][0]['content_hash'];path=root+'/'+sid;body={'version_id':vid,'dataset':None,'settings':SETTINGS}
+        self.assertEqual(self.request('POST',path+'/adaptive-preview',principal=p,body=body)[0],409)
+        code,_,raw=self.request('POST',path+'/promotions',principal=p,body={'expected_revision':1,'version_id':vid,'reason':'G09 disposable explicit version selection'});self.assertEqual(code,200,raw)
+        code,_,raw=self.request('POST',path+'/adaptive-preview',principal=p,body=body);self.assertEqual(code,200,raw);doc=response_json(raw);self.assertEqual(doc['manifest']['version_hash'],h);self.assertFalse(doc['persisted']);self.assertFalse(doc['promotion_eligible']);self.assertFalse(doc['promotion_performed'])
+        self.assertEqual(self.request('POST',path+'/adaptive-preview',principal=self.principal(1),body=body)[0],404)
+        code,_,raw=self.request('GET',path,principal=p);self.assertEqual(code,200,raw);after=response_json(raw)['strategy'];self.assertEqual(after['revision'],2);self.assertEqual(after['active_version_id'],vid)
+        with self.psycopg.connect(ADMIN_DSN) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],0)
+            self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],1)
+        self.assertEqual(self.request('POST',path+'/archive',principal=p,body={'expected_revision':2,'archived':True})[0],200);self.assertEqual(self.request('POST',path+'/adaptive-preview',principal=p,body=body)[0],409)
+
     def test_generated_coverage_roundtrip_real_postgres(self):
         # Actual G02 dry-run -> append-only historical run on the disposable
         # integration database. No provider data or production DSN.

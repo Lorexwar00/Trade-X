@@ -13,6 +13,7 @@ import {AdvancedBuilder,AdvancedPreview} from './advanced-builder';
 import {CapitalPanel,CapitalSummary} from './capital-panel';
 import {ResearchPanel} from './research-panel';
 import {WatchlistPanel,MonitoringPanel,type MonitoringPath} from './monitoring-panel';
+import {AdaptivePanel} from './adaptive-panel';
 import {makeArchiveIntent, archiveRequest, type ArchiveIntent} from './archive-intent';
 
 type Obj = Record<string, unknown>;
@@ -476,6 +477,7 @@ export default function StrategyLabClient() {
   async function studyPreview(body:Obj,signal:AbortSignal){const ticket=activeTicket();if(!selected||selected.archived_at||!selectedVersionInfo||selectedVersionInfo.rule!==ADVANCED_RULE||!Array.isArray(body.version_ids)||body.version_ids[0]!==selectedVersionInfo.version_id)throw new Error('Versione di base non valida.');const result=await api(`${ROOT}/${selected.id}/research-preview`,body,false,signal);assertCurrent(ticket);if(signal.aborted)throw new Error('Anteprima interrotta.');const m=object(result.manifest);if(result.persisted!==false||result.as_observed!==false||result.promotion_performed!==false||m.base_version_id!==selectedVersionInfo.version_id||m.base_version_hash!==selectedVersionInfo.content_hash)throw new Error('Risposta studio non coerente.');return result;}
   async function researchPreview(kind:'screen-preview'|'news-preview',body:Obj){const ticket=activeTicket();const result=await api(`${ROOT}/${kind}`,body);assertCurrent(ticket);return result;}
   async function monitoringRequest(kind:MonitoringPath,body?:Obj){const ticket=activeTicket();const result=await api(`${ROOT}/${kind}`,body);assertCurrent(ticket);return result;}
+  async function adaptivePreview(body:Obj){const ticket=activeTicket();if(!selected||selected.archived_at||!selectedVersionInfo||selectedVersionInfo.rule!=='quant_l1_residual_v1'||selectedVersionInfo.version_id!==versionId||selected.active_version_id!==versionId||body.version_id!==versionId)throw new Error('Seleziona la versione quantitativa attiva.');const result=await api(`${ROOT}/${selected.id}/adaptive-preview`,body);assertCurrent(ticket);return result;}
   async function downloadHistoricalPreview(){
     const ticket=activeTicket();
     if(!selected||!versionId||selected.active_version_id!==versionId||!quantStatus)throw new Error('Attiva prima una versione quantitativa.');
@@ -635,6 +637,7 @@ export default function StrategyLabClient() {
           </section>
           {selectedVersionInfo?.rule===ADVANCED_RULE&&selectedVersionInfo.version_id===versionId&&families.find(f=>f.rule===ADVANCED_RULE)?.advanced_catalog?.capital_simulation_available===true&&<CapitalPanel key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} others={strategies.items} run={work=>void action(work)} readFile={readLocalFile} loadOther={loadCapitalOther} submit={executeCapital} research={sourceInfo&&object(sourceInfo.research_preview??{}).chronological_study===true?studyPreview:undefined} compareVersions={versions.items.map(v=>({id:v.version_id,label:`v${v.version_number} · ${v.content_hash.slice(0,12)}`}))}/>}
           {selectedVersionInfo?.rule===PIPELINE_RULE&&selectedVersionInfo.version_id===versionId&&<HistoricalWizard key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} run={work=>void action(work)} readFile={readLocalFile} validate={dataset=>api(`${ROOT}/${selected.id}/import-validate`,{version_id:versionId,dataset})} save={executePipelineBacktest}/>}
+          {sourceInfo&&object(sourceInfo.research_preview??{}).adaptive_model===true&&selectedVersionInfo?.rule==='quant_l1_residual_v1'&&selectedVersionInfo.version_id===versionId&&<AdaptivePanel key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':selected.archived_at?'Strategia archiviata: ripristina prima di studiare.':selected.active_version_id!==versionId?'Attiva prima la versione quantitativa selezionata.':'')} run={work=>void action(work)} readFile={readLocalFile} request={adaptivePreview}/>}
           <section className="sl-panel" aria-labelledby="sl-quant-title">
             <h2 id="sl-quant-title">Motore quantitativo · L1 + residuo</h2>
             <p>Rilevazione sperimentale, con lookback e orizzonte distinti, conferma a timeframe superiore, calibrazione sui soli esiti precedenti, stime di probabilità, costo e rischio. Nessun ordine reale.</p>

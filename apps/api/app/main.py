@@ -608,7 +608,7 @@ def source_registry_route(principal:AuthenticatedPrincipal=Depends(require_princ
     from app.strategy_lab.markets import MARKETS,INSTRUMENTS
     from app.strategy_lab.source_rights import source_policy_status
     from app.strategy_lab.provider_preview import provider_status
-    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
+    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'adaptive_model':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
           'instruments':[{'instrument_id':x.instrument_id,'mic':x.mic,'symbol':x.symbol,'currency':x.currency,'tick_size':str(x.tick_size),'lot_size':str(x.lot_size),'synthetic':True} for x in INSTRUMENTS.values()]}
     return JSONResponse(content=data,headers={'Cache-Control':'no-store'})
 
@@ -1267,6 +1267,37 @@ def quant_strategy_status_route(strategy_id: UUID,request:Request,
         return JSONResponse(content={"active_quant_version":pinned,"provider":_quant_provider_status(config),"fixture_available":pinned is not None},headers={"Cache-Control":"no-store"})
     except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
     except (KeyError,TypeError,ValueError):return _store_error(request,StoreUnavailable())
+
+
+@api.post('/api/v1/me/strategies/{strategy_id}/adaptive-preview',include_in_schema=False)
+def adaptive_model_preview_route(strategy_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.adaptive_model import offline_study,parse_settings
+    from app.strategy_lab.quant_spec import parse_quant_spec
+    from app.strategy_lab.quant_fixture import make_server_fixture
+    from app.strategy_lab.quant_import import parse_retrospective_import,_ns
+    from app.strategy_lab.persistence import _check_json_input_size
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        _check_json_input_size(body,maximum_bytes=1_000_000)
+        if set(body)!={'version_id','dataset','settings'} or type(body['version_id']) is not str or (body['dataset'] is not None and type(body['dataset']) is not dict):raise ValueError('exact offline model request required')
+        selected=UUID(body['version_id']);parse_settings(body['settings'])
+        strategy=_load_strategy_active_only(principal,strategy_id)
+        if strategy is None:return _strategy_not_found(request)
+        if strategy.get('archived_at') is not None:raise StoreArchived
+        version=_active_quant_version(strategy,selected)
+        if version is None:return _error(409,'inactive_quant_version','Seleziona la versione quantitativa attiva per lo studio offline.',rid)
+        config,policy=parse_quant_spec(version.version_id,dict(version.parameters))
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una simulazione è già in corso.',rid)
+        try:
+            if body['dataset'] is None:fixture,cutoff=make_server_fixture(config,policy)
+            else:
+                fixture=parse_retrospective_import(body['dataset'],config,policy)
+                cutoff=min(fixture.retrieved_ns,_ns(body['dataset']['evaluation_end'],'evaluation_end')-1)
+            result=offline_study(version,fixture,cutoff,body['settings'])
+        finally:_QUANT_FIXTURE_GATE.release()
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Studio modello non valido: controlla versione, diritti dati, cronologia, finestre e limiti.',rid)
+    return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
 
 
 @api.post("/api/v1/me/strategies/{strategy_id}/quant-fixture",include_in_schema=False)
