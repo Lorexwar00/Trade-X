@@ -1,0 +1,155 @@
+# Trade-X — G10, riconciliazione del candidato integrato
+
+**Stato:** candidato isolato, non pubblicato. Base Git `57d264f1701fc520c3cb5f58d2d1830c6922d1a6` (G09). Il solo collaudo di questo delta non equivale a verifica dei dati/licenze o alla messa in servizio. I nove gate precedenti hanno PASS tecnico indipendente di Sol; G08 riguarda il contratto dormiente. I risultati G10 locali: ASGI mirato 14/14; Node mirato 29/29; sintassi harness JS. Il nuovo test Chromium → Next HTTPS → FastAPI → PostgreSQL 18 reale e i nuovi test PostgreSQL sono **da eseguire in CI isolata**, non dichiarati riusciti. Nessun ambiente utente o fonte reale usato nel collaudo G10.
+
+## Evidenze tecniche per gate (già concluse)
+| Gate | Commit | CI |
+|---|---|---|
+| G00/G01 | 5c2eb21 | 51813992781 |
+| G02 | b2dc799 | 51831702074 |
+| G03 | f163c906 | 51839519160 |
+| G04 | a57dc5ab | 51845133257 |
+| G05 | 8bcd2d5 | 51848614068 |
+| G06 | d020cf22 | 51851913544 |
+| G07 | adb85a8c | 51854938584 |
+| G08 | bfa7d0c | 51858876433 (dormiente) |
+| G09 | 57d264f | 51861657576 |
+
+Ultima regressione G09 API 450, MT5 16, scheduler 23, Node web 38; tre job verdi, PostgreSQL 17/18, build/TypeScript e Chromium con API intercettata. Ogni gate ha checkpoint, diff e revisione indipendente. La suite G10 aggiunge test reali integrati senza sostituire i test precedenti. Nessuna prova del profitto futuro.
+
+## Matrice dei 54 requisiti
+Legenda: **T** = già collaudato nel perimetro documentato; **P** = parziale/non implementato nel perimetro esteso, evidenza tecnica presente; **G10** = nuova prova/correzione da verificare. Non sono stati assegnati PASS finali operativi prima dell'esecuzione CI e dell'accettazione. Test indicati sono file sotto `apps/api/tests/test_strategy_lab_*.py` dove non diversamente specificato.
+
+| ID | Esito candidato | Implementazione ed evidenza | Limite / residuo |
+|---|---|---|---|
+| T01 | T | Catalogo server strategy_catalog; test catalog e policy | Elenco chiuso, non ogni indicatore del mercato |
+| T02 | T/G10 | Builder nativo, clone e wizard; browser G03/G04, G10 real create | JSON fallback storico/advanced multistream |
+| T03 | T | Vista schede/flusso visuale, riordino/tastiera, browser G03 | Non canvas arbitrario con cicli; schema bounded |
+| T04 | T | filter_pipeline e advanced_pipeline, schema canonico e hash; bridge | Versioni v1/v2 distinte, nessuna migrazione semantica |
+| T05 | T | Operatori Decimal, soglie, range, cross, negazione; engine tests | Operatori solo catalogo |
+| T06 | T | AND/OR/K-of-N, stage, unknown/skipped; engine tests | Nessun eval arbitrario |
+| T07 | T | Trace completa condition, right stream/cutoff, reset; advanced_bridge | Nessuna causalità statistica implicita |
+| T08 | T | Lint server + catalogo, ASGI/Node | Form legacy JSON validato |
+| T09 | T/G10 | Versioni immutabili, CAS e promozione, archivio; G10 rename metadata/additive 0014 e replay | Voti/promozioni manuali; no auto active |
+| T10 | T | Template+export/import pipeline, ricerca/archivio; browser G03 + PG | Export configurazione pipeline; non export raw provider |
+| T11 | P | Multi-timeframe chiuso, resample causale, session-day variabile/DST; advanced tests | D1 primario non eseguibile nel simulatore capitale; dati multistream dichiarati |
+| T12 | P | Stream informativi/strumento secondario chiusi, cutoff e calendario; advanced_bridge | Import multistream già normalizzato, nessuna connessione automatica globale |
+| T13 | T | THEN entro N decisioni chiuse, reset, no future; advanced tests | Distinto da filtro AND stessa decisione, bounded |
+| T14 | T | Sequenze/pattern tipizzati, crossover prior e invalidazione; advanced tests | Solo pattern catalogo |
+| T15 | T | Preview sintetica, trace threshold/value/reset; builder + advanced_bridge/browser | Preview non legata a dati reali |
+| T16 | T | Trend/momentum causali RSI/SMA/EMA/MACD e Theil-Sen catalogati; advanced tests | Warmup e campioni insufficienti UNKNOWN |
+| T17 | T | ATR/Parkinson/livelli breakout, test indicatori | No inventare OHLC o vol |
+| T18 | P | Volume/notional/liquidity gate, unità quantity esplicita, masking unknown scanner | Volume tick/ignoto non trattato come quantità, niente market depth |
+| T19 | P | Quant L1 bid/ask/trade, spread, queue imbalance se size legittime, test quant | No L2/full orderflow/capture live |
+| T20 | P | Catalogo advanced + famiglia quantitative dedicata robusti/no future | Alcune metriche score/ES non filtri arbitrari, non probabilità calibrata reale |
+| T21 | P | Watchlist revisioni owner CAS, scanner universe e blacklist; G06/G08 | Copertura metadata/fixture, non tutti i mercati in real time |
+| T22 | P | Scanner multilivello v1/v2 e legacy, trace, cutoff, unità, cap; screening tests | Watchlist e dataset forniti/fixture, no live batch provider |
+| T23 | P | Sessioni calendario dichiarato UTC/IANA, griglia, DST, early close; data_contracts | Non calendario ufficiale verificato per ogni borsa |
+| T24 | P | Mapping MIC/symbol/asset/currency e corporate-action contract; markets/data tests | No feed corporate actions/FX verificato |
+| T25 | P | Source rights typed fail-closed, preview gate; data_contracts/quant_provider_preview | Diritti effettivi per storage/capture derivati non verificati |
+| T26 | T/G10 | CSV/TSV/JSON wizard, coverage denominatore incl leading/trailing, prova/gate source hash; E2E G10 | Altri dataset advanced/quant restano JSON dichiarato |
+| T27 | P | Alpaca read-only preview bounded, paginazione/timeout/rights, MT5 import CLI 16 mock più parser | Nessun export raw, storage/capture off, connessione MT5 non live nel cloud |
+| T28 | P | News macro metadata, timestamp event/available, dedup revision/rights/entity, screening tests | Nessun provider/news scraping o popolazione globale automatica |
+| T29 | T | Entry/exit a blocchi v2, portfolio simulation causale | Simulazione, non ordini |
+| T30 | T | Stop/target/trailing/time exit, ambiguous bar/stale unknown; portfolio tests | Intra-bar path non inventato |
+| T31 | T | Sizing risk/capital/lot, budget e unità | Simulato, no quantità mancante inferita |
+| T32 | P | Entry risk veto, max positions/reserve/exposure/correlazione | No margin call continua/liquidazione reale, FX no |
+| T33 | T | Costi/commissione/spread/slippage/quote size/partial/no-fill | Modello ipotetico dichiarato, non execution proof |
+| T34 | P | BBO path quando presente; OHLC proxy riconosciuto al close, ambiguity unresolved | No ordine di scambi intrabar senza evidence; no depth |
+| T35 | T/G10 | Ledger/cassa/fill/journal risultato; single-strategy persisted result DB | Multiasset solo transitorio; raw rights specifici, non libro ordini |
+| T36 | P/G10 | Multiasset bounded, una versione per strategia, ordine canonico, UI binding hash; E2E G10 due simboli | Single-currency; multiasset no-save, FX no |
+| T37 | T | Anti-lookahead, causal availability, missing gap/late and prefix tests v1/v2/scanner/study | Retrospective as declared, nessuna osservazione attestata |
+| T38 | T | Warmup/recursive, no fake zero, missing/UNKNOWN | Copertura sufficiente da verificare per fonte |
+| T39 | T/G10 | Native historical/chronological wizard, frozen manifests, rights confirmation; G10 E2E | Studio su uno strumento; built-in fixture può essere inconcludente |
+| T40 | T | Bounded grid/sample, seed, selection seal, OOS untouched before selection | Max 8 candidati/una soglia, non ricerca illimitata |
+| T41 | P | Chronological rolling/expanding, embargo, one chosen OOS per request | Non registro lifetime holdout freshness; rerun non nuovo holdout |
+| T42 | T | Funnel counts incl UNKNOWN/SKIPPED, ablation post-OOS | Diagnostico, non causale |
+| T43 | P | Market/month/session/regime as-of validation start, context matrix | Non storico persistente longitudinale; non dimostra stagione futura |
+| T44 | T/G10 | Cost stress, perturbation, block bootstrap; G10 opt-in gap avverso proxy OHLC e ritardo di aperture attese separati, hash pre-OOS/test golden e route | Non simula market impact, shock BBO prezzo non inventato; no distribuzione reale presunta |
+| T45 | P/BLOCCO | Observed contract, dormant 0010/0013, claims/locks/consent/expiry PG23 | Nessun collector/evaluator registrato, feed/capture/retention rights non confermati; mai live |
+| T46 | P | Internal alert policy/ack/CAS, coherente sample/scored/accepted, dormant PG | Nessuna produzione alert live né invio esterno |
+| T47 | P | Offline adaptive score-only, frozen evidence/train/validation/OOS/drift abstain G09 | Gross-positive label ipotetico, non P&L/training persistente/auto-promozione |
+| T48 | T/G10 | Report metrics, ledger/coherence/null, export consent, digest; G10 opt-in Sharpe/Sortino, CAGR e benchmark comparabili, zero-rate e annualizzazione dichiarati | Null con campione/tempo/serie insufficiente; benchmark prezzo-only, non total-return |
+| T49 | T | Confronto versioni/candidati compatibili, seal pre-OOS, ranking validation | Non ranking hindsight né migliore in assoluto |
+| T50 | P | Owner monitoring status, registry/source gates, mock dashboard; no worker | Stato non attivo vero; nessuna osservazione/live performance |
+| T51 | P | Typed rights-gated in-memory scoped compute/cache, cap, digest | No cache persistente dei feed non licenziati |
+| T52 | T | Resource budget, caps, retries, single-request/concurrency tests | Capacità/costo runtime su Railway non misurata, nessun servizio nuovo |
+| T53 | P | Dormant replay/recovery/purge/consent expiry, audit PG23 | Purge logico, non cancellazione fisica/backups; nessuna cattura attiva |
+| T54 | G10 | CI contratti/API/PG/browser precedenti; nuovo real E2E e matrice | CI finale e Sol pendenti; deployment e login Google reale non collaudati |
+
+## 15 correzioni
+| ID | Evidenza | Resta |
+|---|---|---|
+| C01 | Family-specific routes/disable quant generic G01/03 | G10 percorso quant reale CI |
+| C02 | Clone hydrate exact spec/hashes, diff e append CAS G03 | G10 roundtrip reale |
+| C03 | Builder tipizzato, CSV wizard, study cost/calendar G02/03/07 | Advanced e quant alcuni dataset JSON normalizzato; non eliminato ogni JSON |
+| C04 | Disabled reason+readiness+trace, monitoring blocked G01/03/08 | G10 DOM negativo |
+| C05 | Engine family canonico new writes, legacy read/replay G01 | G10 compatibilità compact |
+| C06 | Source compatibility stock/crypto, bounded scope/paging, rights gates G02/03 | Nessuna pretesa copertura completa provider |
+| C07 | Anteprima rinominata «Visualizza anteprima» no file/raw retention G02/03 | Scarico provider non abilitato per diritti |
+| C08 | Native sequential/MTF/pattern v2 G03/04 | Bounded operator set, D1 execution no |
+| C09 | Portfolio costs/fills/risk/manifest, study wizard G05/07 | Modello, G10 diagnostica opzionale gap/latency non osservata |
+| C10 | Native trace, report, charts, reasons G03/07 | Alcuni fallback JSON tecnici |
+| C11 | Archive/restore, rename 0014 G10, watchlist G08, source registry status | Rename CI pending; nessun live connector enablement |
+| C12 | Scanner/news/calendar native; forward status dormant G02/06/08 | Nessun live collector/evaluator |
+| C13 | UI compact summary create/append exact targeted replay, promote DB CAS no full load G10 | Legacy response mode preservato; nuove PG/ASGI tests |
+| C14 | Chromium G03–09 + real browser→API→PG G10 | Nuovo harness e review pendenti; no live OAuth |
+| C15 | Visible units, costs, hipothetic fills, unknown, no slippage inference G05/07/10 | D1/FX/real margin and independent shock unsupported |
+
+## 37 controlli esistenti: verifiche e alternative esplicite
+G10 prova reale = browser built Next con sessione DB autentica sintetica e middleware CSRF reale; non Google OAuth vivo. Le altre prove sono precise suite di unit/integration/DOM precedenti, **non** dichiarate tutte già esercitate nel browser reale G10.
+
+| ID | Percorso/prova | Stato del perimetro |
+|---|---|---|
+| U01 | Google auth tests + PG; browser seed session | Real Google exchange non provato |
+| U02 | Refresh generation owner, DOM stale focus; real owner switch G10 | Pending G10 |
+| U03 | Logout, revoked cookie direct API + DB G10 | Pending G10 |
+| U04 | Uncertain write/verify session, G03 DOM | No replay automatico, real network-loss non in G10 |
+| U05 | Close attempt/idempotency and archive intent, G03 DOM/PG | No duplicate; restore prior |
+| U06 | Anonymous strategy/login route and gate G10; auth-proxy | Google exchange non effettuato |
+| U07 | Strategy exact detail, selected owner, API read details, G10 | Pending E2E |
+| U08 | Real 51 synthetic metadata list, 25/page, 2 clicks G10 | Pending E2E |
+| U09 | Name and independent rename CAS G10; no input write | Pending real PG+browser |
+| U10 | Rule catalog/select typed and route family G01/03/04 | Existing PASS |
+| U11 | Typed pipeline no JSON; legacy fallback strict | Partial legacy/advanced data |
+| U12 | Canonical engine new writes/old hash unaffected | Existing PASS |
+| U13 | Append reason/immutable spec; bridge and PG | G10 regression |
+| U14 | Inactive v1, idempotency, actual create G10 | Pending |
+| U15 | Clone+append v2 CAS/replay, actual create G10 | Pending |
+| U16 | Details, clone, diff, version hash exact | G10 actual old spec read |
+| U17 | Version page limit1 + before_version_number actual G10 | API actual planned, not clicking >25 versions GUI |
+| U18 | Correct pinned promoted version and retained run | G10 actual |
+| U19 | Promotion reason audit | G10 actual |
+| U20 | Promote one active CAS; old hashes/history | G10 actual+PG |
+| U21 | Read-only active params native and exact version read | Existing DOM/PG; G10 |
+| U22 | Quant synthetic save/owner DB record G10 | Pending |
+| U23 | Provider type gate, no inappropriate IEX default, mocks | Live entitlement not verified |
+| U24 | Bound UTC dates/calendar, invalid requests rejected before fetch | Unit/ASGI provider tests |
+| U25 | Read-only preview/no run/raw, no provider call G10 | Disabled in G10; provider positive mocks |
+| U26 | File JSON quant supplied synthetic authorized fixture G10 | Pending |
+| U27 | JSON fallback changes reset rights, G03 DOM | No actual manual-edit browser G10 |
+| U28 | Rights checkbox, false blocks, actual wizard/quant G10 | Declaration, not provider license |
+| U29 | Caller historical quant result+digest retained G10 | Pending; not observed |
+| U30 | Explicit UTC window/mapping and rights gates | Typed calendar provider/dataset limits, no live |
+| U31 | Storage false rejected before fetch; positive mocked | Storage disabled pending rights |
+| U32 | CSV wizard file/mapping/coverage/validate G10 | Pending |
+| U33 | Typed wizard generates manifest; old JSON strict fallback | Partial quantitative/advanced data |
+| U34 | Actual persisted pipeline run; wrong family negative | G10 |
+| U35 | History detail and retained unchanged after archive restore G10 | Pending |
+| U36 | Run page limit1 + signed cursor actual G10 | API actual planned, not >25 runs via GUI |
+| U37 | Close details local only and focus G03/G10 | G10 actual |
+
+## Nuovi controlli / inventario
+Il registro XLSX mantiene tutte le 50 righe N originali e aggiunge G10 rename, compact replay, portfolio binding, sicurezza sessione e migrazioni. Nel sorgente sono presenti 74 dichiarazioni statiche di elemento button (8 monitoring, 4 wizard storico, 2 research, 28 client, 3 study, 10 advanced builder, 14 builder, 1 adaptive, 4 capital), non un totale di funzioni già collaudate. I componenti web concreti sono `client.tsx`, `builder.tsx`, `advanced-builder.tsx`, `historical-wizard.tsx`, `capital-panel.tsx`, `research-panel.tsx`, `study-panel.tsx`, `monitoring-panel.tsx`, `adaptive-panel.tsx`; i test DOM navigano azioni visibili e negative. I controlli dinamici (numero di filtri/gambe/fold) non hanno un singolo numero di pulsanti fisso: il registro enumera percorsi funzionali, non un conteggio ingannevole delle istanze DOM. G10 non pretende collaudare tutte le combinazioni dei campi, tutti i keyboard/device o ogni stato di rete. Una prova UI con mock e una DB reale non sono una prova E2E: il nuovo job separato usa vero database, vero proxy, cookie opaco e vera API, nessuna intercettazione. 
+Criteri di rilascio: CI integrale su commit identico, prova Sol indipendente, verifica dei vincoli della migrazione e rollback, autorizzazione esplicita finale; eventuali blocchi sopra non devono diventare feature attive.
+
+## Conteggi di riconciliazione (prima del gate, categorie esclusive)
+- T54: 23 esiti tecnici già provati nel perimetro bounded, 7 tecnici/correzioni con percorso G10 aggiunto (inclusi T44/T48 con test ASGI e UI), 1 parziale con E2E G10, 1 nuova verifica G10; 21 parziali, 1 tecnicamente dormiente ma bloccato nell'operatività reale (T45). Totale 54; nessun PASS finale operativo assegnato.
+- C15: 10 correzioni tecnicamente verificate nel perimetro corrente (C01/02/04/05/06/07/08/09/10/15), 3 con nuova chiusura G10 (C11/13/14), 2 parziali (C03/12). Residui specifici nella tabella.
+- U37: 24 percorsi E2E/real API compresi nel nuovo harness (U02/03/06/07/08/09/13–22/26/28/29/32/34–37; le pagine versioni/run provate via richiesta reale, non pulsanti con >25 righe); 6 con prove precedenti mirate (U04/05/10/12/24/27); 6 parziali (U01/11/23/25/30/33); 1 feature storage bloccata (U31).
+- N60: 25 percorsi G10 real E2E/PG o relative asserzioni di contratto (righe N del registro 3,6,18,19,20,22,23,27,29,30,31,32,34,43,47,49,51,52,53,54,55,56); 24 con prove tecniche precedenti o locali (righe 1,2,7,8,9,10,11,12,13,14,15,16,17,24,25,26,33,35,36,37,40,41,42,57); 10 parziali (righe 4,5,21,28,38,39,44,46,48,50, solo ambito dichiarato/fixture/dormant); 1 bloccato operativamente (N45.01, riga45). Nuove righe N58–60 per diagnostics OOS, metriche e child-env isolation. La classificazione G10 comprende solo il caso concreto del test, non tutte le varianti di ogni controllo. Non equivale a una CI verde.
+- Il PASS finale del software dipende da CI/Sol e dalla separata autorizzazione di rilascio simulativo. I requisiti non disponibili (licenze/accesso/feed o sviluppo esplicitamente residuo) restano registrati; non diventano pieni PASS per il solo esito dei test.
+
+### G10 seconda tranche
+Correzione least privilege: il child API non eredita variabili TX_TEST_* o TX_MIGRATOR_DATABASE_URL; Web inoltre non riceve DSN runtime. Solo seed/verifier conservano DSN admin effimero. Guard Node 7/7. T44/48 ora implementati in modalità opzionale: gap avverso sul riferimento di apertura ipotetico OHLC (non altera barre, quote, mark reale del dato, nessuna BBO inventata) prima del veto gap/rischio; ritardo 1–4 aperture attese conserva candidato originale e scadenza, non sostituisce la selezione. Metriche di rendimenti confrontabili sul medesimo grid di chiusure, zero rate, annualizzazione esplicitamente dichiarata, prezzo benchmark primario, campione minimo tre rendimenti regolari completi, CAGR solo ≥365 giorni. Null per evidenza insufficiente. Configurazione sigillata prima dell’OOS, solo diagnostica successiva: il ranking, i fold e il risultato base precedenti restano identici. Motore e goldens 32/32, ASGI research 3/3, nuova UI/CI reale pendente. Nessun persist, no dati/ordini reali.
+Altri residui tecnici non esterni: T11/12 D1 primary execution e resampling native; T41/43/47 registro longitudinale derivato con consenso e provenienza owner/replay; T54 ulteriori failure/recovery GUI. Da affrontare in tranche dedicate; non attribuirli a licenza se implementazione autonoma ancora possibile. Diritti provider/capture/physical purge/live collector/evaluator rimangono gate distinti.

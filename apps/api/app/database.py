@@ -43,7 +43,7 @@ class StorePayloadTooLarge(StoreInvalidInput):
     pass
 
 
-# Runtime-callable sentinels for the normal migrations (0001–0009, 0011–0012).
+# Runtime-callable sentinels for the normal migrations (0001–0009, 0011–0012, 0014).
 # The probe checks catalog metadata and grants only; it does not read tenant rows.
 _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.get_my_profile(bytea,uuid)",
@@ -60,6 +60,7 @@ _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.list_my_strategy_summaries_archive(bytea,uuid,timestamptz,uuid,integer)",
     "trade_x.get_my_strategy_detail_archive(bytea,uuid,uuid)",
     "trade_x.set_my_strategy_archive(bytea,uuid,uuid,bigint,boolean)",
+    "trade_x.rename_my_strategy(bytea,uuid,uuid,bigint,text)",
     "trade_x.list_my_watchlist_revisions(bytea,uuid)",
     "trade_x.set_my_watchlist_member(bytea,uuid,text,text,text,text,text,text,timestamptz,bigint,boolean,boolean,boolean)",
 )
@@ -405,6 +406,10 @@ def get_strategy_detail(
 def set_strategy_archive(principal:AuthenticatedPrincipal,strategy_id:UUID,expected_revision:int,archived:bool)->dict[str,Any]|None:
     return _run_one("SELECT * FROM trade_x.set_my_strategy_archive(%s,%s,%s,%s,%s)",
                     (principal.session_hash,principal.owner_id,strategy_id,expected_revision,archived))
+
+
+def rename_strategy(principal:AuthenticatedPrincipal,strategy_id:UUID,expected_revision:int,name:str)->dict[str,Any]|None:
+    return _run_one('SELECT * FROM trade_x.rename_my_strategy(%s,%s,%s,%s,%s)',(principal.session_hash,principal.owner_id,strategy_id,expected_revision,name))
 
 
 def list_strategy_versions(

@@ -4,7 +4,7 @@ import Link from 'next/link';
 import {useEffect, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
 import {SESSION_GENERATION_HEADER, StrategySessionGate, isTemporaryPreviewPath} from './session-gate';
-import {verifiedVersion, versionBacktestPolicy, cloneVersionDraft, type VerifiedVersion} from './version-policy';
+import {verifiedVersion, versionBacktestPolicy, cloneVersionDraft, verifyPortfolioVersions, type VerifiedVersion} from './version-policy';
 import {PIPELINE_RULE,readFamilies,templateDraft,hydratePipeline,compileDraft,validateDraft,readExport,makeExport,type Family,type PipelineDraft} from './builder-model';
 import {BuilderEditor,BuilderPreview,PipelineRunSummary} from './builder';
 import {HistoricalWizard} from './historical-wizard';
@@ -101,6 +101,7 @@ export default function StrategyLabClient() {
   const uncertainWrite = useRef(false);
   const verifyPrevious = useRef(false);
   const archiveAttempt = useRef<ArchiveIntent|null>(null);
+  const renameAttempt=useRef(false);
   const [archiveIntent,setArchiveIntent] = useState<ArchiveIntent|null>(null);
   const [sessionVisible, setSessionVisible] = useState(false);
   const [transitionWarning, setTransitionWarning] = useState(false);
@@ -124,6 +125,7 @@ export default function StrategyLabClient() {
   const [previewStart,setPreviewStart]=useState('');
   const [previewEnd,setPreviewEnd]=useState('');
   const [name, setName] = useState('');
+  const [renameName,setRenameName]=useState('');
   const [rule, setRule] = useState<string>(PIPELINE_RULE);
   const [parameters, setParameters] = useState('{}');
   const [engineVersion, setEngineVersion] = useState('filter-pipeline-v1');
@@ -144,7 +146,7 @@ export default function StrategyLabClient() {
 
   function resetPending() { pending.current = null; setHasPending(false); }
   function clearSelection() {
-    setArchiveIntent(null);
+    setArchiveIntent(null);setRenameName('');
     setSelected(null); setVersions({items: [], next: null}); setRuns({items: [], next: null});
     setVersionId(''); setSelectedVersionInfo(null); setCloneBase(null); setDetails(null); setQuantStatus(null); setQuantImportInput(''); setQuantImportRights(false); setProviderImportInput(''); setPreviewKind('stock_bars'); setPreviewStart(''); setPreviewEnd('');
   }
@@ -157,8 +159,8 @@ export default function StrategyLabClient() {
     if (!gate.isCurrent(ticket)) throw new Error('Operazione interrotta.');
   }
   function clearOwnerData(message: string) {
-    const previousMayHaveWritten = pending.current !== null || uncertainWrite.current || archiveAttempt.current !== null;
-    archiveAttempt.current=null;
+    const previousMayHaveWritten = pending.current !== null || uncertainWrite.current || archiveAttempt.current !== null||renameAttempt.current;
+    archiveAttempt.current=null;renameAttempt.current=false;
     gate.interrupt(true); needsExplicitLoad.current = true;
     csrf.current = null; setCanWrite(false); setSessionVisible(false); setBusy(false);
     setLoaded(false); setStrategies({items: [], next: null}); clearSelection(); resetPending();
@@ -175,7 +177,7 @@ export default function StrategyLabClient() {
   }
   function shieldOwnerData() {
     setArchiveIntent(null);
-    if(archiveAttempt.current){archiveAttempt.current=null;requireArchiveVerification();}
+    if(archiveAttempt.current||renameAttempt.current){archiveAttempt.current=null;renameAttempt.current=false;requireArchiveVerification();}
     // Hide and stop prior operations immediately on visibility/focus changes.
     // Drafts stay in memory ONLY until the old marker is revalidated; a
     // mismatch clears them all, without retrying or leaking them to the new owner.
@@ -281,7 +283,7 @@ export default function StrategyLabClient() {
     setQuantStatus(quantitative);
     const compatible=object(quantitative.provider).compatible_entitlement_kinds;
     setPreviewKind(Array.isArray(compatible)&&typeof compatible[0]==='string'?compatible[0]:'');
-    setSelected(row); setName(row.name); setVersions(versionPage); setRuns(runPage);
+    setSelected(row); setName(row.name);setRenameName(row.name); setVersions(versionPage); setRuns(runPage);
     const initial=versionPage.items.find(item => item.is_active) ?? versionPage.items[0];
     if(initial) await chooseVersion(row.id,initial);
   }
@@ -362,7 +364,7 @@ export default function StrategyLabClient() {
     if(Object.values(values).some(value=>typeof value!=='string'))throw new Error('Parametri non validi.');
     return {rule,parameters:values,engine_version:engineVersion,decision:'experimental',reason};
   }
-  function versionPayload():Obj{if(!name.trim())throw new Error('Nome della strategia obbligatorio.');return {name:name.trim(),version:versionSpec()};}
+  function versionPayload():Obj{if(!name.trim())throw new Error('Nome della strategia obbligatorio.');return {name:name.trim(),version:versionSpec(),response_mode:'summary'};}
   async function lintSpec(spec:Obj):Promise<Obj>{const result=await api(ROOT+'/validate',spec);if(result.valid!==true){const items=Array.isArray(result.errors)?result.errors.map(x=>{const e=object(x);return `${String(e.path)}: ${String(e.message)}`;}):['Configurazione rifiutata.'];setLintFeedback(items.join(' · '));throw new Error('Configurazione non valida. Controlla i campi.');}if(typeof result.semantic_hash!=='string'||result.rule!==spec.rule||result.engine_version!==spec.engine_version)throw new Error('Validazione server incoerente.');setLintFeedback('Configurazione valida; la disponibilità dei dati non è verificata.');return result;}
   async function previewDraft(){const spec=versionSpec();const result=await api(ROOT+'/builder-preview',spec);if(result.valid!==true){const msg=Array.isArray(result.errors)?result.errors.map(x=>String(object(x).message)).join(' · '):'Configurazione non valida.';setLintFeedback(msg);throw new Error(msg);}setBuilderPreview(result);}
   async function previewAdvancedFile(file:File){const spec=versionSpec();if(spec.rule!==ADVANCED_RULE)throw new Error('Seleziona la famiglia avanzata.');const text=await readLocalFile(file);const dataset=object(JSON.parse(text));const result=await api(ROOT+'/advanced-preview',{version:spec,dataset:{...dataset,rights_asserted:true}});if(result.valid!==true||result.persisted!==false)throw new Error('Prova avanzata non valida.');setBuilderPreview(result);}
@@ -408,6 +410,14 @@ export default function StrategyLabClient() {
       if(gate.isCurrent(ticket))requireArchiveVerification();
       throw e;
     } finally {if(archiveAttempt.current===intent)archiveAttempt.current=null;}
+  }
+  async function renameSelected(){
+    const ticket=activeTicket(),target=selected,newName=renameName.trim();
+    if(!target||!newName||newName===target.name||newName.length>160||!sessionVisible||!canWrite||verifyPrevious.current||pending.current!==null||!csrf.current)throw new Error('Seleziona la strategia e indica un nuovo nome.');
+    renameAttempt.current=true;
+    try{const response=await api(`${ROOT}/${target.id}/rename`,{expected_revision:target.revision,name:newName});const saved=strategy(response.strategy);assertCurrent(ticket);if(saved.id!==target.id||saved.revision!==target.revision+1||saved.name!==newName||saved.active_version_id!==target.active_version_id||saved.archived_at!==target.archived_at)throw new Error('Risposta rinomina incoerente.');await refreshList();assertCurrent(ticket);await selectStrategy(target.id);assertCurrent(ticket);setNotice('Nome della strategia aggiornato; versioni, hash e test invariati.');}
+    catch(e){if(gate.isCurrent(ticket))requireArchiveVerification();throw e;}
+    finally{renameAttempt.current=false;}
   }
   async function promote() {
     const ticket = activeTicket();
@@ -465,11 +475,11 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);const v=verifiedVersion(raw,strategyId,{version_id:versionId,version_number:integer(raw.version_number),content_hash:string(raw.content_hash)});
     if(v.rule!==ADVANCED_RULE||raw.is_active!==true)throw new Error('Serve una versione avanzata attiva verificata.');return v;
   }
-  async function executeCapital(legs:Obj[],portfolio:Obj,save:boolean){
+  async function executeCapital(legs:Obj[],portfolio:Obj,save:boolean,versionHashes:Record<string,string>){
     const ticket=activeTicket();if(!selected||selected.archived_at||!selectedVersionInfo||selectedVersionInfo.rule!==ADVANCED_RULE||selectedVersionInfo.version_id!==versionId||!legs.length||legs[0].strategy_id!==selected.id||legs[0].version_id!==versionId)throw new Error('Seleziona la versione avanzata verificata.');
     const sid=selected.id,expectedHash=selectedVersionInfo.content_hash;
     function verifyCapitalIdentity(data:Obj){const manifest=object(data.manifest),versions=manifest.versions;if(!Array.isArray(versions)||versions.length!==1)throw new Error('Manifest della simulazione incoerente.');const v=object(versions[0]);if(v.strategy_id!==sid||v.version_id!==versionId||v.version_hash!==expectedHash)throw new Error('Versione del manifest non corrispondente.');}
-    if(legs.length>1){if(save)throw new Error('Il portfolio multi-asset non si registra nel singolo storico.');const result=await api(ROOT+'/portfolio-preview',{legs,portfolio_policy:portfolio});assertCurrent(ticket);if(result.persisted!==false)throw new Error('Risposta incoerente.');setDetails({title:'Portfolio simulato · non salvato',data:result});return;}
+    if(legs.length>1){if(save)throw new Error('Il portfolio multi-asset non si registra nel singolo storico.');const result=await api(ROOT+'/portfolio-preview',{legs,portfolio_policy:portfolio});assertCurrent(ticket);if(result.persisted!==false)throw new Error('Risposta incoerente.');verifyPortfolioVersions(result.manifest,legs,versionHashes);setDetails({title:'Portfolio simulato · non salvato',data:result});return;}
     const {strategy_id:_strategyId,...leg}=legs[0];const body={...leg,portfolio_policy:portfolio};
     if(save){const saved=object((await api(`${ROOT}/${sid}/capital-backtest`,{...body,rights_to_store_results:true},true)).run);assertCurrent(ticket);if(saved.version_id!==versionId)throw new Error('Versione della simulazione incoerente.');verifyCapitalIdentity(saved);const savedId=id(saved.run_id);const history=page(await api(`${ROOT}/${sid}/runs`+query(null)),run,'cursor');assertCurrent(ticket);setRuns(history);setDetails({title:`Risultato capitale simulato ${savedId}`,data:saved});setNotice('Risultato di capitale simulato registrato; nessun ordine o dato raw conservato.');}
     else{const result=await api(`${ROOT}/${sid}/capital-preview`,body);assertCurrent(ticket);if(result.persisted!==false||result.version_id!==versionId)throw new Error('Risposta simulazione incoerente.');verifyCapitalIdentity(result);setDetails({title:'Simulazione di capitale · non salvata',data:result});}
@@ -608,7 +618,7 @@ export default function StrategyLabClient() {
         {selected && <>
           <section className="sl-panel">
             <h2>{selected.name}</h2><p>Revisione {selected.revision} · {selected.archived_at?'Archiviata · ultima versione attiva conservata:':'Versione attiva:'} {selected.active_version_id ?? 'nessuna'}</p>
-            <button type="button" disabled={Boolean(writeBlock)||hasPending||archiveIntent!==null} onClick={prepareArchive}>{selected.archived_at?'Ripristina strategia':'Archivia strategia'}</button>
+            <fieldset disabled={Boolean(writeBlock)||hasPending||archiveIntent!==null}><label>Nuovo nome della strategia (solo metadati)<input value={renameName} maxLength={160} onChange={e=>setRenameName(e.target.value)}/></label><button type="button" disabled={!renameName.trim()||renameName.trim()===selected.name} onClick={()=>void action(renameSelected)}>Salva nuovo nome strategia</button><p className="sl-help">Non modifica versioni, nome storico, motore o risultati. Revisione attesa {selected.revision}.</p></fieldset><button type="button" disabled={Boolean(writeBlock)||hasPending||archiveIntent!==null} onClick={prepareArchive}>{selected.archived_at?'Ripristina strategia':'Archivia strategia'}</button>
             {archiveIntent&&<div className="sl-panel" role="group" aria-labelledby="sl-archive-confirm-title" onKeyDown={e=>{if(e.key==='Escape')setArchiveIntent(null);}}>
               <p id="sl-archive-confirm-title" role="status">{archiveIntent.archived?'Archiviare la strategia senza cancellare versioni e test?':'Ripristinare questa strategia?'}</p>
               <div className="sl-actions"><button type="button" disabled={Boolean(writeBlock)||hasPending} onClick={()=>void action(()=>archiveSelected(archiveIntent))}>{archiveIntent.archived?'Conferma archiviazione':'Conferma ripristino'}</button>

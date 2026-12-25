@@ -374,6 +374,34 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         with self.psycopg.connect(ADMIN_DSN) as conn:self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],0)
         self.assertEqual(self.request('POST',path+'/archive',principal=self.principal(),body={'expected_revision':1,'archived':True})[0],200);self.assertEqual(self.request('POST',path+'/research-preview',principal=self.principal(),body=p)[0],409)
 
+    def test_rename_real_postgres_metadata_cas_preserves_replay_and_version(self):
+        from test_strategy_lab_filter_pipeline_bridge import version_input
+        root='/api/v1/me/strategies';p=self.principal();key=str(uuid4());create={'name':'G10 original metadata','version':version_input()}
+        code,_,raw=self.request('POST',root,principal=p,body=create,headers={'Idempotency-Key':key});self.assertEqual(code,201,raw);row=response_json(raw)['strategy'];sid=row['id'];vid=row['versions'][0]['id'];path=root+'/'+sid
+        code,_,raw=self.request('GET',path+'/versions/'+vid,principal=p);self.assertEqual(code,200,raw);original=response_json(raw)['version']
+        code,_,raw=self.request('POST',path+'/promotions',principal=p,body={'expected_revision':1,'version_id':vid,'reason':'G10 explicit fixture'});self.assertEqual(code,200,raw)
+        from test_strategy_lab_filter_pipeline_bridge import body_for
+        from app.strategy_lab.persistence import version_from_record
+        v=version_from_record({'version_id':vid,'strategy_id':sid,'version_number':1,'version_spec':original['spec'],'created_at':original['created_at']})
+        code,_,raw=self.request('POST',path+'/backtests',principal=p,body=body_for(v),headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);rid=response_json(raw)['run']['run_id'];code,_,raw=self.request('GET',path+'/runs/'+rid,principal=p);self.assertEqual(code,200,raw);original_run=response_json(raw)['run']
+        rename={'expected_revision':2,'name':' Nuovo metadata G10 '};self.assertEqual(self.request('POST',path+'/rename',principal=self.principal(1),body=rename)[0],404);self.assertEqual(self.request('POST',path+'/rename',principal=p,csrf_verified=False,body=rename)[0],503)
+        code,h,raw=self.request('POST',path+'/rename',principal=p,body=rename);self.assertEqual(code,200,raw);after=response_json(raw)['strategy'];self.assertEqual(after['name'],'Nuovo metadata G10');self.assertEqual(after['revision'],3);self.assertEqual(after['active_version_id'],vid);self.assertEqual(h['cache-control'],'no-store')
+        self.assertEqual(self.request('POST',path+'/rename',principal=p,body=rename)[0],412);self.assertEqual(self.request('POST',path+'/rename',principal=p,body={'expected_revision':3,'name':' '} )[0],400)
+        code,_,raw=self.request('GET',path+'/versions/'+vid,principal=p);self.assertEqual(code,200,raw);same=response_json(raw)['version'];self.assertEqual(same['spec'],original['spec']);self.assertEqual(same['content_hash'],original['content_hash']);self.assertEqual(same['strategy_name'],original['strategy_name']);code,_,raw=self.request('GET',path+'/runs/'+rid,principal=p);self.assertEqual(code,200,raw);self.assertEqual(response_json(raw)['run'],original_run)
+        code,_,raw=self.request('POST',root,principal=p,body=create,headers={'Idempotency-Key':key});self.assertEqual(code,200,raw);self.assertEqual(response_json(raw)['strategy']['name'],'Nuovo metadata G10')
+        with self.psycopg.connect(ADMIN_DSN) as conn:self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],1)
+
+    def test_compact_writes_real_postgres_exact_replay_without_full_history(self):
+        from test_strategy_lab_filter_pipeline_bridge import version_input
+        from unittest.mock import patch
+        root='/api/v1/me/strategies';p=self.principal();key=str(uuid4());create={'name':'G10 compact','version':version_input(),'response_mode':'summary'}
+        with patch('app.main._load_strategy',side_effect=AssertionError('full history read forbidden')):
+            code,_,raw=self.request('POST',root,principal=p,body=create,headers={'Idempotency-Key':key});self.assertEqual(code,201,raw);summary=response_json(raw)['strategy'];self.assertNotIn('versions',summary);sid=summary['id'];path=root+'/'+sid;self.assertEqual(self.request('POST',root,principal=p,body=create,headers={'Idempotency-Key':key})[0],200)
+            edit={'name':'G10 compact','version':version_input(),'response_mode':'summary','expected_revision':1};ek=str(uuid4());code,_,raw=self.request('POST',path+'/versions',principal=p,body=edit,headers={'Idempotency-Key':ek});self.assertEqual(code,201,raw);self.assertNotIn('versions',response_json(raw)['strategy']);self.assertEqual(self.request('POST',path+'/versions',principal=p,body=edit,headers={'Idempotency-Key':ek})[0],200)
+            self.assertEqual(self.request('POST',path+'/versions',principal=p,body={**edit,'expected_revision':2},headers={'Idempotency-Key':ek})[0],412);self.assertEqual(self.request('POST',path+'/versions',principal=self.principal(1),body=edit,headers={'Idempotency-Key':ek})[0],404)
+            self.assertEqual(self.request('POST',path+'/archive',principal=p,body={'expected_revision':2,'archived':True})[0],200);self.assertEqual(self.request('POST',path+'/versions',principal=p,body=edit,headers={'Idempotency-Key':ek})[0],200)
+        with self.psycopg.connect(ADMIN_DSN) as conn:self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],2)
+
     def test_adaptive_model_real_postgres_owner_version_no_write(self):
         from test_strategy_lab_adaptive_model import SETTINGS
         from app.strategy_lab.quant_spec import QUANT_RULE,QUANT_PARAMETERS,QUANT_ENGINE_VERSION

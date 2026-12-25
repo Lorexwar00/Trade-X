@@ -28,3 +28,9 @@ class ResearchBridgeTests(TestCase):
         with patch('app.main.load_strategy_detail',return_value=summary(a.version)),patch('app.main.load_strategy_version_detail',return_value=None):self.assertEqual(post(path,p)[0],404)
         with patch('app.main.load_strategy_detail',return_value=summary(a.version)),patch('app.main.load_strategy_version_detail',return_value=detail(a.version)),patch('app.strategy_lab.research_study.research_study',side_effect=StudyCancelled()),patch('app.main.save_strategy_run') as save:
             self.assertEqual(post(path,p)[0],408);self.assertEqual(post(path,p)[0],408);save.assert_not_called()
+
+    def test_opt_in_diagnostics_actual_route_no_write_and_declared_seal(self):
+        a,p=self.request_body();p['config']['diagnostics']={'periods_per_year':525600,'adverse_open_gap_bps':'50','delay_expected_opens':1};path=f'{PATH}/{a.version.strategy_id}/research-preview'
+        with patch('app.main.load_strategy_detail',return_value=summary(a.version)),patch('app.main.load_strategy_version_detail',return_value=detail(a.version)),patch('app.main.save_strategy_run') as store:
+            status,h,raw=post(path,p);self.assertEqual(status,200,raw);doc=response_json(raw);self.assertFalse(doc['persisted']);self.assertEqual(doc['selection_seal']['selection_inputs']['diagnostics_declared'],p['config']['diagnostics']);self.assertEqual(len(doc['diagnostics_oos']['execution_shocks']),2);self.assertEqual(doc['diagnostics_oos']['metrics']['periods_per_year_declared'],525600);store.assert_not_called()
+            p['config']['diagnostics']['delay_expected_opens']=False;self.assertEqual(post(path,p)[0],400);store.assert_not_called()

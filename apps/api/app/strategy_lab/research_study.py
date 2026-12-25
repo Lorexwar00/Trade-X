@@ -14,6 +14,7 @@ from app.strategy_lab.filter_pipeline import _shape,_parse_decimal,_decimal_text
 from app.strategy_lab.persistence import content_digest,result_payload,canonical_json
 from app.strategy_lab.portfolio_contract import parse_leg_policy,parse_portfolio_policy
 from app.strategy_lab.portfolio_simulation import Leg,simulate
+from app.strategy_lab.study_diagnostics import parse_diagnostics,periodic_metrics
 
 SCHEMA='chronological-study-v1';MAX_CANDIDATES=8;MAX_RUNS=56;MAX_UNITS=2_000_000;MAX_RESULT=1_500_000
 class StudyCancelled(Exception):pass
@@ -171,7 +172,7 @@ def contextual_ranking(observations,key,cutoff,minimum):
 
 def _study(versions,dataset,leg_raw,portfolio_raw,config,cancelled):
     if cancelled():raise StudyCancelled()
-    d=_shape(config,{'requested_start','requested_end','split','optimizer','seed','bootstrap_block','bootstrap_reps','ablation'},'study settings');seed=integer(d['seed'],0,2**32-1);block=integer(d['bootstrap_block'],1,8);reps=integer(d['bootstrap_reps'],100,2000)
+    d=_shape(config,{'requested_start','requested_end','split','optimizer','seed','bootstrap_block','bootstrap_reps','ablation'}|({'diagnostics'} if type(config) is dict and 'diagnostics' in config else set()),'study settings');diag=parse_diagnostics(d['diagnostics']) if 'diagnostics' in d else None;seed=integer(d['seed'],0,2**32-1);block=integer(d['bootstrap_block'],1,8);reps=integer(d['bootstrap_reps'],100,2000)
     choices,opt=candidates(versions,d['optimizer'],seed);base=versions[0];spec,_=parse_version_parameters(dict(base.parameters));lp=parse_leg_policy(leg_raw);policy=parse_portfolio_policy(portfolio_raw)
     if dataset is None:_,e,source_start,source_end,primary=synthetic_inputs(dict(base.parameters));description='server_generated_deterministic_synthetic_advanced_v1'
     else:
@@ -200,14 +201,14 @@ def _study(versions,dataset,leg_raw,portfolio_raw,config,cancelled):
     # Each candidate/fold uses only clipped evidence. Cache within request;
     # never use provider storage or persist anything.
     cache={};runs=0
-    def one(candidate,w,leg=lp):
+    def one(candidate,w,leg=lp,shock=None):
         nonlocal runs
         if cancelled():raise StudyCancelled()
-        key=(candidate.content_hash,candidate.version_id,w.starts,w.ends,content_digest(leg))
+        key=(candidate.content_hash,candidate.version_id,w.starts,w.ends,content_digest(leg),None if shock is None else content_digest(shock))
         if key not in cache:
             runs+=1
             if runs>MAX_RUNS:raise ValueError('study run budget exceeded')
-            x=simulate([Leg(candidate,clipped(e,w),leg)],policy,requested_start=w.starts,requested_end=w.ends);cache[key]=(report(x,w,minimum),x)
+            x=simulate([Leg(candidate,clipped(e,w),leg)],policy,requested_start=w.starts,requested_end=w.ends,diagnostic_shock=shock);cache[key]=(report(x,w,minimum),x)
         return cache[key]
     # Phase A: train then validate. No call to one(...,oos) here.
     folds_out=[];observations=[];validation_by={v.version_id:[] for v,_,_ in choices};train_by={v.version_id:[] for v,_,_ in choices}
@@ -229,14 +230,27 @@ def _study(versions,dataset,leg_raw,portfolio_raw,config,cancelled):
     rank=sorted((r for r in ranking if r['eligible']),key=lambda r:(-r['validation_score'],-r['training_score'],r['candidate_id']))
     chosen=next((v for v,_,_ in choices if rank and v.version_id==rank[0]['candidate_id']),None)
     dev=clipped(e,folds[-1][1]);seal={'schema':SCHEMA,'source_description':description,'development_evidence_digest':content_digest(_evidence_document(dev)),'development_end_exclusive':folds[-1][1].ends,'candidate_specs':[(v.version_id,v.content_hash,dict(v.parameters)) for v,_,_ in choices],'selection_inputs':{'split':d['split'],'optimizer':opt,'optimizer_declared':d['optimizer'],'seed':seed,'leg_policy':result_payload(lp),'portfolio_policy':result_payload(policy),'ablation':abl,'bootstrap_block':block,'bootstrap_reps':reps},'development_folds_digest':content_digest(folds_out),'ranking':ranking,'selected_candidate_id':None if chosen is None else chosen.version_id,'oos_window':oos.document(),'oos_gap_closes':oos_gap}
+    if diag is not None:seal['selection_inputs']['diagnostics_declared']=d['diagnostics']
     selection_seal=result_payload(seal);selection_digest=content_digest(selection_seal)
-    result_oos=None;oos_ledger=None;funn=None;stress=[];perturbations=[];ablation=None;boot=None;params=None
+    result_oos=None;oos_ledger=None;funn=None;stress=[];perturbations=[];ablation=None;boot=None;params=None;diagnostics_oos=None
     if chosen is not None:
         # Phase B: one selected baseline OOS. Diagnostics are declared before
         # evaluation; no selection/change of candidate after opening holdout.
         result_oos,_raw=one(chosen,oos);oos_ledger={k:_raw[k] for k in ('fills','ledger','signals','assumptions')};p,_=parse_version_parameters(dict(chosen.parameters));funn=funnel(p,clipped(e,oos),oos)
         for scenario in ('base','prudent','adverse'):
             r,_=one(chosen,oos,replace(lp,cost_scenario=scenario));stress.append({'scenario':scenario,'report':r})
+        if diag is not None:
+            # Post-selection only. Same immutable strategy, evidence and time
+            # cutoff; neither counterfactual can influence any ranking.
+            cp=clipped(e,oos);clipped_primary=next(s for s in cp.streams if s.stream.id==spec.primary)
+            metrics=periodic_metrics(_raw,oos,clipped_primary,diag['periods_per_year'])
+            shocks=[]
+            for name,key in (('adverse_open_gap','gap_shock'),('delayed_expected_open','latency_shock')):
+                if key=='gap_shock' and lp.fill_mode!='ohlc_assumed':
+                    shocks.append({'scenario':name,'status':'INCONCLUSIVE','reason':'OHLC_only_no_fabricated_BBO','report':None});continue
+                r,raw=one(chosen,oos,shock=diag[key])
+                shocks.append({'scenario':name,'status':'diagnostic_not_selection','report':r,'execution_shock':raw['execution_shock'],'signal_trace':[{k:x[k] for k in ('at','action','reason')} for x in raw['signals']]})
+            diagnostics_oos={'metrics':metrics,'execution_shocks':shocks,'comparison':'counterfactual diagnostics only; no fabricated observed BBO/fills or selection'}
         boot=bootstrap([t['net_pnl'] for t in result_oos['trades']],seed,block,reps)
         if opt is not None:
             si,fi=opt['path'];step=_parse_decimal(d['optimizer']['step'])
@@ -265,6 +279,7 @@ def _study(versions,dataset,leg_raw,portfolio_raw,config,cancelled):
     manifest={'schema':SCHEMA,'source_kind':e.kind,'source_description':description,'source_rights_asserted':e.rights_asserted,'source_evidence_digest':content_digest(_evidence_document(clipped(received,digest_window))),'effective_evidence_digest':content_digest(_evidence_document(clipped(e,digest_window))),'digest_observation_scope':'through_oos' if chosen is not None else 'development_only_no_oos_simulation','source_window_start':source_start,'source_window_end':source_end,'requested_start':start,'requested_end':end,'provider_verified':False,'calendar_verified':False,'as_observed':False,'persisted':False,'raw_retained':False,'simulation_only':True,'selection_digest':selection_digest,'selection_config':d,'leg_policy':result_payload(lp),'portfolio_policy':result_payload(policy),'base_version_id':base.version_id,'base_version_hash':base.content_hash,'candidate_count':len(choices),'omitted_early_decisions':unused,'cold_start_each_fold':True,'cross_fold_label_overlap':'no carry; clipped observation, explicit unused closes between phases; open cycle disqualifies selection','holdout_scope':'single selected baseline per request; no lifetime holdout freshness claim; diagnostics never feed selection'}
     manifest=result_payload(manifest);manifest['manifest_hash']=content_digest(manifest)
     doc={'schema':SCHEMA,'manifest':manifest,'selection_digest':selection_digest,'selection_seal':selection_seal,'selected_candidate_id':None if chosen is None else chosen.version_id,'selected_candidate_spec':params,'status':'INCONCLUSIVE' if result_oos is None or result_oos['status']!='eligible' else 'completed_research_only','candidate_ranking':ranking,'candidate_comparison':[comparison(base,v,kind) for v,kind,_ in choices],'folds':folds_out,'oos':result_oos,'oos_ledger':oos_ledger,'oos_window':oos.document(),'oos_gap_closes':oos_gap,'funnel_oos':funn,'ablation_oos':ablation,'stress_oos':stress,'parameter_perturbation_oos':perturbations,'bootstrap_oos':boot,'prior_oos_context':matrix,'prior_oos_context_unavailable_reason':None if matrix is not None else 'no_eligible_candidate_holdout_context_not_opened','context_development_matrix':[{'candidate_id':x['candidate_id'],'context':x['context'],'available_at':x['available_at'],'closed_cycles':x['validation']['completed_cycles'],'status':x['validation']['status'],'net_cash':x['validation']['closed_cycle_net_pnl']} for x in observations],'simulation_runs':runs,'persisted':False,'as_observed':False,'simulation_only':True,'promotion_performed':False,'comparison_scope':'only same primary/streams/pinned simulation; no global winner. Hypothetical cost/risk score, not investment advice.'}
+    if diag is not None:doc['diagnostics_oos']=diagnostics_oos
     out=result_payload(doc);out['result_hash']=content_digest(out)
     if len(canonical_json(out).encode('utf-8'))>MAX_RESULT:raise ValueError('study response budget exceeded; reduce folds/candidates')
     return out

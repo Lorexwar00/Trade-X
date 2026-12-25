@@ -82,6 +82,16 @@ class PortfolioPolicy:
         if self.max_abs_correlation is not None:_dec(self.max_abs_correlation,'0','1')
 
 @dataclass(frozen=True,slots=True)
+class ExecutionShock:
+    """Explicit, retrospective OOS diagnostic only. Never quotes or live fills."""
+    adverse_open_gap_bps:D=D0
+    delay_expected_opens:int=0
+    def __post_init__(self):
+        _dec(self.adverse_open_gap_bps,'0','1000')
+        _int(self.delay_expected_opens,0,4)
+        if bool(self.adverse_open_gap_bps)==bool(self.delay_expected_opens):raise ValueError('one distinct nonzero execution shock required')
+
+@dataclass(frozen=True,slots=True)
 class Leg:
     version:StrategyVersion;evidence:Evidence;policy:LegPolicy
     def __post_init__(self):
@@ -103,6 +113,7 @@ class _Asset:
     position:_Position|None=None
     mark:D|None=None;mark_at:datetime|None=None
     pending:tuple[datetime,D,D|None]|None=None
+    pending_delay:int=0
     loss_streak:int=0;cooldown_until:datetime|None=None
     consumed_quotes:dict=field(default_factory=dict)
 
@@ -180,17 +191,18 @@ def _trigger(bar,pos,long,policy):
     if hit_t:return 'target',t,False
     return None
 
-def simulate(legs:Sequence[Leg],policy:PortfolioPolicy,*,requested_start:datetime,requested_end:datetime)->dict:
+def simulate(legs:Sequence[Leg],policy:PortfolioPolicy,*,requested_start:datetime,requested_end:datetime,diagnostic_shock:ExecutionShock|None=None)->dict:
     """Deterministic portfolio replay from cold start; strict exclusive end."""
     if type(legs) not in (tuple,list) or not 1<=len(legs)<=MAX_LEGS or any(type(a) is not Leg for a in legs) or type(policy) is not PortfolioPolicy:raise ValueError('bounded portfolio inputs required')
+    if diagnostic_shock is not None and (type(diagnostic_shock) is not ExecutionShock or len(legs)!=1 or diagnostic_shock.adverse_open_gap_bps and any(l.policy.fill_mode!='ohlc_assumed' for l in legs)):raise ValueError('one-leg diagnostic; price-gap proxy requires OHLC assumption')
     if len({a.version.strategy_id for a in legs})!=len(legs):raise ValueError('one selected immutable version per strategy')
     start,end=_utc(requested_start),_utc(requested_end)
     if start>=end:raise ValueError('positive retrospective window required')
     if sum(len(s.bars)+len(s.quotes) for l in legs for s in l.evidence.streams)>MAX_ROWS:raise ValueError('aggregate portfolio data budget')
     with localcontext(_decimal_context()):
-        return _simulate(legs,policy,start,end)
+        return _simulate(legs,policy,start,end,diagnostic_shock)
 
-def _simulate(legs,policy,start,end):
+def _simulate(legs,policy,start,end,shock=None):
     assets={};events={}
     for leg in legs:
         spec,sim=parse_version_parameters(dict(leg.version.parameters));primary=next((x for x in leg.evidence.streams if x.stream.id==spec.primary),None)
@@ -256,7 +268,13 @@ def _simulate(legs,policy,start,end):
         session=next((x for x in a.primary.sessions if x.opens<=at<x.closes),None)
         quote=_quote(a,at,session.opens,side) if p.fill_mode=='quote_at_detection' and session is not None else None
         if p.fill_mode=='quote_at_detection' and quote is None:note(a,at,'no_fill','eligible_quote_or_size_unavailable');return
-        ref=quote[0] if quote else bar.open
+        actual_ref=quote[0] if quote else bar.open
+        ref=actual_ref
+        if shock is not None and shock.adverse_open_gap_bps:
+            # Price shock is an explicit counterfactual opening execution
+            # reference only; original bar/quote and marking are unchanged.
+            ref=actual_ref*(D1+(D1 if long else -D1)*shock.adverse_open_gap_bps/BPS)
+            note(a,at,'diagnostic','hypothetical_adverse_open_gap',original_open=actual_ref,shocked_reference=ref,signal_at=signal_at,bps=shock.adverse_open_gap_bps)
         if abs(ref-signal_price)*BPS/signal_price>a.simulation.execution_policy.max_entry_gap_bps:note(a,at,'no_fill','entry_gap_limit');return
         one=_cost(a,side,ref,D1,quote=quote is not None)
         if one is None:note(a,at,'no_fill','cost_unavailable');return
@@ -271,7 +289,7 @@ def _simulate(legs,policy,start,end):
         # Fixed quantity is preserved as the request; any risk cap reduction
         # is reported explicitly, never hidden. All arithmetic in ledger units.
         collateral_unit=notional*(D1 if long else p.short_margin_rate)+unit_fee
-        mark_notional=ref*t.multiplier;mark_loss=max(D0,(price-ref if long else ref-price)*t.multiplier+unit_fee)
+        mark_notional=actual_ref*t.multiplier;mark_loss=max(D0,(price-actual_ref if long else actual_ref-price)*t.multiplier+unit_fee)
         gross_frac=policy.max_gross_pct/HUNDRED;concentration_frac=policy.max_concentration_pct/HUNDRED
         cap_cash=max(D0,cash-reserve())/collateral_unit;cap_gross=max(D0,e*gross_frac-gross)/(mark_notional+mark_loss*gross_frac);cap_concentration=max(D0,e*concentration_frac-per.get(a.key,D0))/(mark_notional+mark_loss*concentration_frac)
         request=_floor(desired,t.lot);qty=_floor(min(request,cap_cash,cap_gross,cap_concentration,quote[1] if quote else request),t.lot)
@@ -280,14 +298,14 @@ def _simulate(legs,policy,start,end):
         if fill is None:note(a,at,'no_fill','cost_unavailable');return
         price,commission,adj=fill
         if (notional*(D1 if long else p.short_margin_rate)*qty+commission)>cash-reserve():note(a,at,'risk_veto','cash_or_margin_limit');return
-        predicted_equity=e+(ref-price if long else price-ref)*qty*t.multiplier-commission
-        predicted_exposure=ref*qty*t.multiplier
+        predicted_equity=e+(actual_ref-price if long else price-actual_ref)*qty*t.multiplier-commission
+        predicted_exposure=actual_ref*qty*t.multiplier
         if predicted_equity<=0 or gross+predicted_exposure>predicted_equity*gross_frac or per.get(a.key,D0)+predicted_exposure>predicted_equity*concentration_frac:note(a,at,'risk_veto','post_cost_exposure_limit');return
         target_qty=_floor(qty*p.target_fraction,t.lot)
         if target_qty<=0:note(a,at,'risk_veto','partial_target_below_lot');return
         a.position=_Position(qty,price,commission,at,signal_at,stop,target,target_qty)
-        a.mark=ref;a.mark_at=at
-        book(a,at,'entry',side,qty,price,commission,ref,adj,'hypothetical_quote' if quote else 'hypothetical_next_open_full_liquidity_assumption',quote,signal_at)
+        a.mark=actual_ref;a.mark_at=at
+        book(a,at,'entry',side,qty,price,commission,ref,adj,'hypothetical_quote' if quote else 'diagnostic_adverse_open_reference' if shock is not None and shock.adverse_open_gap_bps else 'hypothetical_next_open_full_liquidity_assumption',quote,signal_at)
         note(a,at,'partial_fill' if qty<request else 'filled','entry_simulated',requested=request,filled=qty,estimated_stop_loss=estimated_loss*qty,stop=stop,target=target,remaining_not_filled=request-qty)
     def exit_leg(a,bar,at):
         nonlocal realized,loss_streak,cooldown_until,ambiguous
@@ -348,15 +366,23 @@ def _simulate(legs,policy,start,end):
             if trace is None or trace.verdict is not Verdict.PASS:continue
             bar=a.bars.get(b0)
             if a.position is not None:note(a,at,'candidate_skipped','position_open_or_unresolved');continue
+            if shock is not None and shock.delay_expected_opens and a.pending is not None:note(a,at,'candidate_skipped','original_delayed_candidate_pending');continue
             if bar is None or bar.available_at!=b0:note(a,at,'no_fill','decision_evidence_unavailable');continue
             future=[(x,y) for x,y in a.spans if x>=at]
             if not future:note(a,at,'no_fill','next_expected_open_outside_window');continue
             next_at,_=future[0];atr=None
             if a.leg.policy.stop_mode=='atr':atr=a.reader.read(Ref(a.primary.stream.id,Indicator('atr',a.leg.policy.atr_period)),at).reading.value
-            a.pending=(at,bar.close,atr);note(a,at,'candidate','pending_next_expected_open',expected_open=next_at)
+            a.pending=(at,bar.close,atr);a.pending_delay=0 if shock is None else shock.delay_expected_opens;note(a,at,'candidate','pending_next_expected_open',expected_open=next_at)
         for key,a0,b0 in sorted(kind['open']):
             a=assets[key]
-            if a.pending is not None:entry(a,a.bars.get(b0),at)
+            if a.pending is not None:
+                if a.pending_delay:
+                    signal_at=a.pending[0]
+                    if at-signal_at>timedelta(minutes=a.leg.policy.entry_expiry_minutes):
+                        a.pending=None;a.pending_delay=0;note(a,at,'no_fill','candidate_expired',signal_at=signal_at)
+                    else:
+                        a.pending_delay-=1;note(a,at,'diagnostic','expected_open_delayed',remaining_opens=a.pending_delay,signal_at=signal_at)
+                else:entry(a,a.bars.get(b0),at)
         eq,exposure,_=value(at)
         if eq is not None:peak=max(peak,eq)
         marks.append({'at':at,'cash':cash,'equity':eq,'gross_exposure':exposure,'short_collateral':reserve(),'drawdown_pct':None if eq is None else max(D0,(peak-eq)*HUNDRED/peak)})
@@ -365,4 +391,7 @@ def _simulate(legs,policy,start,end):
     eq,gross,_=value(end)
     if cash!=policy.initial_cash+sum((x['cash_delta'] for x in ledger),D0):raise AssertionError('cash reconciliation failed')
     if fees!=sum((f['fee'] for f in fills),D0):raise AssertionError('fee reconciliation failed')
-    return {'schema':SCHEMA,'simulation_only':True,'as_observed':False,'provider_verified':False,'calendar_verified':False,'currency':policy.currency,'requested_start':start,'requested_end':end,'initial_cash':policy.initial_cash,'final_cash':cash,'final_equity':eq,'final_gross_exposure':gross,'realized_net_pnl':realized,'fees':fees,'short_collateral':reserve(),'open_positions':open_positions,'fills':fills,'ledger':ledger,'signals':signals,'equity_series':marks,'ambiguous_intrabar_count':ambiguous,'declared_calendar_bounds':{k:{'first_open':a.primary.sessions[0].opens,'last_close':a.primary.sessions[-1].closes,'window_outside_declared_bounds':start<a.primary.sessions[0].opens or end>a.primary.sessions[-1].closes+timedelta(microseconds=1)} for k,a in sorted(assets.items())},'decision_trace':{k:[{'cutoff':t.cutoff,'verdict':t.verdict.value,'state':t.state,'reason':t.reason,'stage_verdicts':[g.verdict.value for g in t.groups],'reset_verdict':None if t.reset is None else t.reset.verdict.value} for t in a.traces.values()] for k,a in sorted(assets.items())},'signal_counts':{k:{v:sum(t.verdict.value==v for t in a.traces.values()) for v in ('pass','fail','unknown')} for k,a in sorted(assets.items())},'assumptions':['retrospective caller-declared data; not source or calendar verification','OHLC next-open is an explicit hypothetical open price from the fixed retrospective snapshot; full-bar receipt does not establish opening availability. Extending cutoff with unchanged snapshot cannot change that assumed fill; no future bar volume used at entry. BBO entry does not require the future candle.','OHLC barrier/gap reference is hypothetical; cash recognized at known close. Ordering uses explicit stop-first or target-first, no actual tick execution or guarantee of price','quote fills use declared eligible side and size; no depth or queue inference','entry bar can trigger after hypothetical open at its known close; trailing updates next bar only','partial exit may remain pending; missing/late exit evidence freezes affected position and equity','single declared currency; no FX conversions or leveraged positions; short collateral is synthetic','last-known marks labeled with bounded age; unavailable equity is null; stop risk is not a guaranteed maximum loss']}
+    out={'schema':SCHEMA,'simulation_only':True,'as_observed':False,'provider_verified':False,'calendar_verified':False,'currency':policy.currency,'requested_start':start,'requested_end':end,'initial_cash':policy.initial_cash,'final_cash':cash,'final_equity':eq,'final_gross_exposure':gross,'realized_net_pnl':realized,'fees':fees,'short_collateral':reserve(),'open_positions':open_positions,'fills':fills,'ledger':ledger,'signals':signals,'equity_series':marks,'ambiguous_intrabar_count':ambiguous,'declared_calendar_bounds':{k:{'first_open':a.primary.sessions[0].opens,'last_close':a.primary.sessions[-1].closes,'window_outside_declared_bounds':start<a.primary.sessions[0].opens or end>a.primary.sessions[-1].closes+timedelta(microseconds=1)} for k,a in sorted(assets.items())},'decision_trace':{k:[{'cutoff':t.cutoff,'verdict':t.verdict.value,'state':t.state,'reason':t.reason,'stage_verdicts':[g.verdict.value for g in t.groups],'reset_verdict':None if t.reset is None else t.reset.verdict.value} for t in a.traces.values()] for k,a in sorted(assets.items())},'signal_counts':{k:{v:sum(t.verdict.value==v for t in a.traces.values()) for v in ('pass','fail','unknown')} for k,a in sorted(assets.items())},'assumptions':['retrospective caller-declared data; not source or calendar verification','OHLC next-open is an explicit hypothetical open price from the fixed retrospective snapshot; full-bar receipt does not establish opening availability. Extending cutoff with unchanged snapshot cannot change that assumed fill; no future bar volume used at entry. BBO entry does not require the future candle.','OHLC barrier/gap reference is hypothetical; cash recognized at known close. Ordering uses explicit stop-first or target-first, no actual tick execution or guarantee of price','quote fills use declared eligible side and size; no depth or queue inference','entry bar can trigger after hypothetical open at its known close; trailing updates next bar only','partial exit may remain pending; missing/late exit evidence freezes affected position and equity','single declared currency; no FX conversions or leveraged positions; short collateral is synthetic','last-known marks labeled with bounded age; unavailable equity is null; stop risk is not a guaranteed maximum loss']}
+    if shock is not None:
+        out['execution_shock']={'adverse_open_gap_bps':shock.adverse_open_gap_bps,'delay_expected_opens':shock.delay_expected_opens,'unexecuted_pending_count':sum(a.pending is not None for a in assets.values()),'simulated_counterfactual_only':True}
+    return out

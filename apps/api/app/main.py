@@ -28,6 +28,7 @@ from app.database import (
     StoreInvalidInput,
     StoreArchived,
     set_strategy_archive as save_strategy_archive,
+    rename_strategy as save_strategy_name,
     StoreNotFound,
     StorePayloadTooLarge,
     StoreRevisionConflict,
@@ -399,6 +400,7 @@ class StrategyCreateInput(BaseModel):
 
     name: str = Field(min_length=1, max_length=160)
     version: StrategyVersionInput
+    response_mode: Optional[Literal["summary"]] = None
 
     @field_validator("name")
     @classmethod
@@ -791,6 +793,21 @@ def create_strategy_route(
             str(strategy_id), 1, body.version.model_dump(), version_id=str(version_id)
         )
         spec = version_spec(version)
+        if body.response_mode=='summary':
+            try:existing=load_strategy_detail(principal,strategy_id)
+            except StoreNotFound:existing=None
+            if existing is not None:
+                try:prior=load_strategy_version_detail(principal,strategy_id,version_id)
+                except StoreNotFound:prior=None
+                if prior is None or prior.get('strategy_name')!=body.name or prior.get('content_hash')!=version.content_hash or prior.get('spec')!=spec:
+                    return _error(412,'idempotency_conflict','La chiave è già associata a una richiesta diversa.',getattr(request.state,'request_id','unavailable'))
+                return JSONResponse(status_code=200,content=jsonable_encoder({'strategy':existing}),headers={'Cache-Control':'no-store'})
+            require_new_version_engine(version)
+            saved=save_strategy(principal,strategy_id,version_id,body.name,1,spec,version.content_hash)
+            if saved is None:raise StoreUnavailable
+            summary=load_strategy_detail(principal,strategy_id)
+            if summary is None:raise StoreUnavailable
+            return JSONResponse(status_code=200 if saved.get('replayed') else 201,content=jsonable_encoder({'strategy':summary}),headers={'Cache-Control':'no-store'})
         existing = _load_strategy(principal, strategy_id)
         if existing is not None:
             stored = next(
@@ -834,6 +851,27 @@ def add_strategy_version_route(
     from app.strategy_lab.persistence import build_version, version_spec, require_new_version_engine
 
     try:
+        if body.response_mode=='summary':
+            summary=load_strategy_detail(principal,strategy_id)
+            if summary is None:return _strategy_not_found(request)
+            version_id=uuid5(strategy_id,f'version:{idempotency_key}')
+            try:prior=load_strategy_version_detail(principal,strategy_id,version_id)
+            except StoreNotFound:prior=None
+            if prior is not None:
+                number=int(prior['version_number']);version=build_version(str(strategy_id),number,body.version.model_dump(),version_id=str(version_id));spec=version_spec(version)
+                if prior.get('strategy_name')!=body.name or prior.get('content_hash')!=version.content_hash or prior.get('spec')!=spec:
+                    return _error(412,'idempotency_conflict','La chiave è già associata a una richiesta diversa.',getattr(request.state,'request_id','unavailable'))
+            else:
+                if int(summary.get('revision',0))!=body.expected_revision:raise StoreRevisionConflict
+                latest,_=load_strategy_versions(principal,strategy_id,1,None);number=int(latest[0]['version_number'])+1 if latest else 1
+                version=build_version(str(strategy_id),number,body.version.model_dump(),version_id=str(version_id));require_new_version_engine(version);spec=version_spec(version)
+            # Existing DB atomic CAS/replay compares exact idempotency key and
+            # original expected revision, including archived historical replay.
+            saved=save_strategy_version(principal,strategy_id,body.expected_revision,idempotency_key,version_id,number,body.name,spec,version.content_hash)
+            if saved is None:raise StoreUnavailable
+            updated=load_strategy_detail(principal,strategy_id)
+            if updated is None:raise StoreUnavailable
+            return JSONResponse(status_code=200 if saved.get('replayed') else 201,content=jsonable_encoder({'strategy':updated}),headers={'Cache-Control':'no-store'})
         strategy = _load_strategy(principal, strategy_id)
         if strategy is None:
             return _strategy_not_found(request)
@@ -898,6 +936,26 @@ def strategy_archive_route(strategy_id:UUID,body:StrategyArchiveInput,request:Re
     return JSONResponse(content=jsonable_encoder({'strategy':row}),headers={'Cache-Control':'no-store'})
 
 
+class StrategyRenameInput(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    expected_revision:int=Field(ge=1,strict=True)
+    name:str=Field(min_length=1,max_length=160,strict=True)
+    @field_validator('name')
+    @classmethod
+    def clean_name(cls,value:str)->str:
+        v=value.strip()
+        if not v or any(ord(x)<32 or ord(x)==127 for x in v):raise ValueError('invalid name')
+        return v
+
+
+@api.post('/api/v1/me/strategies/{strategy_id}/rename',include_in_schema=False)
+def strategy_rename_route(strategy_id:UUID,body:StrategyRenameInput,request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    try:row=save_strategy_name(principal,strategy_id,body.expected_revision,body.name)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    if row is None:return _strategy_not_found(request)
+    return JSONResponse(content=jsonable_encoder({'strategy':row}),headers={'Cache-Control':'no-store'})
+
+
 @api.post("/api/v1/me/strategies/{strategy_id}/promotions", include_in_schema=False)
 def promote_strategy_route(
     strategy_id: UUID,
@@ -906,9 +964,8 @@ def promote_strategy_route(
     principal: AuthenticatedPrincipal = Depends(require_strategy_write),
 ) -> JSONResponse:
     try:
-        strategy = _load_strategy(principal, strategy_id)
-        if strategy is None:
-            return _strategy_not_found(request)
+        # Exact owner-scoped transactional CAS handles existence/version/role;
+        # avoid loading the complete historical strategy only to promote one ID.
         event = promote_saved_version(
             principal, strategy_id, body.version_id, body.expected_revision, body.reason,
         )

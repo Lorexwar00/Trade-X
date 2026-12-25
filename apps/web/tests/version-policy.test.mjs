@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {verifiedVersion,versionBacktestPolicy,cloneVersionDraft} from '../app/strategy-lab/version-policy.ts';
+import {verifiedVersion,versionBacktestPolicy,cloneVersionDraft,verifyPortfolioVersions} from '../app/strategy-lab/version-policy.ts';
 import {makeArchiveIntent,archiveRequest} from '../app/strategy-lab/archive-intent.ts';
 const id='22222222-2222-4222-8222-222222222222';
 const expected={version_id:'33333333-3333-4333-8333-333333333333',version_number:1,content_hash:'a'.repeat(64)};
@@ -50,7 +50,25 @@ import {isTemporaryPreviewPath} from '../app/strategy-lab/session-gate.ts';
 test('temporary preview interruption allowlist remains exact; durable writes remain uncertain',()=>{
  const root='/api/strategy-lab/strategies';for(const leaf of ['validate','calendar-preview','builder-preview','advanced-preview','portfolio-preview','screen-preview','news-preview','monitoring-fixture'])assert.equal(isTemporaryPreviewPath(root+'/'+leaf,root),true);
  for(const leaf of ['import-validate','market-preview','capital-preview','research-preview','adaptive-preview'])assert.equal(isTemporaryPreviewPath(root+'/'+id+'/'+leaf,root),true);
- for(const leaf of ['archive','capital-backtest','versions','promotions','backtests','quant-provider-import','quant-import','quant-fixture'])assert.equal(isTemporaryPreviewPath(root+'/'+id+'/'+leaf,root),false);
+ for(const leaf of ['archive','rename','capital-backtest','versions','promotions','backtests','quant-provider-import','quant-import','quant-fixture'])assert.equal(isTemporaryPreviewPath(root+'/'+id+'/'+leaf,root),false);
  for(const leaf of ['watchlist','alert-policy','ack-alert'])assert.equal(isTemporaryPreviewPath(root+'/'+leaf,root),false);
  for(const other of [root+'/x/capital-preview',root+'/'+id+'/other/research-preview',root+'/screen-preview?fake=1','/other/screen-preview',root+'/'+id+'/capital-preview/'])assert.equal(isTemporaryPreviewPath(other,root),false);
+});
+
+
+test('G10 portfolio must return exact one immutable version hash per selected strategy',()=>{
+ const legs=[{strategy_id:'a',version_id:'va'},{strategy_id:'b',version_id:'vb'}],hashes={va:'a'.repeat(64),vb:'b'.repeat(64)},a={...legs[0],version_hash:hashes.va},b={...legs[1],version_hash:hashes.vb};
+ assert.doesNotThrow(()=>verifyPortfolioVersions({versions:[b,a]},legs,hashes));
+ for(const versions of [[a],[a,a],[a,{...b,version_hash:hashes.va}],[a,{...b,strategy_id:'c'}],[a,{...b,version_id:'vc'}],[a,{...b,version_hash:undefined}]])assert.throws(()=>verifyPortfolioVersions({versions},legs,hashes));
+});
+
+import {browserChildEnv} from './browser-child-env.mjs';
+test('G10 disposable admin, migration and provider credentials never reach runtime children',()=>{
+ const inherited={PATH:'/test',TX_TEST_BROWSER_ADMIN_DATABASE_URL:'admin',TX_TEST_BROWSER_E2E:'1',TX_TEST_OTHER:'x',TX_MIGRATOR_DATABASE_URL:'migration',TX_DATABASE_URL:'old',TX_ALPACA_KEY_ID:'opaque',TX_GOOGLE_CLIENT_SECRET:'opaque',TX_FORWARD_WORKER_DATABASE_URL:'worker',TX_OBSERVED_TOKEN:'opaque',TX_CSRF_HMAC_KEY_HEX:'old-secret',TX_CURSOR_HMAC_KEY:'old-secret',PGPASSWORD:'pg-secret',DATABASE_URL:'legacy'};
+ const {api,web}=browserChildEnv(inherited,{TX_DATABASE_URL:'runtime'},{TX_STRATEGY_API_ORIGIN:'https://127.0.0.1:49154'});
+ assert.deepEqual(api,{PATH:'/test',TX_DATABASE_URL:'runtime'});
+ assert.deepEqual(web,{PATH:'/test',TX_STRATEGY_API_ORIGIN:'https://127.0.0.1:49154'});
+ assert.equal(inherited.TX_TEST_BROWSER_ADMIN_DATABASE_URL,'admin');
+ assert.throws(()=>browserChildEnv(inherited,{TX_TEST_BROWSER_ADMIN_DATABASE_URL:'admin'},{}),/leaked/);
+ assert.throws(()=>browserChildEnv(inherited,{}, {TX_DATABASE_URL:'db'}),/must not reach web/);
 });

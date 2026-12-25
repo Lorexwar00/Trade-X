@@ -32,3 +32,9 @@ export function cloneVersionDraft(version:VerifiedVersion) {
   return {rule:version.rule,engineVersion:engine,parameters:JSON.stringify(version.parameters,null,2),reason:'',
     base:{strategy_id:version.strategy_id,version_id:version.version_id,version_number:version.version_number,content_hash:version.content_hash,engine_version:version.engine_version}};
 }
+
+/** Match every returned portfolio leg to the exact selected immutable IDs/hash. */
+export function verifyPortfolioVersions(manifest:unknown,legs:Record<string,unknown>[],hashes:Record<string,string>):void {
+ const result=record(manifest),actual=result.versions;
+ if(!Array.isArray(actual)||actual.length!==legs.length||new Set(actual.map(x=>record(x).strategy_id)).size!==legs.length||actual.some(x=>{const v=record(x);return !legs.some(l=>l.strategy_id===v.strategy_id&&l.version_id===v.version_id&&typeof l.version_id==='string'&&typeof hashes[l.version_id]==='string'&&hashes[l.version_id]===v.version_hash);}))throw new Error('Versioni del portfolio non corrispondenti.');
+}

@@ -227,6 +227,17 @@ class OwnerPipelineRoutesTests(TestCase):
                 self.assertEqual(read.call_args.args[0],PRINCIPAL)
             self.assertEqual(post(PATH,{'name':'bad','version':version_input(engine='engine-v1')},key='filter-pipeline-invalid-01')[0],400)
 
+    def test_rename_owner_cas_and_promote_no_full_history(self):
+        from app.database import StoreRevisionConflict,StoreNotFound
+        sid=str(STRATEGY);path=f'{PATH}/{sid}/rename';payload={'name':' new metadata ','expected_revision':1}
+        self.assertEqual(post(path,payload,principal=None)[0],401);self.assertEqual(post(path,payload,handler=app)[0],503)
+        with patch('app.main.save_strategy_name',return_value={'id':sid,'name':'new metadata','revision':2,'active_version_id':str(VERSION),'archived_at':None}) as save,patch('app.main._load_strategy') as history:
+            status,h,raw=post(path,payload);self.assertEqual(status,200,raw);self.assertEqual(h['cache-control'],'no-store');save.assert_called_once_with(PRINCIPAL,STRATEGY,1,'new metadata');history.assert_not_called()
+            self.assertEqual(post(path,{**payload,'expected_revision':True})[0],400);self.assertEqual(post(path,{**payload,'name':' '})[0],400);self.assertEqual(post(path,{**payload,'owner_id':str(OTHER)})[0],400)
+            save.side_effect=StoreRevisionConflict();self.assertEqual(post(path,payload)[0],412);save.side_effect=StoreNotFound();self.assertEqual(post(path,payload)[0],404)
+        with patch('app.main._load_strategy') as history,patch('app.main.promote_saved_version',return_value={'active_version_id':str(VERSION)}) as promote:
+            self.assertEqual(post(f'{PATH}/{sid}/promotions',{'version_id':str(VERSION),'expected_revision':1,'reason':'fixture'})[0],200);history.assert_not_called();promote.assert_called_once_with(PRINCIPAL,STRATEGY,VERSION,1,'fixture')
+
     def test_real_route_manual_without_raw_source_storage_and_gates(self):
         v=version();strategy=stored(v);body=body_for(v);path=f'{PATH}/{STRATEGY}/backtests';saved=[]
         detail={**strategy['versions'][0],'strategy_id':STRATEGY,'version_id':VERSION}
