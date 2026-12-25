@@ -22,7 +22,7 @@ export function versionBacktestPolicy(version:VerifiedVersion|null,selectedId:st
   if(!version||version.version_id!==selectedId)return {allowed:false,reason:'Seleziona e verifica la versione da collaudare.'};
   if(LEGACY_RULES.has(version.rule))return {allowed:true,reason:''};
   if(version.rule==='quant_l1_residual_v1')return {allowed:false,reason:'Per la versione quantitativa usa il pannello L1 + residuo, non il backtest a candele.'};
-  if(version.rule==='filter_pipeline_v2')return {allowed:false,reason:'Pipeline avanzata: usa la prova segnali sintetica o lo storico dichiarato; backtest di capitale e forward non sono disponibili.'};
+  if(version.rule==='filter_pipeline_v2')return {allowed:false,reason:'Pipeline avanzata: usa il pannello dedicato Simulazione avanzata di capitale oppure la prova segnali; niente backtest generico o forward.'};
   if(version.rule==='filter_pipeline_v1')return {allowed:false,reason:'Per questa pipeline usa il pannello Test pipeline con i tuoi dati storici; non il backtest generico.'};
   return {allowed:false,reason:'La famiglia di questa versione non è supportata da questo modulo.'};
 }

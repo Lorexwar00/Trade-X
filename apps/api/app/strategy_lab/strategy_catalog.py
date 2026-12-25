@@ -104,7 +104,7 @@ def _detailed_advanced_catalog() -> dict:
     first=stage([condition('hour','close_vs_ema_pct',50,'gt','0')]);second=stage([condition('asset','rsi_wilder',14,'between','30','70'),condition('asset','relative_volume',20,'ge','1')]);then=stage(second['group']['filters'],'within',1,4)
     doc['templates']=[{'id':'mtf-ema-rsi-volume','label':'EMA50 1h e RSI14/volume 15m allo stesso istante','pipeline':{'schema':doc['schema'],'primary':'asset','streams':streams,'mode':'same_close','stages':[first,second],'reset':None}},
         {'id':'then-ema-rsi-volume','label':'EMA50 1h, POI RSI/volume entro quattro barre 15m','pipeline':{'schema':doc['schema'],'primary':'asset','streams':streams,'mode':'then','stages':[first,then],'reset':None}}]
-    doc['available_test_modes']=['synthetic_signal_trace','caller_declared_retrospective_signal_trace'];doc['capital_backtest_available']=False;doc['forward_available']=False
+    doc['available_test_modes']=['synthetic_signal_trace','caller_declared_retrospective_signal_trace'];doc['capital_backtest_available']=False;doc['capital_simulation_available']=True;doc['forward_available']=False
     return doc
 
 def _fault(path: str, code: str, message: str) -> dict:

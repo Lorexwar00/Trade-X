@@ -10,6 +10,7 @@ import {BuilderEditor,BuilderPreview,PipelineRunSummary} from './builder';
 import {HistoricalWizard} from './historical-wizard';
 import {ADVANCED_RULE,advancedTemplate,hydrateAdvanced,validateAdvanced,compileAdvanced,type AdvancedDraft} from './advanced-builder-model';
 import {AdvancedBuilder,AdvancedPreview} from './advanced-builder';
+import {CapitalPanel,CapitalSummary} from './capital-panel';
 import {makeArchiveIntent, archiveRequest, type ArchiveIntent} from './archive-intent';
 
 type Obj = Record<string, unknown>;
@@ -453,6 +454,22 @@ export default function StrategyLabClient() {
     const saved=object((await api(`${ROOT}/${strategyId}/backtests`,body,true)).run);assertCurrent(ticket);const savedId=id(saved.run_id);
     const history=page(await api(`${ROOT}/${strategyId}/runs`+query(null)),run,'cursor');assertCurrent(ticket);setRuns(history);setDetails({title:`Esito backtest pipeline ${savedId}`,data:saved});setNotice('Risultato simulato registrato; nessun ordine né conservazione delle barre raw in questo flusso.');
   }
+  async function loadCapitalOther(strategyId:string):Promise<VerifiedVersion>{
+    const ticket=activeTicket(),candidate=strategies.items.find(s=>s.id===strategyId);
+    if(!candidate||candidate.archived_at||!candidate.active_version_id)throw new Error('Strategia attiva non disponibile.');
+    const versionId=candidate.active_version_id,raw=object((await api(`${ROOT}/${strategyId}/versions/${versionId}`)).version);
+    assertCurrent(ticket);const v=verifiedVersion(raw,strategyId,{version_id:versionId,version_number:integer(raw.version_number),content_hash:string(raw.content_hash)});
+    if(v.rule!==ADVANCED_RULE||raw.is_active!==true)throw new Error('Serve una versione avanzata attiva verificata.');return v;
+  }
+  async function executeCapital(legs:Obj[],portfolio:Obj,save:boolean){
+    const ticket=activeTicket();if(!selected||selected.archived_at||!selectedVersionInfo||selectedVersionInfo.rule!==ADVANCED_RULE||selectedVersionInfo.version_id!==versionId||!legs.length||legs[0].strategy_id!==selected.id||legs[0].version_id!==versionId)throw new Error('Seleziona la versione avanzata verificata.');
+    const sid=selected.id,expectedHash=selectedVersionInfo.content_hash;
+    function verifyCapitalIdentity(data:Obj){const manifest=object(data.manifest),versions=manifest.versions;if(!Array.isArray(versions)||versions.length!==1)throw new Error('Manifest della simulazione incoerente.');const v=object(versions[0]);if(v.strategy_id!==sid||v.version_id!==versionId||v.version_hash!==expectedHash)throw new Error('Versione del manifest non corrispondente.');}
+    if(legs.length>1){if(save)throw new Error('Il portfolio multi-asset non si registra nel singolo storico.');const result=await api(ROOT+'/portfolio-preview',{legs,portfolio_policy:portfolio});assertCurrent(ticket);if(result.persisted!==false)throw new Error('Risposta incoerente.');setDetails({title:'Portfolio simulato · non salvato',data:result});return;}
+    const {strategy_id:_strategyId,...leg}=legs[0];const body={...leg,portfolio_policy:portfolio};
+    if(save){const saved=object((await api(`${ROOT}/${sid}/capital-backtest`,{...body,rights_to_store_results:true},true)).run);assertCurrent(ticket);if(saved.version_id!==versionId)throw new Error('Versione della simulazione incoerente.');verifyCapitalIdentity(saved);const savedId=id(saved.run_id);const history=page(await api(`${ROOT}/${sid}/runs`+query(null)),run,'cursor');assertCurrent(ticket);setRuns(history);setDetails({title:`Risultato capitale simulato ${savedId}`,data:saved});setNotice('Risultato di capitale simulato registrato; nessun ordine o dato raw conservato.');}
+    else{const result=await api(`${ROOT}/${sid}/capital-preview`,body);assertCurrent(ticket);if(result.persisted!==false||result.version_id!==versionId)throw new Error('Risposta simulazione incoerente.');verifyCapitalIdentity(result);setDetails({title:'Simulazione di capitale · non salvata',data:result});}
+  }
   async function downloadHistoricalPreview(){
     const ticket=activeTicket();
     if(!selected||!versionId||selected.active_version_id!==versionId||!quantStatus)throw new Error('Attiva prima una versione quantitativa.');
@@ -607,6 +624,7 @@ export default function StrategyLabClient() {
             </fieldset>
             {selectedVersion?.is_active?<p className="sl-help">Versione già attiva.</p>:!promotionReason.trim()?<p className="sl-help">Per attivare una versione, selezionala e indica il motivo.</p>:null}
           </section>
+          {selectedVersionInfo?.rule===ADVANCED_RULE&&selectedVersionInfo.version_id===versionId&&families.find(f=>f.rule===ADVANCED_RULE)?.advanced_catalog?.capital_simulation_available===true&&<CapitalPanel key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} others={strategies.items} run={work=>void action(work)} readFile={readLocalFile} loadOther={loadCapitalOther} submit={executeCapital}/>}
           {selectedVersionInfo?.rule===PIPELINE_RULE&&selectedVersionInfo.version_id===versionId&&<HistoricalWizard key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} run={work=>void action(work)} readFile={readLocalFile} validate={dataset=>api(`${ROOT}/${selected.id}/import-validate`,{version_id:versionId,dataset})} save={executePipelineBacktest}/>}
           <section className="sl-panel" aria-labelledby="sl-quant-title">
             <h2 id="sl-quant-title">Motore quantitativo · L1 + residuo</h2>
@@ -670,7 +688,7 @@ export default function StrategyLabClient() {
               <p className="sl-help">I forward test registrati appaiono qui; questa pagina non avvia un processo automatico.</p>
             </section>
           </div>
-          {details && <section className="sl-panel"><div className="sl-toolbar"><h2>{details.title}</h2><button type="button" onClick={() => setDetails(null)}>Chiudi dettagli</button></div><QuantResearchSummary data={details.data}/><PipelineRunSummary data={details.data}/><details><summary>Dati tecnici (facoltativi)</summary><pre className="sl-json">{JSON.stringify(details.data, null, 2)}</pre></details></section>}
+          {details && <section className="sl-panel"><div className="sl-toolbar"><h2>{details.title}</h2><button type="button" onClick={() => setDetails(null)}>Chiudi dettagli</button></div><QuantResearchSummary data={details.data}/><PipelineRunSummary data={details.data}/><CapitalSummary data={details.data}/><details><summary>Dati tecnici (facoltativi)</summary><pre className="sl-json">{JSON.stringify(details.data, null, 2)}</pre></details></section>}
         </>}
       </>}
     </main>

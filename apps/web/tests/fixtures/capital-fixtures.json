@@ -1,0 +1,1540 @@
+{
+  "leg_policy": {
+    "atr_period": 14,
+    "cost_scenario": "prudent",
+    "entry_expiry_minutes": 60,
+    "fill_mode": "ohlc_assumed",
+    "intrabar_policy": "stop_first",
+    "max_holding_bars": null,
+    "quote_max_age_seconds": 10,
+    "short_margin_rate": "1",
+    "sizing": "risk_cash",
+    "sizing_value": "50",
+    "stop_mode": "pinned_absolute",
+    "stop_value": "1",
+    "tag": "manual-research",
+    "target_fraction": "1",
+    "target_mode": "pinned_absolute",
+    "target_value": "2",
+    "terms": {
+      "currency": "USD",
+      "lot": "1",
+      "multiplier": "1",
+      "quote_size_unit": "unknown",
+      "tick": "0.01",
+      "volume_unit": "quantity"
+    },
+    "trailing_distance": null
+  },
+  "manual": {
+    "manifest": {
+      "as_observed": false,
+      "availability_basis": "caller_declared_retrospective_or_server_synthetic_not_as_observed",
+      "calendar_verified": false,
+      "forward_checkpoint": false,
+      "manifest_hash": "bf4f42c7e7d3aa94fd5a96a3ab3dbcae0767cd744fd87062519b89a7821f354a",
+      "portfolio_policy": {
+        "cooldown_minutes": 60,
+        "correlation_min_samples": 20,
+        "currency": "USD",
+        "initial_cash": "1000",
+        "mark_max_age_minutes": 60,
+        "max_abs_correlation": null,
+        "max_concentration_pct": "100",
+        "max_drawdown_pct": "10",
+        "max_gross_pct": "100",
+        "max_loss_streak": 3,
+        "max_positions": 8
+      },
+      "provider_verified": false,
+      "raw_retained": false,
+      "requested_end": "2026-01-01T01:00:00+00:00",
+      "requested_start": "2026-01-01T00:15:00+00:00",
+      "retained_derived_results": false,
+      "rights_to_use_and_store_results_asserted": false,
+      "run_kind": "backtest",
+      "schema": "portfolio-simulation-v1",
+      "simulation_only": true,
+      "synthetic": false,
+      "versions": [
+        {
+          "calendar_verified": false,
+          "evidence_digest": "3f03e518614f273531ab1e735b8f99cf042bfdff7259b65867546dde8903c62e",
+          "pinned_simulation": {
+            "cost_model": {
+              "buy_slippage_bps": "0",
+              "commission_bps": "0",
+              "commission_per_unit": "0",
+              "sell_slippage_bps": "0",
+              "version": "manual-v1"
+            },
+            "entry_timing": "next_open",
+            "execution_policy": {
+              "max_entry_gap_bps": "10000",
+              "max_volume_participation": "1",
+              "open_fill_assumption": "quantity_fully_filled",
+              "spread_bps": "0"
+            },
+            "market": "SYNTHETIC",
+            "schema": "filter-simulation-v1",
+            "trade_spec": {
+              "direction": "long",
+              "quantity": "1",
+              "stop_distance": "1",
+              "target_distance": "2"
+            }
+          },
+          "provider_verified": false,
+          "run_policy": {
+            "atr_period": 14,
+            "cost_scenario": "prudent",
+            "entry_expiry_minutes": 60,
+            "fill_mode": "ohlc_assumed",
+            "intrabar_policy": "stop_first",
+            "max_holding_bars": null,
+            "quote_max_age_seconds": 10,
+            "short_margin_rate": "1",
+            "sizing": "risk_cash",
+            "sizing_value": "50",
+            "stop_mode": "pinned_absolute",
+            "stop_value": "1",
+            "tag": "manual-research",
+            "target_fraction": "1",
+            "target_mode": "pinned_absolute",
+            "target_value": "2",
+            "terms": {
+              "currency": "USD",
+              "lot": "1",
+              "multiplier": "1",
+              "quote_size_unit": "unknown",
+              "tick": "0.01",
+              "volume_unit": "quantity"
+            },
+            "trailing_distance": null
+          },
+          "source_description": "synthetic fixture declared by tester",
+          "source_kind": "caller_declared_retrospective",
+          "source_rights_asserted": true,
+          "source_window_end": "2026-01-01T01:00:00+00:00",
+          "source_window_start": "2026-01-01T00:15:00+00:00",
+          "strategy_engine": "filter-pipeline-v2",
+          "strategy_id": "22222222-2222-4222-8222-222222222222",
+          "version_hash": "27e08ef858398e520d57d3bdd5b6cb608adb54483f9cead8609d54f97f6b7f9f",
+          "version_id": "33333333-3333-4333-8333-333333333334"
+        }
+      ]
+    },
+    "persisted": false,
+    "provenance": {
+      "as_observed": false,
+      "calendar_verified": false,
+      "forward_checkpoint": false,
+      "manifest_hash": "bf4f42c7e7d3aa94fd5a96a3ab3dbcae0767cd744fd87062519b89a7821f354a",
+      "provider_verified": false,
+      "raw_retained": false,
+      "result_hash": "6c928b5998da023c159a94c36a8049dd50ca6b3a9c1595958549c152f1c17a12",
+      "rights_to_use_and_store_results_asserted": false,
+      "schema": "portfolio-simulation-v1",
+      "simulation_only": true,
+      "source_evidence_digests": [
+        "3f03e518614f273531ab1e735b8f99cf042bfdff7259b65867546dde8903c62e"
+      ],
+      "synthetic": false,
+      "version_hashes": [
+        "27e08ef858398e520d57d3bdd5b6cb608adb54483f9cead8609d54f97f6b7f9f"
+      ]
+    },
+    "result": {
+      "ambiguous_intrabar_count": 0,
+      "as_observed": false,
+      "assumptions": [
+        "retrospective caller-declared data; not source or calendar verification",
+        "OHLC next-open is an explicit hypothetical open price from the fixed retrospective snapshot; full-bar receipt does not establish opening availability. Extending cutoff with unchanged snapshot cannot change that assumed fill; no future bar volume used at entry. BBO entry does not require the future candle.",
+        "OHLC barrier/gap reference is hypothetical; cash recognized at known close. Ordering uses explicit stop-first or target-first, no actual tick execution or guarantee of price",
+        "quote fills use declared eligible side and size; no depth or queue inference",
+        "entry bar can trigger after hypothetical open at its known close; trailing updates next bar only",
+        "partial exit may remain pending; missing/late exit evidence freezes affected position and equity",
+        "single declared currency; no FX conversions or leveraged positions; short collateral is synthetic",
+        "last-known marks labeled with bounded age; unavailable equity is null; stop risk is not a guaranteed maximum loss"
+      ],
+      "calendar_verified": false,
+      "currency": "USD",
+      "decision_trace": {
+        "SYNTHETIC:DEMO": [
+          {
+            "cutoff": "2026-01-01T00:15:00+00:00",
+            "reason": "sequence_unknown_reset",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "unknown",
+              "skipped"
+            ],
+            "state": "idle",
+            "verdict": "unknown"
+          },
+          {
+            "cutoff": "2026-01-01T00:30:00+00:00",
+            "reason": "expected_bar_late",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "skipped"
+            ],
+            "state": "idle",
+            "verdict": "unknown"
+          },
+          {
+            "cutoff": "2026-01-01T00:45:00+00:00",
+            "reason": "sequence_unknown_reset",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "unknown",
+              "skipped"
+            ],
+            "state": "idle",
+            "verdict": "unknown"
+          }
+        ]
+      },
+      "declared_calendar_bounds": {
+        "SYNTHETIC:DEMO": {
+          "first_open": "2026-01-01T00:00:00+00:00",
+          "last_close": "2026-01-01T00:45:00+00:00",
+          "window_outside_declared_bounds": true
+        }
+      },
+      "equity_series": [
+        {
+          "at": "2026-01-01T00:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-01-01T00:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-01-01T00:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        }
+      ],
+      "fees": "0",
+      "fills": [],
+      "final_cash": "1000",
+      "final_equity": "1000",
+      "final_gross_exposure": "0",
+      "initial_cash": "1000",
+      "ledger": [],
+      "manifest_hash": "bf4f42c7e7d3aa94fd5a96a3ab3dbcae0767cd744fd87062519b89a7821f354a",
+      "open_positions": [],
+      "provider_verified": false,
+      "raw_retained": false,
+      "realized_net_pnl": "0",
+      "requested_end": "2026-01-01T01:00:00+00:00",
+      "requested_start": "2026-01-01T00:15:00+00:00",
+      "result_hash": "6c928b5998da023c159a94c36a8049dd50ca6b3a9c1595958549c152f1c17a12",
+      "schema": "portfolio-simulation-v1",
+      "short_collateral": "0",
+      "signal_counts": {
+        "SYNTHETIC:DEMO": {
+          "fail": 0,
+          "pass": 0,
+          "unknown": 3
+        }
+      },
+      "signals": [],
+      "simulation_only": true,
+      "synthetic": false
+    },
+    "version_id": "33333333-3333-4333-8333-333333333334"
+  },
+  "portfolio_policy": {
+    "cooldown_minutes": 60,
+    "correlation_min_samples": 20,
+    "currency": "USD",
+    "initial_cash": "1000",
+    "mark_max_age_minutes": 60,
+    "max_abs_correlation": null,
+    "max_concentration_pct": "100",
+    "max_drawdown_pct": "10",
+    "max_gross_pct": "100",
+    "max_loss_streak": 3,
+    "max_positions": 8
+  },
+  "saved": {
+    "manifest": {
+      "as_observed": false,
+      "availability_basis": "caller_declared_retrospective_or_server_synthetic_not_as_observed",
+      "calendar_verified": false,
+      "forward_checkpoint": false,
+      "manifest_hash": "a7c3130db59c3f83c4a47637987a35d81eef73eb6874b7f8259e2142074b0548",
+      "portfolio_policy": {
+        "cooldown_minutes": 60,
+        "correlation_min_samples": 20,
+        "currency": "USD",
+        "initial_cash": "1000",
+        "mark_max_age_minutes": 60,
+        "max_abs_correlation": null,
+        "max_concentration_pct": "100",
+        "max_drawdown_pct": "10",
+        "max_gross_pct": "100",
+        "max_loss_streak": 3,
+        "max_positions": 8
+      },
+      "provider_verified": false,
+      "raw_retained": false,
+      "requested_end": "2026-03-10T21:00:00.000001+00:00",
+      "requested_start": "2026-03-10T15:15:00+00:00",
+      "retained_derived_results": true,
+      "rights_to_use_and_store_results_asserted": true,
+      "run_kind": "backtest",
+      "schema": "portfolio-simulation-v1",
+      "simulation_only": true,
+      "synthetic": true,
+      "versions": [
+        {
+          "calendar_verified": false,
+          "evidence_digest": "0f41fc3cbaaad719ffd72d2252b142709ac0e2cd0355fef5d96615b79319f62e",
+          "pinned_simulation": {
+            "cost_model": {
+              "buy_slippage_bps": "0",
+              "commission_bps": "0",
+              "commission_per_unit": "0",
+              "sell_slippage_bps": "0",
+              "version": "manual-v1"
+            },
+            "entry_timing": "next_open",
+            "execution_policy": {
+              "max_entry_gap_bps": "10000",
+              "max_volume_participation": "1",
+              "open_fill_assumption": "quantity_fully_filled",
+              "spread_bps": "0"
+            },
+            "market": "SYNTHETIC",
+            "schema": "filter-simulation-v1",
+            "trade_spec": {
+              "direction": "long",
+              "quantity": "1",
+              "stop_distance": "1",
+              "target_distance": "2"
+            }
+          },
+          "provider_verified": false,
+          "run_policy": {
+            "atr_period": 14,
+            "cost_scenario": "prudent",
+            "entry_expiry_minutes": 60,
+            "fill_mode": "ohlc_assumed",
+            "intrabar_policy": "stop_first",
+            "max_holding_bars": null,
+            "quote_max_age_seconds": 10,
+            "short_margin_rate": "1",
+            "sizing": "risk_cash",
+            "sizing_value": "50",
+            "stop_mode": "pinned_absolute",
+            "stop_value": "1",
+            "tag": "manual-research",
+            "target_fraction": "1",
+            "target_mode": "pinned_absolute",
+            "target_value": "2",
+            "terms": {
+              "currency": "USD",
+              "lot": "1",
+              "multiplier": "1",
+              "quote_size_unit": "unknown",
+              "tick": "0.01",
+              "volume_unit": "quantity"
+            },
+            "trailing_distance": null
+          },
+          "source_description": "server_generated_deterministic_synthetic_advanced_v1",
+          "source_kind": "synthetic",
+          "source_rights_asserted": true,
+          "source_window_end": "2026-03-10T21:00:00.000001+00:00",
+          "source_window_start": "2026-03-10T15:15:00+00:00",
+          "strategy_engine": "filter-pipeline-v2",
+          "strategy_id": "22222222-2222-4222-8222-222222222222",
+          "version_hash": "27e08ef858398e520d57d3bdd5b6cb608adb54483f9cead8609d54f97f6b7f9f",
+          "version_id": "33333333-3333-4333-8333-333333333334"
+        }
+      ]
+    },
+    "persisted": true,
+    "provenance": {
+      "as_observed": false,
+      "calendar_verified": false,
+      "forward_checkpoint": false,
+      "manifest_hash": "a7c3130db59c3f83c4a47637987a35d81eef73eb6874b7f8259e2142074b0548",
+      "provider_verified": false,
+      "raw_retained": false,
+      "result_hash": "ebb28c2c6589ca080e605c368c319a9ac5e743e87e20d40c12351715740523d5",
+      "rights_to_use_and_store_results_asserted": true,
+      "schema": "portfolio-simulation-v1",
+      "simulation_only": true,
+      "source_evidence_digests": [
+        "0f41fc3cbaaad719ffd72d2252b142709ac0e2cd0355fef5d96615b79319f62e"
+      ],
+      "synthetic": true,
+      "version_hashes": [
+        "27e08ef858398e520d57d3bdd5b6cb608adb54483f9cead8609d54f97f6b7f9f"
+      ]
+    },
+    "result": {
+      "ambiguous_intrabar_count": 0,
+      "as_observed": false,
+      "assumptions": [
+        "retrospective caller-declared data; not source or calendar verification",
+        "OHLC next-open is an explicit hypothetical open price from the fixed retrospective snapshot; full-bar receipt does not establish opening availability. Extending cutoff with unchanged snapshot cannot change that assumed fill; no future bar volume used at entry. BBO entry does not require the future candle.",
+        "OHLC barrier/gap reference is hypothetical; cash recognized at known close. Ordering uses explicit stop-first or target-first, no actual tick execution or guarantee of price",
+        "quote fills use declared eligible side and size; no depth or queue inference",
+        "entry bar can trigger after hypothetical open at its known close; trailing updates next bar only",
+        "partial exit may remain pending; missing/late exit evidence freezes affected position and equity",
+        "single declared currency; no FX conversions or leveraged positions; short collateral is synthetic",
+        "last-known marks labeled with bounded age; unavailable equity is null; stop risk is not a guaranteed maximum loss"
+      ],
+      "calendar_verified": false,
+      "currency": "USD",
+      "decision_trace": {
+        "SYNTHETIC:DEMO": [
+          {
+            "cutoff": "2026-03-10T15:15:00+00:00",
+            "reason": "stage_matched_next_decision_only",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "pass",
+              "skipped"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T15:30:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T15:45:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T16:00:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T16:15:00+00:00",
+            "reason": "sequence_expired",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "skipped"
+            ],
+            "state": "idle",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T16:30:00+00:00",
+            "reason": "stage_matched_next_decision_only",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "pass",
+              "skipped"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T16:45:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T17:00:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T17:15:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T17:30:00+00:00",
+            "reason": "sequence_expired",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "skipped"
+            ],
+            "state": "idle",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T17:45:00+00:00",
+            "reason": "stage_matched_next_decision_only",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "pass",
+              "skipped"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T18:00:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T18:15:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T18:30:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T18:45:00+00:00",
+            "reason": "sequence_expired",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "skipped"
+            ],
+            "state": "idle",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T19:00:00+00:00",
+            "reason": "stage_matched_next_decision_only",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "pass",
+              "skipped"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T19:15:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T19:30:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T19:45:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T20:00:00+00:00",
+            "reason": "sequence_expired",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "skipped"
+            ],
+            "state": "idle",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T20:15:00+00:00",
+            "reason": "stage_matched_next_decision_only",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "pass",
+              "skipped"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T20:30:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T20:45:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T21:00:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          }
+        ]
+      },
+      "declared_calendar_bounds": {
+        "SYNTHETIC:DEMO": {
+          "first_open": "2026-03-03T21:00:00+00:00",
+          "last_close": "2026-03-10T21:00:00+00:00",
+          "window_outside_declared_bounds": false
+        }
+      },
+      "equity_series": [
+        {
+          "at": "2026-03-10T15:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T15:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T15:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T16:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T16:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T16:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T16:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T17:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T17:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T17:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T17:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T18:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T18:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T18:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T18:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T19:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T19:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T19:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T19:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T20:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T20:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T20:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T20:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T21:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        }
+      ],
+      "fees": "0",
+      "fills": [],
+      "final_cash": "1000",
+      "final_equity": "1000",
+      "final_gross_exposure": "0",
+      "initial_cash": "1000",
+      "ledger": [],
+      "manifest_hash": "a7c3130db59c3f83c4a47637987a35d81eef73eb6874b7f8259e2142074b0548",
+      "open_positions": [],
+      "provider_verified": false,
+      "raw_retained": false,
+      "realized_net_pnl": "0",
+      "requested_end": "2026-03-10T21:00:00.000001+00:00",
+      "requested_start": "2026-03-10T15:15:00+00:00",
+      "result_hash": "ebb28c2c6589ca080e605c368c319a9ac5e743e87e20d40c12351715740523d5",
+      "schema": "portfolio-simulation-v1",
+      "short_collateral": "0",
+      "signal_counts": {
+        "SYNTHETIC:DEMO": {
+          "fail": 24,
+          "pass": 0,
+          "unknown": 0
+        }
+      },
+      "signals": [],
+      "simulation_only": true,
+      "synthetic": true
+    },
+    "version_id": "33333333-3333-4333-8333-333333333334"
+  },
+  "synthetic": {
+    "manifest": {
+      "as_observed": false,
+      "availability_basis": "caller_declared_retrospective_or_server_synthetic_not_as_observed",
+      "calendar_verified": false,
+      "forward_checkpoint": false,
+      "manifest_hash": "2be6802cc97eeaf95bc451e7b50cd613adaa1285cc11c3737821ca3539774a9c",
+      "portfolio_policy": {
+        "cooldown_minutes": 60,
+        "correlation_min_samples": 20,
+        "currency": "USD",
+        "initial_cash": "1000",
+        "mark_max_age_minutes": 60,
+        "max_abs_correlation": null,
+        "max_concentration_pct": "100",
+        "max_drawdown_pct": "10",
+        "max_gross_pct": "100",
+        "max_loss_streak": 3,
+        "max_positions": 8
+      },
+      "provider_verified": false,
+      "raw_retained": false,
+      "requested_end": "2026-03-10T21:00:00.000001+00:00",
+      "requested_start": "2026-03-10T15:15:00+00:00",
+      "retained_derived_results": false,
+      "rights_to_use_and_store_results_asserted": false,
+      "run_kind": "backtest",
+      "schema": "portfolio-simulation-v1",
+      "simulation_only": true,
+      "synthetic": true,
+      "versions": [
+        {
+          "calendar_verified": false,
+          "evidence_digest": "0f41fc3cbaaad719ffd72d2252b142709ac0e2cd0355fef5d96615b79319f62e",
+          "pinned_simulation": {
+            "cost_model": {
+              "buy_slippage_bps": "0",
+              "commission_bps": "0",
+              "commission_per_unit": "0",
+              "sell_slippage_bps": "0",
+              "version": "manual-v1"
+            },
+            "entry_timing": "next_open",
+            "execution_policy": {
+              "max_entry_gap_bps": "10000",
+              "max_volume_participation": "1",
+              "open_fill_assumption": "quantity_fully_filled",
+              "spread_bps": "0"
+            },
+            "market": "SYNTHETIC",
+            "schema": "filter-simulation-v1",
+            "trade_spec": {
+              "direction": "long",
+              "quantity": "1",
+              "stop_distance": "1",
+              "target_distance": "2"
+            }
+          },
+          "provider_verified": false,
+          "run_policy": {
+            "atr_period": 14,
+            "cost_scenario": "prudent",
+            "entry_expiry_minutes": 60,
+            "fill_mode": "ohlc_assumed",
+            "intrabar_policy": "stop_first",
+            "max_holding_bars": null,
+            "quote_max_age_seconds": 10,
+            "short_margin_rate": "1",
+            "sizing": "risk_cash",
+            "sizing_value": "50",
+            "stop_mode": "pinned_absolute",
+            "stop_value": "1",
+            "tag": "manual-research",
+            "target_fraction": "1",
+            "target_mode": "pinned_absolute",
+            "target_value": "2",
+            "terms": {
+              "currency": "USD",
+              "lot": "1",
+              "multiplier": "1",
+              "quote_size_unit": "unknown",
+              "tick": "0.01",
+              "volume_unit": "quantity"
+            },
+            "trailing_distance": null
+          },
+          "source_description": "server_generated_deterministic_synthetic_advanced_v1",
+          "source_kind": "synthetic",
+          "source_rights_asserted": true,
+          "source_window_end": "2026-03-10T21:00:00.000001+00:00",
+          "source_window_start": "2026-03-10T15:15:00+00:00",
+          "strategy_engine": "filter-pipeline-v2",
+          "strategy_id": "22222222-2222-4222-8222-222222222222",
+          "version_hash": "27e08ef858398e520d57d3bdd5b6cb608adb54483f9cead8609d54f97f6b7f9f",
+          "version_id": "33333333-3333-4333-8333-333333333334"
+        }
+      ]
+    },
+    "persisted": false,
+    "provenance": {
+      "as_observed": false,
+      "calendar_verified": false,
+      "forward_checkpoint": false,
+      "manifest_hash": "2be6802cc97eeaf95bc451e7b50cd613adaa1285cc11c3737821ca3539774a9c",
+      "provider_verified": false,
+      "raw_retained": false,
+      "result_hash": "1d83a9f370894182b8439f581004bfe1a1ab33ce31ed3b761f0eafbb6f46c11c",
+      "rights_to_use_and_store_results_asserted": false,
+      "schema": "portfolio-simulation-v1",
+      "simulation_only": true,
+      "source_evidence_digests": [
+        "0f41fc3cbaaad719ffd72d2252b142709ac0e2cd0355fef5d96615b79319f62e"
+      ],
+      "synthetic": true,
+      "version_hashes": [
+        "27e08ef858398e520d57d3bdd5b6cb608adb54483f9cead8609d54f97f6b7f9f"
+      ]
+    },
+    "result": {
+      "ambiguous_intrabar_count": 0,
+      "as_observed": false,
+      "assumptions": [
+        "retrospective caller-declared data; not source or calendar verification",
+        "OHLC next-open is an explicit hypothetical open price from the fixed retrospective snapshot; full-bar receipt does not establish opening availability. Extending cutoff with unchanged snapshot cannot change that assumed fill; no future bar volume used at entry. BBO entry does not require the future candle.",
+        "OHLC barrier/gap reference is hypothetical; cash recognized at known close. Ordering uses explicit stop-first or target-first, no actual tick execution or guarantee of price",
+        "quote fills use declared eligible side and size; no depth or queue inference",
+        "entry bar can trigger after hypothetical open at its known close; trailing updates next bar only",
+        "partial exit may remain pending; missing/late exit evidence freezes affected position and equity",
+        "single declared currency; no FX conversions or leveraged positions; short collateral is synthetic",
+        "last-known marks labeled with bounded age; unavailable equity is null; stop risk is not a guaranteed maximum loss"
+      ],
+      "calendar_verified": false,
+      "currency": "USD",
+      "decision_trace": {
+        "SYNTHETIC:DEMO": [
+          {
+            "cutoff": "2026-03-10T15:15:00+00:00",
+            "reason": "stage_matched_next_decision_only",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "pass",
+              "skipped"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T15:30:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T15:45:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T16:00:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T16:15:00+00:00",
+            "reason": "sequence_expired",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "skipped"
+            ],
+            "state": "idle",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T16:30:00+00:00",
+            "reason": "stage_matched_next_decision_only",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "pass",
+              "skipped"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T16:45:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T17:00:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T17:15:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T17:30:00+00:00",
+            "reason": "sequence_expired",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "skipped"
+            ],
+            "state": "idle",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T17:45:00+00:00",
+            "reason": "stage_matched_next_decision_only",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "pass",
+              "skipped"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T18:00:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T18:15:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T18:30:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T18:45:00+00:00",
+            "reason": "sequence_expired",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "skipped"
+            ],
+            "state": "idle",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T19:00:00+00:00",
+            "reason": "stage_matched_next_decision_only",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "pass",
+              "skipped"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T19:15:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T19:30:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T19:45:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T20:00:00+00:00",
+            "reason": "sequence_expired",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "skipped"
+            ],
+            "state": "idle",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T20:15:00+00:00",
+            "reason": "stage_matched_next_decision_only",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "pass",
+              "skipped"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T20:30:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T20:45:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          },
+          {
+            "cutoff": "2026-03-10T21:00:00+00:00",
+            "reason": "condition_failed",
+            "reset_verdict": null,
+            "stage_verdicts": [
+              "skipped",
+              "fail"
+            ],
+            "state": "waiting",
+            "verdict": "fail"
+          }
+        ]
+      },
+      "declared_calendar_bounds": {
+        "SYNTHETIC:DEMO": {
+          "first_open": "2026-03-03T21:00:00+00:00",
+          "last_close": "2026-03-10T21:00:00+00:00",
+          "window_outside_declared_bounds": false
+        }
+      },
+      "equity_series": [
+        {
+          "at": "2026-03-10T15:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T15:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T15:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T16:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T16:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T16:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T16:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T17:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T17:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T17:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T17:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T18:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T18:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T18:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T18:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T19:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T19:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T19:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T19:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T20:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T20:15:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T20:30:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T20:45:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        },
+        {
+          "at": "2026-03-10T21:00:00+00:00",
+          "cash": "1000",
+          "drawdown_pct": "0",
+          "equity": "1000",
+          "gross_exposure": "0",
+          "short_collateral": "0"
+        }
+      ],
+      "fees": "0",
+      "fills": [],
+      "final_cash": "1000",
+      "final_equity": "1000",
+      "final_gross_exposure": "0",
+      "initial_cash": "1000",
+      "ledger": [],
+      "manifest_hash": "2be6802cc97eeaf95bc451e7b50cd613adaa1285cc11c3737821ca3539774a9c",
+      "open_positions": [],
+      "provider_verified": false,
+      "raw_retained": false,
+      "realized_net_pnl": "0",
+      "requested_end": "2026-03-10T21:00:00.000001+00:00",
+      "requested_start": "2026-03-10T15:15:00+00:00",
+      "result_hash": "1d83a9f370894182b8439f581004bfe1a1ab33ce31ed3b761f0eafbb6f46c11c",
+      "schema": "portfolio-simulation-v1",
+      "short_collateral": "0",
+      "signal_counts": {
+        "SYNTHETIC:DEMO": {
+          "fail": 24,
+          "pass": 0,
+          "unknown": 0
+        }
+      },
+      "signals": [],
+      "simulation_only": true,
+      "synthetic": true
+    },
+    "version_id": "33333333-3333-4333-8333-333333333334"
+  },
+  "version_hash": "27e08ef858398e520d57d3bdd5b6cb608adb54483f9cead8609d54f97f6b7f9f"
+}

@@ -958,6 +958,93 @@ def run_strategy_backtest_route(
         headers={"Cache-Control": "no-store"},
     )
 
+def _capital_version(principal,strategy_id,version_id):
+    row=load_strategy_version_detail(principal,strategy_id,version_id)
+    if row is None:raise StoreNotFound
+    if str(row.get('strategy_id'))!=str(strategy_id) or str(row.get('version_id'))!=str(version_id):raise StoreUnavailable
+    return _stored_version({'id':strategy_id},{**row,'id':version_id})
+
+
+def _capital_preview_strategy(principal,strategy_id):
+    # Snapshot archive status through the existing bounded owner-scoped
+    # summary, not the full version history. Retained replays intentionally
+    # leave the archive decision to the append-only DB recorder.
+    row=load_strategy_detail(principal,strategy_id)
+    if row is None:raise StoreNotFound
+    if str(row.get('id'))!=str(strategy_id) or 'archived_at' not in row:raise StoreUnavailable
+    if row['archived_at'] is not None:raise StoreArchived
+
+
+def _capital_request(principal,strategy_id,body,*,retain):
+    from app.strategy_lab.portfolio_contract import capital_documents
+    from app.strategy_lab.persistence import _check_json_input_size
+    _check_json_input_size(body)
+    expected={'version_id','dataset','leg_policy','portfolio_policy'}|({'rights_to_store_results'} if retain else set())
+    if set(body)!=expected or type(body['version_id']) is not str:raise ValueError('exact capital request required')
+    v_id=UUID(body['version_id'])
+    if not retain:_capital_preview_strategy(principal,strategy_id)
+    version=_capital_version(principal,strategy_id,v_id)
+    return v_id,capital_documents([(version,body['dataset'],body['leg_policy'])],body['portfolio_policy'],retain=retain,rights_asserted=body.get('rights_to_store_results',False))
+
+
+@api.post('/api/v1/me/strategies/{strategy_id}/capital-preview',include_in_schema=False)
+def capital_preview_route(strategy_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una simulazione è già in corso.',rid)
+        try:
+            v_id,(manifest,result,provenance,_)=_capital_request(principal,strategy_id,body,retain=False)
+        finally:_QUANT_FIXTURE_GATE.release()
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Simulazione non valida: controlla dati, valuta, unità, rischio, calendario e limiti.',rid)
+    return JSONResponse(content={'manifest':manifest,'result':result,'provenance':provenance,'version_id':str(v_id),'persisted':False},headers={'Cache-Control':'no-store'})
+
+
+@api.post('/api/v1/me/strategies/{strategy_id}/capital-backtest',include_in_schema=False)
+def capital_backtest_route(strategy_id:UUID,body:dict[str,Any],request:Request,idempotency_key:str=Header(...,alias='Idempotency-Key',min_length=16,max_length=128),principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        if body.get('rights_to_store_results') is not True:raise ValueError('explicit derived result retention consent required')
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una simulazione è già in corso.',rid)
+        try:
+            v_id,(manifest,result,provenance,request_hash)=_capital_request(principal,strategy_id,body,retain=True)
+            run_id=uuid5(strategy_id,'capital-backtest:'+idempotency_key)
+            row=save_strategy_run(principal,run_id,strategy_id,v_id,'backtest',idempotency_key,request_hash,manifest,result,provenance)
+        finally:_QUANT_FIXTURE_GATE.release()
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Simulazione non valida: controlla fonte, diritti, valuta, unità, rischio e limiti.',rid)
+    if row is None:return _error(503,'dependency_unavailable','Il servizio non è configurato.',rid)
+    replayed=bool(row.get('replayed'));run={'run_id':str(row['run_id']),'created_at':row.get('created_at'),'version_id':str(v_id),'manifest':row.get('manifest',manifest),'result':row.get('result',result),'provenance':row.get('provenance',provenance)}
+    return JSONResponse(status_code=200 if replayed else 201,content=jsonable_encoder({'run':run,'replayed':replayed}),headers={'Cache-Control':'no-store'})
+
+
+@api.post('/api/v1/me/strategies/portfolio-preview',include_in_schema=False)
+def portfolio_preview_route(body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.portfolio_contract import capital_documents
+    from app.strategy_lab.persistence import _check_json_input_size
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        _check_json_input_size(body)
+        if set(body)!={'legs','portfolio_policy'} or type(body['legs']) is not list or not 1<=len(body['legs'])<=8:raise ValueError('bounded portfolio request required')
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una simulazione è già in corso.',rid)
+        try:
+            selectors=[];seen=set()
+            for item in body['legs']:
+                if type(item) is not dict or set(item)!={'strategy_id','version_id','dataset','leg_policy'} or any(type(item[k]) is not str for k in ('strategy_id','version_id')):raise ValueError('exact owner version selectors required')
+                strategy_id=UUID(item['strategy_id']);version_id=UUID(item['version_id'])
+                if strategy_id in seen:raise ValueError('one selected immutable version per strategy')
+                seen.add(strategy_id);selectors.append((strategy_id,version_id,item))
+            # Validate every strategy scope/archive snapshot before any expensive
+            # evidence or indicator work. No active-at-commit promise.
+            for strategy_id,_,_ in selectors:_capital_preview_strategy(principal,strategy_id)
+            items=[(_capital_version(principal,sid,vid),item['dataset'],item['leg_policy']) for sid,vid,item in selectors]
+            manifest,result,provenance,_=capital_documents(items,body['portfolio_policy'],retain=False,rights_asserted=False)
+        finally:_QUANT_FIXTURE_GATE.release()
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Portfolio non valido: controlla versioni, calendari, dati e valuta comune.',rid)
+    return JSONResponse(content={'manifest':manifest,'result':result,'provenance':provenance,'persisted':False},headers={'Cache-Control':'no-store'})
+
+
 def _quant_provider_status(config=None) -> dict[str,object]:
     from app.strategy_lab.provider_preview import provider_status,compatible_preview_kinds
     from app.strategy_lab.source_rights import source_policy_status

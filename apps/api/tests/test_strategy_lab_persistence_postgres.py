@@ -303,6 +303,33 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         status,_,raw=self.request('POST','/api/v1/me/strategies/advanced-preview',principal=self.principal(),body={'version':updated,'dataset':manual_dataset(updated)});self.assertEqual(status,200,raw);self.assertFalse(response_json(raw)['persisted'])
         with self.psycopg.connect(ADMIN_DSN) as conn:self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],0)
 
+    def test_capital_result_only_idempotent_owner_real_postgres(self):
+        from test_strategy_lab_advanced_bridge import simple_spec,manual_dataset
+        from test_strategy_lab_portfolio_simulation import legpolicy,policy
+        from app.strategy_lab.persistence import result_payload,content_digest
+        spec=simple_spec();status,_,raw=self.request('POST','/api/v1/me/strategies',principal=self.principal(),body={'name':'Capital PG fixture','version':spec},headers={'Idempotency-Key':str(uuid4())})
+        self.assertEqual(status,201,raw);strategy=response_json(raw)['strategy'];sid=strategy['id'];vid=strategy['versions'][0]['id'];initial_hash=strategy['versions'][0]['content_hash'];path=f'/api/v1/me/strategies/{sid}'
+        data=manual_dataset(spec);data['streams'][0]['bars'][1]['available_at']=data['streams'][0]['bars'][1]['bar_end']
+        body={'version_id':vid,'dataset':data,'leg_policy':result_payload(legpolicy('1')),'portfolio_policy':result_payload(policy())}
+        status,_,raw=self.request('POST',path+'/capital-preview',principal=self.principal(),body=body);self.assertEqual(status,200,raw);self.assertFalse(response_json(raw)['persisted'])
+        with self.psycopg.connect(ADMIN_DSN) as conn:self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],0)
+        self.assertEqual(self.request('POST',path+'/capital-preview',principal=self.principal(1),body=body)[0],404)
+        key=str(uuid4());retained={**body,'rights_to_store_results':True}
+        status,_,raw=self.request('POST',path+'/capital-backtest',principal=self.principal(),body=retained,headers={'Idempotency-Key':key});self.assertEqual(status,201,raw);run=response_json(raw)['run'];rid=run['run_id'];self.assertEqual(run['version_id'],vid);self.assertEqual(run['manifest']['versions'][0]['version_hash'],initial_hash);self.assertFalse(run['manifest']['raw_retained']);self.assertEqual(run['manifest']['manifest_hash'],content_digest({k:v for k,v in run['manifest'].items() if k!='manifest_hash'}))
+        status,_,raw=self.request('POST',path+'/capital-backtest',principal=self.principal(),body=retained,headers={'Idempotency-Key':key});self.assertEqual(status,200,raw);self.assertEqual(response_json(raw)['run']['run_id'],rid)
+        mutated=copy.deepcopy(retained);mutated['dataset']['source_description']='different source'
+        self.assertEqual(self.request('POST',path+'/capital-backtest',principal=self.principal(),body=mutated,headers={'Idempotency-Key':key})[0],412)
+        status,_,raw=self.request('GET',path+'/runs/'+rid,principal=self.principal());self.assertEqual(status,200,raw);history=response_json(raw)['run'];self.assertEqual(history['manifest'],run['manifest']);self.assertEqual(history['result'],run['result']);self.assertEqual(history['provenance'],run['provenance']);self.assertEqual(self.request('GET',path+'/runs/'+rid,principal=self.principal(1))[0],404)
+        with self.psycopg.connect(ADMIN_DSN) as conn:
+            rows=conn.execute('SELECT manifest,result,provenance FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchall();self.assertEqual(len(rows),1)
+            for column in rows[0]:self.assertNotIn('bars',column);self.assertNotIn('quotes',column);self.assertNotIn('dataset',column)
+        self.assertEqual(self.request('POST',path+'/archive',principal=self.principal(),body={'expected_revision':1,'archived':True})[0],200)
+        self.assertEqual(self.request('POST',path+'/capital-preview',principal=self.principal(),body=body)[0],409)
+        multi={'portfolio_policy':body['portfolio_policy'],'legs':[{'strategy_id':sid,**{k:v for k,v in body.items() if k!='portfolio_policy'}}]}
+        self.assertEqual(self.request('POST','/api/v1/me/strategies/portfolio-preview',principal=self.principal(),body=multi)[0],409)
+        status,_,raw=self.request('POST',path+'/capital-backtest',principal=self.principal(),body=retained,headers={'Idempotency-Key':key});self.assertEqual(status,200,raw);self.assertEqual(response_json(raw)['run']['run_id'],rid)
+        self.assertEqual(self.request('POST',path+'/capital-backtest',principal=self.principal(),body=retained,headers={'Idempotency-Key':str(uuid4())})[0],409)
+
     def test_generated_coverage_roundtrip_real_postgres(self):
         # Actual G02 dry-run -> append-only historical run on the disposable
         # integration database. No provider data or production DSN.

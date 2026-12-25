@@ -102,12 +102,8 @@ def preview_manual(parameters:Mapping[str,str],raw:object)->dict:
     return {**result,'valid':True,'source_description':description,'rights_asserted':True,'evidence_digest':content_digest({'normalized_evidence':_evidence_document(e),'source_description':description,'start':start,'end':end,'spec':spec.canonical_json()}),'test_kind':'signal_trace_only','capital_simulation':False,'data_readiness':'retrospective_caller_declared_not_verified'}
 
 
-def preview_synthetic(parameters:Mapping[str,str])->dict:
-    """Independent deterministic bars and explicitly synthetic single BBO;
-    bounded per stream, may abstain on large warmup or session mismatch.
-    No trade fills or estimated probabilities invented.
-    """
-    from app.strategy_lab.persistence import content_digest
+def synthetic_inputs(parameters:Mapping[str,str]):
+    """Deterministic, explicitly synthetic input shared by signal/capital fixtures."""
     spec,_=parse_version_parameters(parameters);cutoff=datetime(2026,3,10,21,tzinfo=timezone.utc);streams=[];nstreams=len(spec.streams);limit=min(600,MAX_INPUT_ROWS//(2*nstreams));max_days=min(100,max(2,limit//20+3))
     for i,scope in enumerate(spec.streams):
         session_mode=getattr(scope,'bar_mode','fixed')=='session_day';step=timedelta(seconds=scope.interval_seconds)
@@ -130,5 +126,13 @@ def preview_synthetic(parameters:Mapping[str,str])->dict:
             if j>=max(0,len(ends[-limit:])-32):quotes.append(Quote(t-timedelta(seconds=1),t,c-D('0.01'),c+D('0.01'),D(11+j%5),D(8+j%3)))
         streams.append(StreamEvidence(scope,sessions,tuple(bars),tuple(quotes)))
     primary=next(x for x in streams if x.stream.id==spec.primary);last=primary.bars[-1].bar_end;first=primary.bars[-min(24,len(primary.bars))].bar_end
-    e=Evidence(tuple(streams),'synthetic',True);result=_payload(evaluate(spec,e,requested_start=first,requested_end=last+timedelta(microseconds=1)),spec)
+    e=Evidence(tuple(streams),'synthetic',True)
+    return spec,e,first,last+timedelta(microseconds=1),primary
+
+
+def preview_synthetic(parameters:Mapping[str,str])->dict:
+    """Bounded deterministic bars and explicitly synthetic single BBO."""
+    from app.strategy_lab.persistence import content_digest
+    spec,e,start,end,primary=synthetic_inputs(parameters)
+    result=_payload(evaluate(spec,e,requested_start=start,requested_end=end),spec)
     return {**result,'valid':True,'source':'deterministic_synthetic_advanced_v1','test_kind':'signal_trace_only','capital_simulation':False,'data_readiness':'synthetic_only','evidence_digest':content_digest({'normalized_evidence':_evidence_document(e),'spec':spec.canonical_json()}),'chart':[{'at':b.bar_end.isoformat(),'close':_decimal_text(b.close)} for b in primary.bars[-32:]]}

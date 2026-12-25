@@ -307,3 +307,15 @@ test('advanced owner preview is exact non-idempotent POST only, no arbitrary rou
  assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'x-csrf-token':'wrong'},body}),parts,settings,expectNoSend)).status,403);
  const res=await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body}),parts,settings,async(url,init)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/strategies/advanced-preview');assert.equal(init.headers.get('idempotency-key'),null);return json(200,{}, {persisted:false});});assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
 });
+
+test('G05 capital/portfolio proxy exact scoped routes and retention-only idempotency',async()=>{
+ const strategy='22222222-2222-4222-8222-222222222222';
+ for(const [parts,persist] of [[['strategies',strategy,'capital-preview'],false],[['strategies',strategy,'capital-backtest'],true],[['strategies','portfolio-preview'],false]]){
+  assert.equal((await proxyStrategyRequest(request(parts),parts,settings,expectNoSend)).status,404);
+  const headers={...csrfHeaders,...(persist?{'idempotency-key':'capital-preview-fixture-123'}:{})};
+  const res=await proxyStrategyRequest(request(parts,{method:'POST',headers,body:'{}'}),parts,settings,async(url,init)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));assert.equal(init.headers.get('idempotency-key'),persist?'capital-preview-fixture-123':null);return json(200,{}, {persisted:persist});});
+  assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+  assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...headers,[generationHeader]:'B'.repeat(43)},body:'{}'}),parts,settings,expectNoSend)).status,409);
+  assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...headers,'x-csrf-token':'wrong'},body:'{}'}),parts,settings,expectNoSend)).status,403);
+ }
+});
