@@ -4,6 +4,7 @@ import Link from 'next/link';
 import {useEffect, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
 import {SESSION_GENERATION_HEADER, StrategySessionGate} from './session-gate';
+import {verifiedVersion, versionBacktestPolicy, cloneVersionDraft, type VerifiedVersion} from './version-policy';
 
 type Obj = Record<string, unknown>;
 type Strategy = {id: string; name: string; revision: number; active_version_id: string | null};
@@ -125,13 +126,15 @@ export default function StrategyLabClient() {
   const [engineVersion, setEngineVersion] = useState('engine-v1');
   const [reason, setReason] = useState('');
   const [versionId, setVersionId] = useState('');
+  const [selectedVersionInfo,setSelectedVersionInfo]=useState<VerifiedVersion|null>(null);
+  const [cloneBase,setCloneBase]=useState<ReturnType<typeof cloneVersionDraft>['base']|null>(null);
   const [promotionReason, setPromotionReason] = useState('');
   const [backtestInput, setBacktestInput] = useState('');
 
   function resetPending() { pending.current = null; setHasPending(false); }
   function clearSelection() {
     setSelected(null); setVersions({items: [], next: null}); setRuns({items: [], next: null});
-    setVersionId(''); setDetails(null); setQuantStatus(null); setQuantImportInput(''); setQuantImportRights(false); setProviderImportInput(''); setPreviewKind('stock_bars'); setPreviewStart(''); setPreviewEnd('');
+    setVersionId(''); setSelectedVersionInfo(null); setCloneBase(null); setDetails(null); setQuantStatus(null); setQuantImportInput(''); setQuantImportRights(false); setProviderImportInput(''); setPreviewKind('stock_bars'); setPreviewStart(''); setPreviewEnd('');
   }
   function activeTicket(): AbortController {
     const ticket = gate.current;
@@ -249,7 +252,13 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);
     setQuantStatus(quantitative);
     setSelected(row); setName(row.name); setVersions(versionPage); setRuns(runPage);
-    setVersionId(versionPage.items.find(item => item.is_active)?.version_id ?? versionPage.items[0]?.version_id ?? '');
+    const initial=versionPage.items.find(item => item.is_active) ?? versionPage.items[0];
+    if(initial) await chooseVersion(row.id,initial);
+  }
+  async function chooseVersion(strategyId:string,item:Version) {
+    const ticket=activeTicket();setVersionId(item.version_id);setSelectedVersionInfo(null);setCloneBase(null);
+    const raw=(await api(`${ROOT}/${strategyId}/versions/${item.version_id}`)).version;
+    assertCurrent(ticket);setSelectedVersionInfo(verifiedVersion(raw,strategyId,item));
   }
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -319,7 +328,7 @@ export default function StrategyLabClient() {
   async function saveStrategy(append: boolean) {
     const ticket = activeTicket();
     const payload = versionPayload();
-    if (append && !selected) throw new Error('Seleziona prima una strategia.');
+    if (append && (!selected || !cloneBase || cloneBase.strategy_id!==selected.id || cloneBase.version_id!==versionId)) throw new Error('Duplica prima la versione esatta da modificare.');
     const path = append && selected ? `${ROOT}/${selected.id}/versions` : ROOT;
     if (append && selected) payload.expected_revision = selected.revision;
     const saved = strategy((await api(path, payload, true)).strategy);
@@ -329,7 +338,7 @@ export default function StrategyLabClient() {
   }
   async function promote() {
     const ticket = activeTicket();
-    if (!selected || !versionId || !promotionReason.trim()) throw new Error('Seleziona una versione e indica una motivazione.');
+    if (!selected || !versionId || !selectedVersionInfo || selectedVersionInfo.version_id!==versionId || !promotionReason.trim()) throw new Error('Seleziona e verifica una versione e indica una motivazione.');
     const strategyId = selected.id;
     await api(`${ROOT}/${strategyId}/promotions`, {expected_revision: selected.revision, version_id: id(versionId), reason: promotionReason.trim()});
     assertCurrent(ticket);
@@ -355,6 +364,8 @@ export default function StrategyLabClient() {
   async function executeBacktest() {
     const ticket = activeTicket();
     if (!selected || !versionId) throw new Error('Seleziona la versione da collaudare.');
+    const policy=versionBacktestPolicy(selectedVersionInfo,versionId);
+    if(!policy.allowed)throw new Error(policy.reason);
     const input = jsonObject(backtestInput);
     if (Object.keys(input).some(key => !['manifest','bars','cost_model'].includes(key)) || !Array.isArray(input.bars)) throw new Error('Il file deve contenere soltanto manifest, bars e cost_model.');
     const payload = {version_id: id(versionId), manifest: object(input.manifest), bars: input.bars, cost_model: object(input.cost_model)};
@@ -420,6 +431,13 @@ export default function StrategyLabClient() {
     clearOwnerData('');window.location.replace('/login');
   }
   const selectedVersion = versions.items.find(item => item.version_id === versionId);
+  const backtestPolicy=versionBacktestPolicy(selectedVersionInfo,versionId);
+  const canAppend=selected!==null&&cloneBase!==null&&cloneBase.strategy_id===selected.id&&cloneBase.version_id===versionId;
+  function cloneSelected() {
+    if(!selectedVersionInfo||selectedVersionInfo.version_id!==versionId)throw new Error('Versione non verificata.');
+    const draft=cloneVersionDraft(selectedVersionInfo);
+    setRule(draft.rule);setEngineVersion(draft.engineVersion);setParameters(draft.parameters);setReason(draft.reason);setCloneBase(draft.base);
+  }
   return (
     <main className="strategy-live" aria-busy={busy}>
       <div className="sl-heading">
@@ -457,13 +475,16 @@ export default function StrategyLabClient() {
               <label>Nome della strategia<input value={name} onChange={event => setName(event.target.value)} maxLength={160} /></label>
               <label>Regola<select value={rule} onChange={event => { setRule(event.target.value); setParameters(event.target.value === QUANT_RULE ? QUANT_DEFAULTS : event.target.value === 'breakout_20_closes' ? '{"lookback":"20"}' : '{}'); setEngineVersion(event.target.value===QUANT_RULE?QUANT_ENGINE:'engine-v1'); }}>
                 {RULES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                {rule==='filter_pipeline_v1'&&<option value='filter_pipeline_v1'>Pipeline (configurazione tecnica della copia)</option>}
               </select></label>
               <label>Parametri JSON (valori testuali)<textarea value={parameters} onChange={event => setParameters(event.target.value)} rows={4} maxLength={50000} /></label>
               <p className="sl-help">Parametri previsti: {RULES.find(entry => entry[0] === rule)?.[2]}. I parametri sono verificati dal motore.</p>
-              <label>Versione motore<input readOnly={rule===QUANT_RULE} value={engineVersion} onChange={event => setEngineVersion(event.target.value)} maxLength={80} /></label>
+              <label>Versione motore<input readOnly value={engineVersion} maxLength={80} /></label>
+              {canAppend&&cloneBase&&<p className='sl-help'>Base verificata v{cloneBase.version_number} · {cloneBase.content_hash.slice(0,12)}. La nuova versione parte come sperimentale con il motore corrente. La base e il suo motore ({cloneBase.engine_version}) restano immutati.</p>}
+              {selected&&!canAppend&&<p className='sl-help'>Per modificare una strategia esistente, duplica prima la versione selezionata.</p>}
               <label>Motivazione della versione<input value={reason} onChange={event => setReason(event.target.value)} maxLength={1000} /></label>
               <div className="sl-actions"><button type="button" onClick={() => void action(() => saveStrategy(false))}>Crea nuova strategia</button>
-                <button type="button" disabled={!selected} onClick={() => void action(() => saveStrategy(true))}>Aggiungi versione alla selezionata</button></div>
+                <button type="button" disabled={!canAppend} onClick={() => void action(() => saveStrategy(true))}>Aggiungi versione alla selezionata</button></div>
             </fieldset>
           </section>
         </div>
@@ -478,13 +499,14 @@ export default function StrategyLabClient() {
               </button>
             </li>)}</ul>
             {versions.next && <button type="button" disabled={busy} onClick={() => void action(moreVersions)}>Carica altre versioni</button>}
-            <label>Versione da utilizzare<select disabled={busy || !versions.items.length} value={versionId} onChange={event => setVersionId(event.target.value)}>
+            <label>Versione da utilizzare<select disabled={busy || !versions.items.length} value={versionId} onChange={event => {const item=versions.items.find(v=>v.version_id===event.target.value);if(item)void action(()=>chooseVersion(selected.id,item));}}>
               <option value="" disabled>Seleziona una versione</option>
               {versions.items.map(item => <option value={item.version_id} key={item.version_id}>v{item.version_number} {item.is_active ? '· Attiva' : ''}</option>)}
             </select></label>
+            <button type='button' disabled={busy||!canWrite||!selectedVersionInfo||transitionWarning} onClick={()=>void action(async()=>cloneSelected())}>Duplica questa versione e modifica</button>
             <fieldset disabled={busy || !canWrite || transitionWarning}>
               <label>Motivo della promozione<input value={promotionReason} onChange={event => setPromotionReason(event.target.value)} maxLength={1000} /></label>
-              <button type="button" disabled={!selectedVersion || selectedVersion.is_active || !promotionReason.trim()} onClick={() => void action(promote)}>Attiva versione selezionata</button>
+              <button type="button" disabled={!selectedVersion || !selectedVersionInfo || selectedVersion.is_active || !promotionReason.trim()} onClick={() => void action(promote)}>Attiva versione selezionata</button>
             </fieldset>
           </section>
           <section className="sl-panel" aria-labelledby="sl-quant-title">
@@ -527,13 +549,14 @@ export default function StrategyLabClient() {
               <h2 id="sl-backtest-title">Backtest simulato</h2>
               <p>Versione selezionata: {selectedVersion ? `v${selectedVersion.version_number}` : 'nessuna'}. Importa i dati normalizzati di cui disponi; nessun dato esterno viene scaricato.</p>
               <p className="sl-help">Il JSON contiene tre sezioni: <code>manifest</code> (intervallo, as_of, expected_interval_seconds, dataset_snapshot_hash SHA-256, calendar_version, trade_spec ed execution_policy), <code>bars</code> (array symbol, bar_start, bar_end, available_at, open, high, low, close, volume), <code>cost_model</code> (versione e costi). I prezzi e costi decimali vanno come stringhe; hash e disponibilità temporale sono verificati dal motore. Non è una previsione finanziaria.</p>
-              <fieldset disabled={busy || !canWrite || transitionWarning}>
+              {!backtestPolicy.allowed&&<p className='sl-help' role='status'>{backtestPolicy.reason}</p>}
+              <fieldset disabled={busy || !canWrite || transitionWarning || !backtestPolicy.allowed}>
                 <label>Importa file JSON<input type="file" accept="application/json,.json" onChange={event => {
                   const file = event.target.files?.[0]; if (!file) return;
                   void action(async () => { if (file.size > MAX_INPUT_BYTES) throw new Error('Il file supera il limite consentito.'); const ticket = activeTicket(); const text = await file.text(); assertCurrent(ticket); setBacktestInput(text); });
                 }} /></label>
                 <label>Dati JSON del test<textarea rows={10} value={backtestInput} onChange={event => setBacktestInput(event.target.value)} placeholder={'{"manifest": {...}, "bars": [...], "cost_model": {...}}'} /></label>
-                <button type="button" disabled={!selectedVersion || !backtestInput.trim()} onClick={() => void action(executeBacktest)}>Esegui backtest</button>
+                <button type="button" disabled={!selectedVersion || !backtestPolicy.allowed || !backtestInput.trim()} onClick={() => void action(executeBacktest)}>Esegui backtest</button>
               </fieldset>
             </section>
             <section className="sl-panel" aria-labelledby="sl-history-title">

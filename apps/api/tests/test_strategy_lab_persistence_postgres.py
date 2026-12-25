@@ -138,7 +138,7 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         return {
             "rule": "breakout_20_closes",
             "parameters": {"lookback": str(lookback)},
-            "engine_version": "fixture-engine-v1",
+            "engine_version": "engine-v1",
             "dataset_hash": None,
             "test_reference": None,
             "decision": "experimental",
@@ -212,6 +212,62 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
                 "WHERE id = %s AND owner_id = %s",
                 (strategy_id, self.owners[0]),
             ).fetchone()
+    def test_filter_pipeline_real_postgres_roundtrip_source_digest_and_owner_guards(self):
+        # Same real ASGI and disposable PG roles as legacy persistence tests.
+        from test_strategy_lab_filter_pipeline_bridge import version_input,body_for,parameters
+        from app.strategy_lab.persistence import version_from_record,content_digest
+        key=str(uuid4()); original={"name":"Synthetic pipeline PG","version":version_input()}
+        status,_,raw=self.request("POST","/api/v1/me/strategies",principal=self.principal(),body=original,headers={"Idempotency-Key":key})
+        self.assertEqual(status,201,raw)
+        strategy=response_json(raw)["strategy"];sid=strategy["id"];first=strategy["versions"][0]
+        self.assertIsNone(strategy["active_version_id"]);self.assertEqual(strategy["revision"],1)
+        status,_,raw=self.request("POST","/api/v1/me/strategies",principal=self.principal(),body=original,headers={"Idempotency-Key":key})
+        self.assertEqual(status,200);self.assertEqual(response_json(raw)["strategy"]["id"],sid)
+        changed=parameters();sim=json.loads(changed["simulation"]);sim["trade_spec"]["stop_distance"]="1.5";changed["simulation"]=json.dumps(sim)
+        edit={"name":original["name"],"version":version_input(changed),"expected_revision":1};edit_key=str(uuid4())
+        endpoint=f"/api/v1/me/strategies/{sid}"
+        status,_,raw=self.request("POST",endpoint+"/versions",principal=self.principal(),body=edit,headers={"Idempotency-Key":edit_key})
+        self.assertEqual(status,201,raw);updated=response_json(raw)["strategy"]
+        self.assertEqual(updated["versions"][0],first);self.assertIsNone(updated["active_version_id"])
+        second=updated["versions"][1];self.assertNotEqual(first["content_hash"],second["content_hash"])
+        status,_=self.promote(sid,second["id"],expected_revision=2);self.assertEqual(status,200)
+        self.assertEqual(str(self.strategy_state(sid)[1]),second["id"])
+        stale,_=self.promote(sid,first["id"],expected_revision=2);self.assertEqual(stale,412)
+        status,_,raw=self.request("GET",endpoint+"/versions/"+first["id"],principal=self.principal())
+        self.assertEqual(status,200,raw);detail=response_json(raw)["version"]
+        self.assertEqual(detail["spec"],first["spec"]);self.assertEqual(detail["content_hash"],first["content_hash"])
+        v=version_from_record({"version_id":first["id"],"strategy_id":sid,"version_number":1,"version_spec":first["spec"],"created_at":first["created_at"]})
+        self.assertEqual(v.content_hash,first["content_hash"])
+        body=body_for(v);run_key=str(uuid4())
+        # Inactive historical version can still be tested; the promotion is unchanged.
+        status,_,raw=self.request("POST",endpoint+"/backtests",principal=self.principal(1),body=body,headers={"Idempotency-Key":run_key})
+        self.assertEqual(status,404);self.assertNotIn(sid,raw.decode())
+        denied=copy.deepcopy(body);denied["manifest"]["rights_to_use_and_store_results"]=False
+        self.assertEqual(self.request("POST",endpoint+"/backtests",principal=self.principal(),body=denied,headers={"Idempotency-Key":run_key})[0],400)
+        status,_,raw=self.request("POST",endpoint+"/backtests",principal=self.principal(),body=body,headers={"Idempotency-Key":run_key})
+        self.assertEqual(status,201,raw);run=response_json(raw)["run"]
+        self.assertEqual(run["result"]["filter_traces"][2]["verdict"],"pass")
+        self.assertEqual(Decimal(run["result"]["closed_cycles"][0]["net_pnl"]),Decimal("2"))
+        self.assertTrue(run["provenance"]["synthetic"]);self.assertFalse(run["provenance"]["provider_verified"])
+        self.assertFalse(run["provenance"]["calendar_verified"]);self.assertNotIn("bars",run["result"]);self.assertNotIn("bars",run["manifest"])
+        digest_fields={k:run["result"][k] for k in ("manifest_digest_schema","core_manifest_hash","source_declaration_hash")}
+        self.assertEqual(run["result"]["manifest_hash"],content_digest(digest_fields))
+        for k in (*digest_fields,"manifest_hash"):
+            self.assertEqual(run["manifest"][k],run["result"][k]);self.assertEqual(run["provenance"][k],run["result"][k])
+        status,_,raw=self.request("POST",endpoint+"/backtests",principal=self.principal(),body=body,headers={"Idempotency-Key":run_key})
+        self.assertEqual(status,200,raw);replay=response_json(raw)["run"];self.assertEqual(replay["run_id"],run["run_id"]);self.assertEqual(replay["result"],run["result"])
+        changed_source=copy.deepcopy(body);changed_source["manifest"]["source_description"]="different synthetic source"
+        self.assertEqual(self.request("POST",endpoint+"/backtests",principal=self.principal(),body=changed_source,headers={"Idempotency-Key":run_key})[0],412)
+        status,_,raw=self.request("GET",endpoint+"/runs/"+run["run_id"],principal=self.principal());self.assertEqual(status,200,raw)
+        self.assertEqual(response_json(raw)["run"]["result"],run["result"])
+        self.assertEqual(self.request("GET",endpoint+"/runs/"+run["run_id"],principal=self.principal(1))[0],404)
+        with self.psycopg.connect(ADMIN_DSN) as conn:
+            rows=conn.execute("SELECT version_id,manifest,result,provenance FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s",(sid,self.owners[0])).fetchall()
+            self.assertEqual(len(rows),1);self.assertEqual(str(rows[0][0]),first["id"]);self.assertEqual(rows[0][2],run["result"])
+            self.assertEqual(rows[0][1]["manifest_hash"],rows[0][3]["manifest_hash"])
+            self.assertEqual(conn.execute("SELECT count(*) FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s",(sid,self.owners[0])).fetchone()[0],2)
+        self.assertEqual(str(self.strategy_state(sid)[1]),second["id"])
+
     def test_anonymous_client_owner_and_untrusted_csrf_fail_closed(self):
         status, _headers, body = self.request(
             "POST",

@@ -14,6 +14,7 @@ from statistics import mean as _statistics_mean, stdev as _statistics_stdev
 from typing import Literal, Mapping, Sequence
 
 from app.strategy_lab.core import Bar, CostModel, Rule, Signal, StrategyVersion, evaluate
+from app.strategy_lab.filter_pipeline import PipelineTrace, Verdict, evaluate_pipeline, Operator
 
 
 D = Decimal
@@ -378,6 +379,13 @@ class EvaluationResult:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PipelineEvaluationResult(EvaluationResult):
+    """Extra diagnostics only for the new pipeline family; legacy result shape is unchanged."""
+    filter_traces: tuple[PipelineTrace, ...] = ()
+    filter_busy_skipped_count: int = 0
+
+
 def _validate_cost_model(model: CostModel) -> None:
     if not isinstance(model, CostModel):
         raise ValueError("cost model must be a CostModel")
@@ -611,6 +619,15 @@ def evaluate_run(
     if manifest.cost_model_hash != cost_model_hash(cost_model):
         raise ValueError("manifest/cost hash mismatch")
 
+    pipeline = None
+    if version.rule is Rule.FILTER_PIPELINE_V1:
+        from app.strategy_lab.filter_pipeline_version import (MAX_RUN_BARS, MAX_RUN_DECISIONS, MAX_RUN_WORK,
+            parse_version_parameters, validate_manifest)
+        pipeline, simulation = parse_version_parameters(dict(version.parameters))
+        validate_manifest(pipeline, simulation, manifest, cost_model)
+        if not isinstance(bars, (list, tuple)) or not 1 <= len(bars) <= MAX_RUN_BARS or any(not isinstance(bar, Bar) or bar.symbol != pipeline.symbol for bar in bars):
+            raise ValueError("pipeline bars must be bounded and match the pinned instrument")
+
     if manifest.run_kind == "forward":
         if manifest.freeze_at is None or version.created_at > manifest.freeze_at:
             raise ValueError("forward run requires a pre-freeze version")
@@ -631,7 +648,12 @@ def evaluate_run(
         by_symbol.setdefault(item.symbol, []).append(item)
         by_symbol_start[(item.symbol, item.bar_start)] = item
 
-    params = _version_params(version)
+    if pipeline is not None:
+        decisions = sum(manifest.requested_start <= row.bar_end < manifest.requested_end for row in known_bars)
+        per_decision = sum(2 if f.operator in (Operator.CROSS_UP, Operator.CROSS_DOWN) else 1 for stage in pipeline.stages for f in stage.filters)
+        if not 1 <= decisions <= MAX_RUN_DECISIONS or len(known_bars) * decisions * per_decision > MAX_RUN_WORK:
+            raise ValueError("pipeline backtest decision/work limit; partition the window")
+    params = {} if pipeline is not None else _version_params(version)
     allowed_gaps = {
         (gap.symbol, gap.previous_bar_end, gap.next_bar_start)
         for gap in manifest.calendar_gaps
@@ -662,6 +684,8 @@ def evaluate_run(
     skipped: list[SkippedSignal] = []
     seen_signals: set[tuple[str, datetime, str]] = set()
     busy_until: dict[str, datetime] = {}
+    filter_traces: list[PipelineTrace] = []
+    filter_busy_skipped_count = 0
 
     for decision_bar in known_bars:
         decision_time = decision_bar.bar_end
@@ -681,24 +705,37 @@ def evaluate_run(
             skipped.append(SkippedSignal(
                 decision_bar.symbol, decision_time, "bar_unavailable_at_decision"
             ))
+            if pipeline is not None:
+                filter_traces.append(evaluate_pipeline(pipeline, by_symbol[decision_bar.symbol],
+                    as_of=decision_time, expected_bar_end=decision_bar.bar_end,
+                    scheduled_gap=gap_for(decision_bar.symbol)))
             continue
         if busy_until.get(
             decision_bar.symbol, datetime.min.replace(tzinfo=timezone.utc)
         ) > decision_time:
+            if pipeline is not None:
+                filter_busy_skipped_count += 1
             continue
 
         symbol_gaps = gap_for(decision_bar.symbol)
         try:
-            signal = evaluate(
-                version.rule,
-                by_symbol[decision_bar.symbol],
-                symbol=decision_bar.symbol,
-                as_of=decision_time,
-                expected_bar_end=decision_bar.bar_end,
-                expected_interval=manifest.expected_interval,
-                params=params,
-                scheduled_gap=symbol_gaps,
-            )
+            if pipeline is not None:
+                trace = evaluate_pipeline(pipeline, by_symbol[decision_bar.symbol],
+                    as_of=decision_time, expected_bar_end=decision_bar.bar_end, scheduled_gap=symbol_gaps)
+                filter_traces.append(trace)
+                signal = Signal(decision_bar.symbol,version.rule,decision_time,decision_bar.bar_end,
+                                (("pipeline_verdict","pass"),)) if trace.verdict is Verdict.PASS else None
+            else:
+                signal = evaluate(
+                    version.rule,
+                    by_symbol[decision_bar.symbol],
+                    symbol=decision_bar.symbol,
+                    as_of=decision_time,
+                    expected_bar_end=decision_bar.bar_end,
+                    expected_interval=manifest.expected_interval,
+                    params=params,
+                    scheduled_gap=symbol_gaps,
+                )
         except (InvalidOperation, DivisionByZero, Overflow):
             skipped.append(SkippedSignal(
                 decision_bar.symbol, decision_time, "decimal_evaluation_error"
@@ -853,6 +890,9 @@ def evaluate_run(
         ))
         busy_until[signal.symbol] = exit_fill.fill_time
 
+    if pipeline is not None:
+        return PipelineEvaluationResult(manifest.run_id,manifest.manifest_hash,tuple(closed),tuple(open_cycles),tuple(skipped),
+            filter_traces=tuple(filter_traces),filter_busy_skipped_count=filter_busy_skipped_count)
     return EvaluationResult(
         manifest.run_id, manifest.manifest_hash,
         tuple(closed), tuple(open_cycles), tuple(skipped),

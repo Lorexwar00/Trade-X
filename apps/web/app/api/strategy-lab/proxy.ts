@@ -123,6 +123,8 @@ function routePolicy(method: string, segments: readonly string[]): RoutePolicy |
     if (method === 'POST') return {query: 'none', idempotency: true};
     return null;
   }
+  if (segments.length === 2 && segments[1] === 'catalog' && method === 'GET') return {query:'none',idempotency:false};
+  if (segments.length === 2 && segments[1] === 'validate' && method === 'POST') return {query:'none',idempotency:false};
   if (!UUID.test(segments[1] ?? '')) return null;
   if (segments.length === 2) return method === 'GET' ? {query: 'none', idempotency: false} : null;
   if (segments.length === 3) {

@@ -60,6 +60,7 @@ class ScanReason(StrEnum):
     PROVIDER_DISABLED = "provider_disabled"
     AMBIGUOUS_ACTIVE_VERSION = "ambiguous_active_version"
     INVALID_VERSION_PARAMETERS = "invalid_version_parameters"
+    FILTER_PIPELINE_NOT_SUPPORTED = "filter_pipeline_not_supported"
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,6 +398,10 @@ def scan_universe(
                     instrument, version, cutoff, ScanOutcome.EXCLUDED,
                     ScanReason.AMBIGUOUS_ACTIVE_VERSION,
                 ))
+                continue
+            if version.rule is Rule.FILTER_PIPELINE_V1:
+                results.append(_result(instrument,version,cutoff,ScanOutcome.EXCLUDED,
+                    ScanReason.FILTER_PIPELINE_NOT_SUPPORTED))
                 continue
             usable_snapshots = tuple(
                 item for item in instrument_snapshots if item.expected_bar_end <= cutoff

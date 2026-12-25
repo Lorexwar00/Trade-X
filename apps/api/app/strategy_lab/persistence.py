@@ -123,6 +123,29 @@ def _check_json_input_size(value: object, *, maximum_bytes: int = STRATEGY_LAB_M
             raise ValueError("request is larger than the local backtest limit")
 
 
+def canonical_new_engine(rule: Rule) -> str:
+    """Server-owned engine ID for NEW versions only.
+
+    Historical legacy engine labels were user-supplied. Keep exact stored
+    serialization, hashes and idempotent replay comparison; do not normalize
+    existing rows or change the reader.
+    """
+    if rule in {Rule.BREAKOUT_20_CLOSES, Rule.BULL_FLAG, Rule.MA20_RECLAIM, Rule.RSI_BOUNCE, Rule.ORB}:
+        return "engine-v1"
+    if rule is Rule.QUANT_L1_RESIDUAL:
+        from app.strategy_lab.quant_spec import QUANT_ENGINE_VERSION
+        return QUANT_ENGINE_VERSION
+    if rule is Rule.FILTER_PIPELINE_V1:
+        from app.strategy_lab.filter_pipeline_version import ENGINE
+        return ENGINE
+    raise ValueError("unsupported strategy engine")
+
+
+def require_new_version_engine(version: StrategyVersion) -> None:
+    if version.engine_version != canonical_new_engine(version.rule):
+        raise ValueError("engine version does not match the current strategy family")
+
+
 def build_version(
     strategy_id: str,
     version_number: int,
@@ -139,12 +162,16 @@ def build_version(
         raise ValueError("strategy parameters must be string pairs")
     if any(type(key) is not str or type(value) is not str for key, value in metadata.items()):
         raise ValueError("model metadata must be string pairs")
+    rule = Rule(spec["rule"])
+    if rule is Rule.FILTER_PIPELINE_V1:
+        from app.strategy_lab.filter_pipeline_version import canonical_parameters
+        parameters = canonical_parameters(parameters)
     return StrategyVersion(
         version_id=version_id or str(uuid4()),
         strategy_id=strategy_id,
         version_number=version_number,
         created_at=created_at or datetime.now(timezone.utc),
-        rule=Rule(spec["rule"]),
+        rule=rule,
         parameters=tuple(sorted(parameters.items())),
         engine_version=spec["engine_version"],
         dataset_hash=spec.get("dataset_hash"),
@@ -181,13 +208,19 @@ def version_from_record(record: Mapping[str, Any]) -> StrategyVersion:
         created_at = _timestamp(created_at, "created_at")
     if not isinstance(created_at, datetime):
         raise ValueError("stored version timestamp is malformed")
-    return build_version(
+    version = build_version(
         str(record.get("strategy_id", raw.get("strategy_id"))),
         int(record.get("version_number", raw.get("version_number"))),
         raw,
         version_id=str(record.get("version_id", raw.get("version_id"))),
         created_at=created_at,
     )
+    if version.rule is Rule.FILTER_PIPELINE_V1:
+        if (raw.get("parameters") != dict(version.parameters) or raw.get("content_hash") != version.content_hash
+                or raw.get("version_id") != version.version_id or raw.get("strategy_id") != version.strategy_id
+                or raw.get("version_number") != version.version_number):
+            raise ValueError("stored pipeline version is non-canonical or inconsistent")
+    return version
 
 
 def _execution_policy(raw: Mapping[str, Any]) -> ExecutionPolicy:
@@ -215,6 +248,18 @@ def evaluate_backtest(
     _check_json_input_size({"manifest": manifest_input, "bars": bars_input, "cost_model": cost_input})
     if type(bars_input) is not list or type(cost_input) is not dict or type(manifest_input) is not dict:
         raise ValueError("backtest request sections must be JSON objects and an array")
+    if version.rule is Rule.FILTER_PIPELINE_V1:
+        from app.strategy_lab.filter_pipeline_version import (MAX_RUN_BARS, SIMULATION_SCHEMA,
+            manual_source, parse_version_parameters, parse_simulation)
+        _, simulation = parse_version_parameters(dict(version.parameters))
+        manual_source(manifest_input, simulation)
+        if len(bars_input)>MAX_RUN_BARS:
+            raise ValueError("invalid bounded pipeline run inputs")
+        declared = parse_simulation({'schema':SIMULATION_SCHEMA,'market':manifest_input.get('market'),
+            'entry_timing':'next_open','trade_spec':manifest_input.get('trade_spec'),
+            'execution_policy':manifest_input.get('execution_policy'),'cost_model':cost_input})
+        if declared != simulation:
+            raise ValueError("manual simulation assumptions differ from immutable version")
     if len(bars_input) > 10000:
         raise ValueError("too many bars for one local backtest")
     interval_seconds = manifest_input.get("expected_interval_seconds")
@@ -327,3 +372,16 @@ def result_payload(result: object) -> dict[str, object]:
 
 def manifest_payload(manifest: RunManifest) -> dict[str, object]:
     return _jsonable(manifest)  # type: ignore[return-value]
+
+
+def pipeline_manifest_binding(manifest: RunManifest, source: Mapping[str, object]) -> dict[str, str]:
+    """Publish a source-bound manifest digest without changing legacy RunManifest.
+
+    The core hash covers the existing immutable simulation manifest; the source
+    hash covers the complete caller-declared rights/provenance envelope. Both
+    are part of the published pipeline manifest digest, not a provider proof.
+    """
+    envelope = {"manifest_digest_schema":"filter-pipeline-manifest-v1",
+                "core_manifest_hash":manifest.manifest_hash,
+                "source_declaration_hash":content_digest(source)}
+    return {**envelope,"manifest_hash":content_digest(envelope)}

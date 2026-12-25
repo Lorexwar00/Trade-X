@@ -104,7 +104,7 @@ class StrategyLabBodyLimitTests(unittest.IsolatedAsyncioTestCase):
         )
         prefix = (
             b'{"name":"Oversize fixture","version":'
-            b'{"rule":"breakout_20_closes","parameters":{"lookback":"20"},"engine_version":"fixture"'
+            b'{"rule":"breakout_20_closes","parameters":{"lookback":"20"},"engine_version":"engine-v1"'
         )
         suffix = b"}}"
         body = prefix + b" " * (STRATEGY_LAB_MAX_BODY_BYTES + 1 - len(prefix) - len(suffix)) + suffix
@@ -137,7 +137,7 @@ class StrategyLabBodyLimitTests(unittest.IsolatedAsyncioTestCase):
         )
         prefix = (
             b'{"name":"Boundary fixture","version":'
-            b'{"rule":"breakout_20_closes","parameters":{"lookback":"20"},"engine_version":"fixture"'
+            b'{"rule":"breakout_20_closes","parameters":{"lookback":"20"},"engine_version":"engine-v1"'
         )
         suffix = b"}}"
         body = prefix + b" " * (STRATEGY_LAB_MAX_BODY_BYTES - len(prefix) - len(suffix)) + suffix

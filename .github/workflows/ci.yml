@@ -100,7 +100,7 @@ jobs:
       - name: Install frozen web dependencies
         run: pnpm install --frozen-lockfile
       - name: Test Strategy Lab proxy
-        run: node --test tests/strategy-proxy.test.mjs tests/auth-proxy.test.mjs
+        run: node --test tests/strategy-proxy.test.mjs tests/auth-proxy.test.mjs tests/version-policy.test.mjs
       - name: Typecheck
         run: pnpm run typecheck
       - name: Build

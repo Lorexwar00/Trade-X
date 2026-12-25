@@ -557,6 +557,19 @@ def list_strategy_runs_route(
     )
 
 
+@api.get("/api/v1/me/strategies/catalog", include_in_schema=False)
+def strategy_catalog_route(principal: AuthenticatedPrincipal = Depends(require_principal)) -> JSONResponse:
+    from app.strategy_lab.strategy_catalog import catalog_document
+    return JSONResponse(content=catalog_document(), headers={"Cache-Control":"no-store"})
+
+
+@api.post("/api/v1/me/strategies/validate", include_in_schema=False)
+def strategy_validate_route(body: StrategyVersionInput,
+    principal: AuthenticatedPrincipal = Depends(require_strategy_write)) -> JSONResponse:
+    from app.strategy_lab.strategy_catalog import lint_version_document
+    return JSONResponse(content=lint_version_document(body.model_dump()),headers={"Cache-Control":"no-store"})
+
+
 @api.get("/api/v1/me/strategies/{strategy_id}", include_in_schema=False)
 def get_strategy_detail_route(
     strategy_id: UUID,
@@ -651,7 +664,7 @@ def create_strategy_route(
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=16, max_length=128),
     principal: AuthenticatedPrincipal = Depends(require_strategy_write),
 ) -> JSONResponse:
-    from app.strategy_lab.persistence import build_version, version_spec
+    from app.strategy_lab.persistence import build_version, version_spec, require_new_version_engine
 
     strategy_id = uuid5(principal.owner_id, f"strategy:{idempotency_key}")
     version_id = uuid5(strategy_id, "version:1")
@@ -674,6 +687,8 @@ def create_strategy_route(
             ):
                 return _error(412, "idempotency_conflict", "La chiave è già associata a una richiesta diversa.", getattr(request.state, "request_id", "unavailable"))
             return JSONResponse(status_code=200, content=jsonable_encoder({"strategy": existing}), headers={"Cache-Control": "no-store"})
+        # Exact pre-existing idempotent replays were resolved above.
+        require_new_version_engine(version)
         saved = save_strategy(
             principal, strategy_id, UUID(version.version_id), body.name, 1,
             spec, version.content_hash,
@@ -698,7 +713,7 @@ def add_strategy_version_route(
     idempotency_key: str = Header(..., alias="Idempotency-Key", min_length=16, max_length=128),
     principal: AuthenticatedPrincipal = Depends(require_strategy_write),
 ) -> JSONResponse:
-    from app.strategy_lab.persistence import build_version, version_spec
+    from app.strategy_lab.persistence import build_version, version_spec, require_new_version_engine
 
     try:
         strategy = _load_strategy(principal, strategy_id)
@@ -732,6 +747,8 @@ def add_strategy_version_route(
         version = build_version(
             str(strategy_id), next_number, body.version.model_dump(), version_id=str(version_id)
         )
+        # Never change historical spec/hash; canonical engine is enforced on new writes.
+        require_new_version_engine(version)
         saved = save_strategy_version(
             principal, strategy_id, body.expected_revision, idempotency_key,
             UUID(version.version_id),
@@ -786,13 +803,16 @@ def run_strategy_backtest_route(
     )
 
     try:
-        strategy = _load_strategy(principal, strategy_id)
-        if strategy is None:
-            return _strategy_not_found(request)
-        version_entry = next((item for item in strategy.get("versions", []) if str(item.get("id")) == str(body.version_id)), None)
+        # One owner-scoped immutable version lookup, not a load of every
+        # historical version of the strategy. Active-at-commit is deliberately
+        # NOT required for a historical, explicitly selected backtest.
+        version_entry = load_strategy_version_detail(principal, strategy_id, body.version_id)
         if version_entry is None:
             return _strategy_not_found(request)
-        version = _stored_version(strategy, version_entry)
+        if (str(version_entry.get("strategy_id")) != str(strategy_id)
+                or str(version_entry.get("version_id")) != str(body.version_id)):
+            raise StoreUnavailable
+        version = _stored_version({"id":strategy_id}, {**version_entry,"id":body.version_id})
         manifest, _cost, result = evaluate_backtest(version, body.manifest, body.bars, body.cost_model)
         result_doc = result_payload(result)
         manifest_doc = manifest_payload(manifest)
@@ -806,6 +826,20 @@ def run_strategy_backtest_route(
             "input_kind": "caller_supplied_normalized_bars",
             "simulation_only": True,
         }
+        from app.strategy_lab.core import Rule
+        if version.rule is Rule.FILTER_PIPELINE_V1:
+            from app.strategy_lab.filter_pipeline_version import manual_source,parse_version_parameters
+            from app.strategy_lab.persistence import canonical_json,pipeline_manifest_binding
+            _,simulation=parse_version_parameters(dict(version.parameters))
+            source=manual_source(body.manifest,simulation)
+            binding=pipeline_manifest_binding(manifest,source)
+            provenance.update(source)
+            provenance.update(binding)
+            manifest_doc.update(source)
+            manifest_doc.update(binding)
+            result_doc.update(binding)
+            if len(canonical_json(result_doc).encode("utf-8"))>1_500_000:
+                return _error(413,"response_too_large","Risultato oltre il limite disponibile.",getattr(request.state,"request_id","unavailable"))
         row = save_strategy_run(
             principal, UUID(manifest.run_id), strategy_id, body.version_id, "backtest",
             idempotency_key, request_hash, manifest_doc, result_doc, provenance,

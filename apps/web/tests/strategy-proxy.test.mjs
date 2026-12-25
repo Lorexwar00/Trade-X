@@ -255,3 +255,23 @@ test('historical import and provider import require same CSRF/idempotency and fi
   const res=await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body}),parts,settings,async(url,init)=>{assert.equal(String(url),`${settings.upstream}/api/v1/me/strategies/${uuid}/${leaf}`);assert.equal(init.headers.get('idempotency-key'),idem);return json(201);});assert.equal(res.status,201);
  }
 });
+
+test('catalog and structural lint are exact owner-scoped endpoints without persistence key', async () => {
+  const cat=['strategies','catalog'],lint=['strategies','validate'];
+  const response=await proxyStrategyRequest(request(cat),cat,settings,async(url,init)=>{
+    assert.equal(String(url),settings.upstream+'/api/v1/me/strategies/catalog');
+    assert.equal(init.method,'GET');return json();
+  });
+  assert.equal(response.status,200);
+  assert.equal((await proxyStrategyRequest(request(cat,{headers:{cookie:''}}),cat,settings,expectNoSend)).status,401);
+  assert.equal((await proxyStrategyRequest(request(cat,{query:'?limit=1'}),cat,settings,expectNoSend)).status,400);
+  for(const [parts,opts] of [[cat,{method:'POST'}],[lint,{}],[['strategies','catalog','versions'],{}]]){
+    assert.equal((await proxyStrategyRequest(request(parts,opts),parts,settings,expectNoSend)).status,404);
+  }
+  assert.equal((await proxyStrategyRequest(request(lint,{method:'POST',body:'{}'}),lint,settings,expectNoSend)).status,403);
+  const tested=await proxyStrategyRequest(request(lint,{method:'POST',headers:csrfHeaders,body:'{}'}),lint,settings,async(url,init)=>{
+    assert.equal(String(url),settings.upstream+'/api/v1/me/strategies/validate');
+    assert.equal(init.headers.get('idempotency-key'),null);assert.equal(init.headers.get('x-csrf-token'),token);return json();
+  });
+  assert.equal(tested.status,200);
+});
