@@ -37,7 +37,7 @@ class DormantSchedulerSqlContractTests(unittest.TestCase):
         self.assertIn("(SELECT count(*) FROM jsonb_object_keys(p_result->'evaluation')) NOT BETWEEN 1 AND 10",SQL)
 
     def test_expiry_rechecked_after_capture_lock_and_before_exposure_or_insert(self):
-        self.assertIn("FOR SHARE;\n now_at:=clock_timestamp();\n IF grow.rights_until<=now_at OR grow.storage_until<=now_at THEN",SQL)
+        self.assertIn("FOR SHARE;\n now_at:=clock_timestamp();\n IF grow.rights_until<=now_at OR grow.storage_until<=now_at OR srow.consent_until<=now_at THEN",SQL)
         self.assertIn("pause_reason='capture_rights_retention_or_lease_expired_before_return'",SQL)
         self.assertIn("SELECT c.* INTO crow FROM trade_x.forward_capture_snapshot c WHERE c.id=jrow.capture_id FOR SHARE;\n now_at:=clock_timestamp();",SQL)
         self.assertIn("IF jrow.lease_expires<=now_at THEN RAISE EXCEPTION 'expired lease'",SQL)

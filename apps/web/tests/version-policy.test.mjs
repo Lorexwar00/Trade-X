@@ -48,8 +48,9 @@ test('archive intent pins owner generation, selected strategy, state and revisio
 
 import {isTemporaryPreviewPath} from '../app/strategy-lab/session-gate.ts';
 test('temporary preview interruption allowlist remains exact; durable writes remain uncertain',()=>{
- const root='/api/strategy-lab/strategies';for(const leaf of ['validate','calendar-preview','builder-preview','advanced-preview','portfolio-preview','screen-preview','news-preview'])assert.equal(isTemporaryPreviewPath(root+'/'+leaf,root),true);
+ const root='/api/strategy-lab/strategies';for(const leaf of ['validate','calendar-preview','builder-preview','advanced-preview','portfolio-preview','screen-preview','news-preview','monitoring-fixture'])assert.equal(isTemporaryPreviewPath(root+'/'+leaf,root),true);
  for(const leaf of ['import-validate','market-preview','capital-preview','research-preview'])assert.equal(isTemporaryPreviewPath(root+'/'+id+'/'+leaf,root),true);
  for(const leaf of ['archive','capital-backtest','versions','promotions','backtests','quant-provider-import','quant-import','quant-fixture'])assert.equal(isTemporaryPreviewPath(root+'/'+id+'/'+leaf,root),false);
+ for(const leaf of ['watchlist','alert-policy','ack-alert'])assert.equal(isTemporaryPreviewPath(root+'/'+leaf,root),false);
  for(const other of [root+'/x/capital-preview',root+'/'+id+'/other/research-preview',root+'/screen-preview?fake=1','/other/screen-preview',root+'/'+id+'/capital-preview/'])assert.equal(isTemporaryPreviewPath(other,root),false);
 });

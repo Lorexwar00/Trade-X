@@ -44,6 +44,11 @@ from app.database import (
     list_strategy_versions as load_strategy_versions,
     get_strategy_version_detail as load_strategy_version_detail,
     get_strategy_run_detail as load_strategy_run_detail,
+    list_watchlist_revisions as load_watchlist_revisions,
+    set_watchlist_member as save_watchlist_member,
+    get_forward_dashboard as load_forward_dashboard,
+    set_forward_alert_policy as save_forward_alert_policy,
+    acknowledge_forward_alert as ack_forward_alert,
     promote_strategy_version as promote_saved_version,
     record_strategy_run as save_strategy_run,
     runtime_database_ready as probe_runtime_database_ready,
@@ -603,9 +608,66 @@ def source_registry_route(principal:AuthenticatedPrincipal=Depends(require_princ
     from app.strategy_lab.markets import MARKETS,INSTRUMENTS
     from app.strategy_lab.source_rights import source_policy_status
     from app.strategy_lab.provider_preview import provider_status
-    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
+    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
           'instruments':[{'instrument_id':x.instrument_id,'mic':x.mic,'symbol':x.symbol,'currency':x.currency,'tick_size':str(x.tick_size),'lot_size':str(x.lot_size),'synthetic':True} for x in INSTRUMENTS.values()]}
     return JSONResponse(content=data,headers={'Cache-Control':'no-store'})
+
+
+@api.get('/api/v1/me/strategies/watchlist',include_in_schema=False)
+def watchlist_route(request:Request,principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
+    from app.strategy_lab.watchlist_manager import watchlist_document
+    try:out=watchlist_document(load_watchlist_revisions(principal),datetime.now(timezone.utc))
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError):return _store_error(request,StoreUnavailable())
+    return JSONResponse(content=out,headers={'Cache-Control':'no-store'})
+
+@api.post('/api/v1/me/strategies/watchlist',include_in_schema=False)
+def watchlist_member_route(body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.watchlist_manager import parse_member_input,watchlist_document
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        data=parse_member_input(body,datetime.now(timezone.utc));rows=save_watchlist_member(principal,data);out=watchlist_document(rows,datetime.now(timezone.utc))
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,OverflowError):return _error(400,'validation_error','Metadati watchlist non validi: controlla identità, data dichiarata, fuso e revisione.',rid)
+    return JSONResponse(content=out,headers={'Cache-Control':'no-store'})
+
+@api.get('/api/v1/me/strategies/monitoring-status',include_in_schema=False)
+def monitoring_status_route(request:Request,principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
+    from app.strategy_lab.monitoring_status import status_document
+    try:out=status_document(load_forward_dashboard(principal))
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    return JSONResponse(content=jsonable_encoder(out),headers={'Cache-Control':'no-store'})
+
+@api.post('/api/v1/me/strategies/monitoring-fixture',include_in_schema=False)
+def monitoring_fixture_route(body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.monitoring_status import monitoring_fixture
+    if body!={}:return _error(400,'validation_error','La fixture non accetta dati o credenziali.',getattr(request.state,'request_id','unavailable'))
+    return JSONResponse(content=monitoring_fixture(),headers={'Cache-Control':'no-store'})
+
+@api.post('/api/v1/me/strategies/alert-policy',include_in_schema=False)
+def forward_alert_policy_route(body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.advanced_contract import _timestamp
+    from app.strategy_lab.screening import integer
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        if set(body)!={'strategy_id','version_id','expected_revision','enabled','candidate_min','cooldown_seconds','muted_until'} or type(body['enabled']) is not bool or any(type(body[k]) is not str for k in ('strategy_id','version_id')):raise ValueError('explicit scoped alert policy required')
+        data=(UUID(body['strategy_id']),UUID(body['version_id']),integer(body['expected_revision'],0,2**31-1),body['enabled'],integer(body['candidate_min'],1,10000),integer(body['cooldown_seconds'],60,86400),None if body['muted_until'] is None else _timestamp(body['muted_until']))
+        if load_forward_dashboard(principal) is None:return _error(503,'forward_draft_unavailable','Registro alert dormiente non installato. Nessun alert reale attivato.',rid)
+        policy=save_forward_alert_policy(principal,data)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,OverflowError):return _error(400,'validation_error','Policy alert interna non valida.',rid)
+    return JSONResponse(content=jsonable_encoder({'policy':policy,'external_delivery_enabled':False,'worker_activated':False}),headers={'Cache-Control':'no-store'})
+
+@api.post('/api/v1/me/strategies/ack-alert',include_in_schema=False)
+def forward_ack_route(body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        if set(body)!={'alert_id'} or type(body['alert_id']) is not str:raise ValueError('exact alert id required')
+        if load_forward_dashboard(principal) is None:return _error(503,'forward_draft_unavailable','Registro alert dormiente non installato.',rid)
+        if not ack_forward_alert(principal,UUID(body['alert_id'])):raise StoreNotFound
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError):return _error(400,'validation_error','Alert non valido.',rid)
+    return JSONResponse(content={'acknowledged':True},headers={'Cache-Control':'no-store'})
 
 
 @api.post("/api/v1/me/strategies/calendar-preview",include_in_schema=False)
@@ -1079,7 +1141,7 @@ def screen_preview_route(body:dict[str,Any],request:Request,principal:Authentica
     rid=getattr(request.state,'request_id','unavailable')
     try:
         _check_json_input_size(body)
-        if set(body)!={'mode','as_of','versions','filters','universe','datasets'} or body['mode'] not in ('synthetic','caller_declared') or type(body['versions']) is not list or not 1<=len(body['versions'])<=8 or type(body['datasets']) is not list or len(body['datasets'])>64:raise ValueError('bounded exact screening request')
+        if set(body) not in ({'mode','as_of','versions','filters','universe','datasets'},{'mode','as_of','versions','filters','universe','datasets','use_saved_watchlist'}) or ('use_saved_watchlist' in body and (body['use_saved_watchlist'] is not True or body['mode']!='caller_declared' or body['universe'] is not None)) or body['mode'] not in ('synthetic','caller_declared') or type(body['versions']) is not list or not 1<=len(body['versions'])<=8 or type(body['datasets']) is not list or len(body['datasets'])>64:raise ValueError('bounded exact screening request')
         cut=_timestamp(body['as_of']);filters=parse_filters(body['filters']);selectors=[];seen=set()
         if body['mode']=='caller_declared' and cut>datetime.now(timezone.utc):raise ValueError('caller historical cutoff cannot be future')
         for item in body['versions']:
@@ -1095,7 +1157,11 @@ def screen_preview_route(body:dict[str,Any],request:Request,principal:Authentica
                 if body['universe'] is not None or body['datasets']:raise ValueError('server fixture accepts no caller evidence')
                 result=synthetic_screen(versions,filters,as_of=cut)
             else:
-                universe=parse_universe(body['universe']);members,_,_=resolve_universe(universe,cut);known={v.version_id:v for v in versions};datasets=[];keys=set();row_count=0
+                if body.get('use_saved_watchlist') is True:
+                    from app.strategy_lab.watchlist_manager import saved_universe
+                    universe=saved_universe(load_watchlist_revisions(principal))
+                else:universe=parse_universe(body['universe'])
+                members,_,_=resolve_universe(universe,cut);known={v.version_id:v for v in versions};datasets=[];keys=set();row_count=0
                 for item in body['datasets']:
                     if type(item) is not dict or type(item.get('instrument_id')) is not str or type(item.get('version_id')) is not str:raise ValueError('explicit dataset scope')
                     key=(item['instrument_id'],item['version_id'])

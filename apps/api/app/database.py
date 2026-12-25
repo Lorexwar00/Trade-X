@@ -43,7 +43,7 @@ class StorePayloadTooLarge(StoreInvalidInput):
     pass
 
 
-# Runtime-callable sentinels for the normal migrations (0001–0009, 0011).
+# Runtime-callable sentinels for the normal migrations (0001–0009, 0011–0012).
 # The probe checks catalog metadata and grants only; it does not read tenant rows.
 _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.get_my_profile(bytea,uuid)",
@@ -60,6 +60,8 @@ _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.list_my_strategy_summaries_archive(bytea,uuid,timestamptz,uuid,integer)",
     "trade_x.get_my_strategy_detail_archive(bytea,uuid,uuid)",
     "trade_x.set_my_strategy_archive(bytea,uuid,uuid,bigint,boolean)",
+    "trade_x.list_my_watchlist_revisions(bytea,uuid)",
+    "trade_x.set_my_watchlist_member(bytea,uuid,text,text,text,text,text,text,timestamptz,bigint,boolean,boolean,boolean)",
 )
 
 
@@ -617,3 +619,41 @@ def runtime_database_ready() -> bool:
         return row is not None and row["ready"] is True
     except Exception:
         return False
+
+
+def list_watchlist_revisions(principal:AuthenticatedPrincipal)->list[dict[str,Any]]:
+    row=_run_one('SELECT trade_x.list_my_watchlist_revisions(%s,%s) AS observations',(principal.session_hash,principal.owner_id))
+    if type(row) is not dict or type(row.get('observations')) is not list:raise StoreUnavailable
+    return row['observations']
+
+def set_watchlist_member(principal:AuthenticatedPrincipal,member:tuple)->list[dict[str,Any]]:
+    row=_run_one('SELECT trade_x.set_my_watchlist_member(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) AS observations',(principal.session_hash,principal.owner_id,*member))
+    if type(row) is not dict or type(row.get('observations')) is not list:raise StoreUnavailable
+    return row['observations']
+
+def get_forward_dashboard(principal:AuthenticatedPrincipal)->dict[str,Any]|None:
+    # Normal migration intentionally has no scheduler tables/functions. Check
+    # exact catalog capability; absent draft is distinct from a DB failure.
+    try:
+        with _connect() as connection:
+            gate=connection.execute("SELECT to_regprocedure('trade_x.get_my_forward_dashboard(bytea,uuid)') IS NOT NULL AS installed").fetchone()
+            if type(gate) is not dict or type(gate.get('installed')) is not bool:raise StoreUnavailable
+            if not gate['installed']:return None
+            row=connection.execute('SELECT trade_x.get_my_forward_dashboard(%s,%s) AS dashboard',(principal.session_hash,principal.owner_id)).fetchone()
+            if type(row) is not dict or type(row.get('dashboard')) is not dict:raise StoreUnavailable
+            return row['dashboard']
+    except StoreUnavailable:raise
+    except Exception as exc:
+        if getattr(exc,'sqlstate',None)=='28000':raise StoreUnauthenticated from None
+        if getattr(exc,'sqlstate',None) is not None:raise StoreUnavailable from None
+        raise
+
+def set_forward_alert_policy(principal:AuthenticatedPrincipal,values:tuple)->dict[str,Any]:
+    row=_run_one('SELECT trade_x.set_my_forward_alert_policy(%s,%s,%s,%s,%s,%s,%s,%s,%s) AS policy',(principal.session_hash,principal.owner_id,*values))
+    if type(row) is not dict or type(row.get('policy')) is not dict:raise StoreUnavailable
+    return row['policy']
+
+def acknowledge_forward_alert(principal:AuthenticatedPrincipal,alert_id:UUID)->bool:
+    row=_run_one('SELECT trade_x.ack_my_forward_alert(%s,%s,%s) AS acknowledged',(principal.session_hash,principal.owner_id,alert_id))
+    if type(row) is not dict or type(row.get('acknowledged')) is not bool:raise StoreUnavailable
+    return row['acknowledged']

@@ -31,7 +31,7 @@ class SchedulerReadiness:
 
 def scheduler_readiness(environ:Mapping[str,str]|None=None,*,observed_evaluator_installed:bool=False)->SchedulerReadiness:
     env=os.environ if environ is None else environ;reasons=[]
-    for key,reason in (('TX_FORWARD_WORKER_ENABLED','worker_disabled'),('TX_OBSERVED_CAPTURE_VERIFIED','observed_capture_not_verified'),('TX_FORWARD_CALENDAR_VERIFIED','calendar_not_verified'),('TX_ALPACA_DATA_RIGHTS_VERIFIED','provider_rights_not_verified'),('TX_ALPACA_STORAGE_RIGHTS_VERIFIED','provider_storage_rights_not_verified')):
+    for key,reason in (('TX_FORWARD_WORKER_ENABLED','worker_disabled'),('TX_OBSERVED_CAPTURE_VERIFIED','observed_capture_not_verified'),('TX_OBSERVED_COLLECTOR_VERIFIED','trusted_collector_not_verified'),('TX_OBSERVED_CLOCK_VERIFIED','receipt_clock_not_verified'),('TX_OBSERVED_GRANT_REGISTRY_VERIFIED','per_feed_grants_not_verified'),('TX_FORWARD_BACKUP_POLICY_VERIFIED','backup_retention_not_verified'),('TX_FORWARD_CALENDAR_VERIFIED','calendar_not_verified'),('TX_ALPACA_DATA_RIGHTS_VERIFIED','provider_rights_not_verified'),('TX_ALPACA_STORAGE_RIGHTS_VERIFIED','provider_storage_rights_not_verified')):
         if env.get(key)!='true':reasons.append(reason)
     dsn=env.get('TX_FORWARD_WORKER_DATABASE_URL')
     if not dsn:reasons.append('dedicated_worker_database_not_configured')
@@ -172,6 +172,8 @@ def _run_bounded_evaluator(evaluator:Callable[[ClaimedJob,float],dict],job:Claim
         for key,item in value.items():
             if type(item) not in (int,float) or not math.isfinite(item):raise ValueError('finite scalar metrics required')
             if key in COUNT_FIELDS and (type(item) is not int or item<0):raise ValueError('nonnegative integer counts required')
+        sample=value.get('sample_count');scored=value.get('scored_count');accepted=value.get('accepted_count')
+        if sample is None or scored is not None and scored>sample or accepted is not None and (scored is None or accepted>scored) or any(k in value for k in ('win_count','loss_count','unresolved_count')) and (accepted is None or sum(value.get(k,0) for k in ('win_count','loss_count','unresolved_count'))>accepted):raise ValueError('incoherent aggregate counts')
         if len(wire)-1>MAX_EVALUATION_BYTES:raise ValueError('evaluation size limit')
         remaining()
         return value

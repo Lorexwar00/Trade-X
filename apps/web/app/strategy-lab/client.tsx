@@ -12,6 +12,7 @@ import {ADVANCED_RULE,advancedTemplate,hydrateAdvanced,validateAdvanced,compileA
 import {AdvancedBuilder,AdvancedPreview} from './advanced-builder';
 import {CapitalPanel,CapitalSummary} from './capital-panel';
 import {ResearchPanel} from './research-panel';
+import {WatchlistPanel,MonitoringPanel,type MonitoringPath} from './monitoring-panel';
 import {makeArchiveIntent, archiveRequest, type ArchiveIntent} from './archive-intent';
 
 type Obj = Record<string, unknown>;
@@ -474,6 +475,7 @@ export default function StrategyLabClient() {
   }
   async function studyPreview(body:Obj,signal:AbortSignal){const ticket=activeTicket();if(!selected||selected.archived_at||!selectedVersionInfo||selectedVersionInfo.rule!==ADVANCED_RULE||!Array.isArray(body.version_ids)||body.version_ids[0]!==selectedVersionInfo.version_id)throw new Error('Versione di base non valida.');const result=await api(`${ROOT}/${selected.id}/research-preview`,body,false,signal);assertCurrent(ticket);if(signal.aborted)throw new Error('Anteprima interrotta.');const m=object(result.manifest);if(result.persisted!==false||result.as_observed!==false||result.promotion_performed!==false||m.base_version_id!==selectedVersionInfo.version_id||m.base_version_hash!==selectedVersionInfo.content_hash)throw new Error('Risposta studio non coerente.');return result;}
   async function researchPreview(kind:'screen-preview'|'news-preview',body:Obj){const ticket=activeTicket();const result=await api(`${ROOT}/${kind}`,body);assertCurrent(ticket);return result;}
+  async function monitoringRequest(kind:MonitoringPath,body?:Obj){const ticket=activeTicket();const result=await api(`${ROOT}/${kind}`,body);assertCurrent(ticket);return result;}
   async function downloadHistoricalPreview(){
     const ticket=activeTicket();
     if(!selected||!versionId||selected.active_version_id!==versionId||!quantStatus)throw new Error('Attiva prima una versione quantitativa.');
@@ -598,7 +600,9 @@ export default function StrategyLabClient() {
           </section>
         </div>
         {sourceInfo&&<section className="sl-panel"><h2>Fonti e disponibilità dati</h2><p>Calendari, mapping e strumenti di esempio sono fixture, non una conferma di copertura reale. Accesso privato alle sole anteprime già autorizzate; raccolta continua e persistenza provider non abilitate.</p><details><summary>Stato tecnico delle fonti</summary><pre className="sl-json">{JSON.stringify(sourceInfo,null,2)}</pre></details></section>}
-        {sourceInfo&&object(sourceInfo.research_preview??{}).screening===true&&<ResearchPanel strategies={strategies.items} selected={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} readFile={readLocalFile} request={researchPreview}/>}
+        {sourceInfo&&object(sourceInfo.research_preview??{}).watchlist_manager===true&&<WatchlistPanel selected={selectedVersionInfo} activeVersion={selected?.active_version_id??null} archived={!!selected?.archived_at} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} request={monitoringRequest}/>}
+        {sourceInfo&&object(sourceInfo.research_preview??{}).monitoring_dashboard===true&&<MonitoringPanel selected={selectedVersionInfo} activeVersion={selected?.active_version_id??null} archived={!!selected?.archived_at} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} request={monitoringRequest}/>}
+        {sourceInfo&&object(sourceInfo.research_preview??{}).screening===true&&<ResearchPanel savedWatchlistEnabled={object(sourceInfo.research_preview??{}).watchlist_manager===true} strategies={strategies.items} selected={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} readFile={readLocalFile} request={researchPreview}/>}
         {selected && <>
           <section className="sl-panel">
             <h2>{selected.name}</h2><p>Revisione {selected.revision} · {selected.archived_at?'Archiviata · ultima versione attiva conservata:':'Versione attiva:'} {selected.active_version_id ?? 'nessuna'}</p>

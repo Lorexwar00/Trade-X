@@ -123,8 +123,8 @@ function routePolicy(method: string, segments: readonly string[]): RoutePolicy |
     if (method === 'POST') return {query: 'none', idempotency: true};
     return null;
   }
-  if (segments.length === 2 && ['catalog','data-sources'].includes(segments[1]) && method === 'GET') return {query:'none',idempotency:false};
-  if (segments.length === 2 && ['validate','calendar-preview','builder-preview','advanced-preview','portfolio-preview','screen-preview','news-preview'].includes(segments[1]) && method === 'POST') return {query:'none',idempotency:false};
+  if (segments.length === 2 && ['catalog','data-sources','watchlist','monitoring-status'].includes(segments[1]) && method === 'GET') return {query:'none',idempotency:false};
+  if (segments.length === 2 && ['validate','calendar-preview','builder-preview','advanced-preview','portfolio-preview','screen-preview','news-preview','monitoring-fixture','watchlist','alert-policy','ack-alert'].includes(segments[1]) && method === 'POST') return {query:'none',idempotency:false};
   if (!UUID.test(segments[1] ?? '')) return null;
   if (segments.length === 2) return method === 'GET' ? {query: 'none', idempotency: false} : null;
   if (segments.length === 3) {

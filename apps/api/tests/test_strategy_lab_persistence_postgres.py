@@ -81,6 +81,8 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
             with cls.psycopg.connect(ADMIN_DSN) as connection:
                 connection.execute("SET LOCAL session_replication_role = 'replica'")
                 for table in (
+                    "user_watchlist_revision",
+                    "user_watchlist_state",
                     "strategy_run",
                     "strategy_promotion_audit",
                     "strategy_version",
@@ -99,6 +101,23 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
                 os.environ.pop("TX_DATABASE_URL", None)
             else:
                 os.environ["TX_DATABASE_URL"] = cls.previous_runtime_dsn
+
+    def test_owner_watchlist_real_postgres_cas_tombstone_no_backdate(self):
+        from test_strategy_lab_monitoring_bridge import MEMBER
+        path='/api/v1/me/strategies/watchlist'
+        before=datetime.now(UTC)
+        principal=self.principal()
+        status,_,raw=self.request('POST',path,principal=principal,body=MEMBER)
+        self.assertEqual(status,200,raw);doc=response_json(raw);self.assertFalse(doc['provider_verified']);self.assertEqual(doc['revision_count'],1)
+        first=doc['current'][0];self.assertEqual(first['revision'],1);self.assertGreaterEqual(datetime.fromisoformat(first['available_at']),before);self.assertEqual(first['effective_at'],first['available_at'])
+        status,_,raw=self.request('GET',path,principal=self.principal(1));self.assertEqual(status,200,raw);self.assertEqual(response_json(raw)['history'],[])
+        for bad,expected in ((MEMBER,412),({**MEMBER,'expected_revision':1,'currency':'EUR'},400)):
+            self.assertEqual(self.request('POST',path,principal=principal,body=bad)[0],expected)
+        changed={**MEMBER,'expected_revision':1,'blacklisted':True};status,_,raw=self.request('POST',path,principal=principal,body=changed);self.assertEqual(status,200,raw);self.assertEqual(response_json(raw)['revision_count'],2)
+        removed={**MEMBER,'expected_revision':2,'member':False,'watchlisted':False,'blacklisted':False};status,_,raw=self.request('POST',path,principal=principal,body=removed);self.assertEqual(status,200,raw);doc=response_json(raw);self.assertEqual(doc['revision_count'],3);self.assertEqual(doc['history'][0],first);self.assertEqual(doc['current'][0]['status'],'not_member')
+        with self.psycopg.connect(API_DSN) as conn:
+            with self.assertRaises(self.psycopg.errors.InsufficientPrivilege):conn.execute('SELECT * FROM trade_x.user_watchlist_revision').fetchall()
+        status,_,raw=self.request('GET','/api/v1/me/strategies/monitoring-status',principal=principal);self.assertEqual(status,200,raw);self.assertFalse(response_json(raw)['draft_installed'])
 
     def principal(self, index: int = 0) -> AuthenticatedPrincipal:
         return AuthenticatedPrincipal(

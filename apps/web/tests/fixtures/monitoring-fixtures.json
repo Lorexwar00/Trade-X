@@ -1,0 +1,276 @@
+{
+  "status": {
+    "schema": "forward-monitoring-v1",
+    "provider": {
+      "credentials_configured": false,
+      "live_read_enabled": false,
+      "data_rights_verified": false,
+      "timestamp_mapping_approved": false,
+      "market_coverage_verified": false,
+      "approved_entitlement_kinds": [],
+      "provider_status": "disabled_pending_server_approval",
+      "adapter_scope": [
+        "US IEX stock 1m retrospective",
+        "US crypto historical BBO and trades"
+      ],
+      "source_claim": "retrospective provider preview only, not as-observed or persisted research evidence",
+      "storage_rights_verified": false,
+      "crypto_research_import_enabled": false,
+      "legacy_storage_flag": false,
+      "storage_block_reason": "provider_retention_not_enforced",
+      "continuous_forward": false
+    },
+    "source_policy": {
+      "scope": "personal_retrospective",
+      "grant_registry": "typed_contract_no_external_grants_loaded",
+      "provider_preview": false,
+      "provider_raw_retention": false,
+      "provider_derived_retention": false,
+      "provider_replay": false,
+      "provider_export": false,
+      "provider_backup": false,
+      "retention_enforced": false,
+      "continuous_forward": false,
+      "reason": "provider_durable_research_requires_verified_per_source_grant_and_enforced_retention"
+    },
+    "worker_readiness": {
+      "ready": false,
+      "reasons": [
+        "worker_disabled",
+        "observed_capture_not_verified",
+        "trusted_collector_not_verified",
+        "receipt_clock_not_verified",
+        "per_feed_grants_not_verified",
+        "backup_retention_not_verified",
+        "calendar_not_verified",
+        "provider_rights_not_verified",
+        "provider_storage_rights_not_verified",
+        "dedicated_worker_database_not_configured",
+        "observed_evaluator_not_installed",
+        "no_active_verified_capture_or_scheduler_authorization"
+      ],
+      "actual_worker_activity_verified": false
+    },
+    "capture_contract_available": true,
+    "observed_evaluator_installed": false,
+    "live_capture_enabled": false,
+    "continuous_forward_enabled": false,
+    "provider_storage_enabled": false,
+    "external_alert_delivery_enabled": false,
+    "dashboard": null,
+    "draft_installed": false,
+    "reason": "dormant_migration_not_applied",
+    "retention": {
+      "raw_capture_allowed": false,
+      "raw_backup_allowed": false,
+      "derived_retention_allowed": false,
+      "logical_purge_contract_draft": true,
+      "physical_backup_wal_policy_verified": false
+    },
+    "watchlist_metadata_available": true
+  },
+  "fixture": {
+    "schema": "monitoring-fixture-v1",
+    "synthetic": true,
+    "as_observed": false,
+    "persisted": false,
+    "provider_verified": false,
+    "actual_alerts_enabled": false,
+    "assessment": {
+      "schema": "observed-capture-metadata-v1",
+      "metadata_coherent": true,
+      "mode": "synthetic_contract_fixture",
+      "execution_eligible": false,
+      "verified_observed": false,
+      "persisted": false,
+      "provider_verified": false,
+      "reasons": [
+        "trusted_source_grant_absent",
+        "synthetic_never_observed",
+        "trusted_collector_and_observed_evaluator_not_installed"
+      ],
+      "record_count": 2,
+      "window_start": "2026-01-01T00:00:00+00:00",
+      "window_end": "2026-01-01T00:01:00+00:00",
+      "watermark_at": "2026-01-01T00:01:00+00:00",
+      "latest_available_at": "2026-01-01T00:00:22+00:00",
+      "metadata_digest": "773f4da8e2b00e64620f41c8c06e9a3e46a8bae6459b350db253af86b970d38a",
+      "raw_payload_present": false
+    },
+    "alert_plan": {
+      "mode": "synthetic_fixture",
+      "alerts": [
+        {
+          "event_id": "fixture-candidate",
+          "category": "candidate",
+          "available_at": "2026-01-01T00:00:10+00:00",
+          "alert_id": "64e0254bd351e0695960837b9507492ba00881912534ab53fff686e88b07ae33",
+          "mode": "synthetic_fixture",
+          "delivered_external": false
+        },
+        {
+          "event_id": "fixture-job",
+          "category": "job_failed",
+          "available_at": "2026-01-01T00:00:13+00:00",
+          "alert_id": "abf451c5119a3f6fa00f76c40a3ed381048488b66bfc2d04b3e746f6d510ab5b",
+          "mode": "synthetic_fixture",
+          "delivered_external": false
+        }
+      ],
+      "excluded": [
+        {
+          "event_id": "fixture-unknown",
+          "category": "candidate",
+          "reason": "unknown_never_triggers"
+        },
+        {
+          "event_id": "fixture-cooldown",
+          "category": "candidate",
+          "reason": "cooldown"
+        }
+      ],
+      "persisted": false,
+      "provider_verified": false,
+      "as_observed": false,
+      "actual_alerts_enabled": false
+    }
+  },
+  "member": {
+    "mic": "SYNTHETIC",
+    "symbol": "DEMO",
+    "currency": "USD",
+    "country": "ZZ",
+    "asset_class": "other",
+    "timezone": "UTC",
+    "listed_at": "2025-01-01T00:00:00Z",
+    "expected_revision": 0,
+    "member": true,
+    "watchlisted": true,
+    "blacklisted": false
+  },
+  "empty": {
+    "schema": "owner-watchlist-v1",
+    "current": [],
+    "history": [],
+    "revision_count": 0,
+    "max_instruments": 32,
+    "max_revisions": 256,
+    "provider_verified": false,
+    "source_scope": "owner_declared_membership_only",
+    "as_of": "2026-01-03T00:00:00+00:00",
+    "universe_digest": null
+  },
+  "created": {
+    "schema": "owner-watchlist-v1",
+    "current": [
+      {
+        "instrument_id": "SYNTHETIC:DEMO",
+        "mic": "SYNTHETIC",
+        "symbol": "DEMO",
+        "currency": "USD",
+        "country": "ZZ",
+        "asset_class": "other",
+        "timezone": "UTC",
+        "revision": 1,
+        "effective_at": "2026-01-01T00:00:00+00:00",
+        "available_at": "2026-01-01T00:00:00+00:00",
+        "listed_at": "2025-01-01T00:00:00+00:00",
+        "status": "active",
+        "watchlisted": true,
+        "blacklisted": false,
+        "reason": "owner_declared_membership"
+      }
+    ],
+    "history": [
+      {
+        "instrument_id": "SYNTHETIC:DEMO",
+        "mic": "SYNTHETIC",
+        "symbol": "DEMO",
+        "currency": "USD",
+        "country": "ZZ",
+        "asset_class": "other",
+        "timezone": "UTC",
+        "revision": 1,
+        "effective_at": "2026-01-01T00:00:00+00:00",
+        "available_at": "2026-01-01T00:00:00+00:00",
+        "listed_at": "2025-01-01T00:00:00+00:00",
+        "status": "active",
+        "watchlisted": true,
+        "blacklisted": false,
+        "reason": "owner_declared_membership"
+      }
+    ],
+    "revision_count": 1,
+    "max_instruments": 32,
+    "max_revisions": 256,
+    "provider_verified": false,
+    "source_scope": "owner_declared_membership_only",
+    "as_of": "2026-01-03T00:00:00+00:00",
+    "universe_digest": "5c299f8f33a664b610bfdd1b9b3bd51de42c102d12d4ec5d6fe91acaa8649534"
+  },
+  "removed": {
+    "schema": "owner-watchlist-v1",
+    "current": [
+      {
+        "instrument_id": "SYNTHETIC:DEMO",
+        "mic": "SYNTHETIC",
+        "symbol": "DEMO",
+        "currency": "USD",
+        "country": "ZZ",
+        "asset_class": "other",
+        "timezone": "UTC",
+        "revision": 2,
+        "effective_at": "2026-01-02T00:00:00+00:00",
+        "available_at": "2026-01-02T00:00:00+00:00",
+        "listed_at": "2025-01-01T00:00:00+00:00",
+        "status": "not_member",
+        "watchlisted": false,
+        "blacklisted": false,
+        "reason": "owner_declared_membership"
+      }
+    ],
+    "history": [
+      {
+        "instrument_id": "SYNTHETIC:DEMO",
+        "mic": "SYNTHETIC",
+        "symbol": "DEMO",
+        "currency": "USD",
+        "country": "ZZ",
+        "asset_class": "other",
+        "timezone": "UTC",
+        "revision": 1,
+        "effective_at": "2026-01-01T00:00:00+00:00",
+        "available_at": "2026-01-01T00:00:00+00:00",
+        "listed_at": "2025-01-01T00:00:00+00:00",
+        "status": "active",
+        "watchlisted": true,
+        "blacklisted": false,
+        "reason": "owner_declared_membership"
+      },
+      {
+        "instrument_id": "SYNTHETIC:DEMO",
+        "mic": "SYNTHETIC",
+        "symbol": "DEMO",
+        "currency": "USD",
+        "country": "ZZ",
+        "asset_class": "other",
+        "timezone": "UTC",
+        "revision": 2,
+        "effective_at": "2026-01-02T00:00:00+00:00",
+        "available_at": "2026-01-02T00:00:00+00:00",
+        "listed_at": "2025-01-01T00:00:00+00:00",
+        "status": "not_member",
+        "watchlisted": false,
+        "blacklisted": false,
+        "reason": "owner_declared_membership"
+      }
+    ],
+    "revision_count": 2,
+    "max_instruments": 32,
+    "max_revisions": 256,
+    "provider_verified": false,
+    "source_scope": "owner_declared_membership_only",
+    "as_of": "2026-01-03T00:00:00+00:00",
+    "universe_digest": "37719407b8fd3853d9ef782ee39bce5147fe36c3d24c8fc3cf630ae21ccbaa0b"
+  }
+}
