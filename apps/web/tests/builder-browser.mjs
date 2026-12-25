@@ -15,7 +15,19 @@ const server=spawn('pnpm',['exec','next','start','--hostname','127.0.0.1','--por
 let serverOutput='';for(const stream of [server.stdout,server.stderr])stream.on('data',x=>{serverOutput=(serverOutput+x).slice(-6000);});
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label,timeout=20000){const stop=Date.now()+timeout;let last;while(Date.now()<stop){try{const result=await fn();if(result)return result;}catch(e){last=e;}await delay(100);}throw new Error(`Timeout: ${label}${last?' ('+last.message+')':''}`);}
-let chrome,ws,diagnostic;
+// Wait for the actual process exit, not an arbitrary short delay. Chromium
+// may still flush the profile when its parent is signalled.
+function childExited(child){return !child||child.exitCode!==null||child.signalCode!==null;}
+function waitChildExit(child,timeout){
+ if(childExited(child))return Promise.resolve(true);
+ return new Promise(resolve=>{let timer;const done=exited=>{clearTimeout(timer);child.removeListener('exit',onExit);resolve(exited);};const onExit=()=>done(true);child.once('exit',onExit);timer=setTimeout(()=>done(false),timeout);if(childExited(child))done(true);});
+}
+async function stopChild(child,label){
+ if(childExited(child))return;
+ child.kill('SIGTERM');if(await waitChildExit(child,3000))return;
+ child.kill('SIGKILL');if(!await waitChildExit(child,3000))throw Error(label+' did not exit after bounded termination');
+}
+let chrome,ws,diagnostic,closeBrowser,primaryFailure;
 try{
  await until(async()=>{const r=await fetch(origin+'/strategy-lab');return r.ok;},'Next built server');
  const executable=[process.env.CHROME_BIN,'google-chrome','chromium','chromium-browser'].filter(Boolean).find(name=>spawnSync('which',[name],{stdio:'ignore'}).status===0);assert.ok(executable,'CI must provide Chromium; no silent skip or download');
@@ -24,6 +36,8 @@ try{
  const target=(await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).find(x=>x.type==='page');assert.ok(target);ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((ok,no)=>{ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',no,{once:true});});
  let counter=0;const awaiting=new Map();let interceptionError,mockGeneration='A'.repeat(43),holdNextArchive=null;const dialogs=[];
  function cdp(method,params={}){return new Promise((resolve,reject)=>{const id=++counter;const timer=setTimeout(()=>{awaiting.delete(id);reject(new Error(`CDP timeout: ${method}`));},10000);awaiting.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}));});}
+ closeBrowser=()=>cdp('Browser.close');
+ ws.addEventListener('close',()=>{for(const pending of awaiting.values()){clearTimeout(pending.timer);pending.reject(Error('CDP connection closed'));}awaiting.clear();});
  function response(path,method,payload){
   calls.push({path,method,payload});
   if(method==='GET'&&path===root)return {items:saved?[saved]:[],next_cursor:null,has_more:false};
@@ -157,4 +171,20 @@ try{
  await until(()=>visible('La sessione è cambiata o non è verificabile.'),'owner generation change');assert.equal(await containsButton('Conferma ripristino'),false);assert.equal(await visible('Synthetic G03 browser'),false);assert.equal(archiveCalls().length,3);assert.equal(dialogs.length,0);
  assert.equal(calls.filter(x=>x.path.endsWith('/backtests')).length,1);assert.equal(calls.filter(x=>x.path===root&&x.method==='POST').length,1);
  console.log('G03 Chromium actual DOM PASS: desktop/mobile, fields, stage order/zoom/keyboard, synthetic preview, create/clone/append/promote, spec export/import/tamper, wizard rights/save, inline archive/restore, CAS, cancel/focus/owner generation, interrupted archive no replay and explicit history verification. Mocked API; real PG and API separately tested.');
-}catch(e){console.error(serverOutput);if(diagnostic)try{console.error("G03 synthetic DOM diagnostics",JSON.stringify(await diagnostic()));}catch(d){console.error("G03 diagnostic unavailable",d.message);}throw e;}finally{try{ws?.close();}catch{}chrome?.kill();server.kill();await delay(200);await rm(temp,{recursive:true,force:true});}
+}catch(e){primaryFailure=e;console.error(serverOutput);if(diagnostic)try{console.error("G03 synthetic DOM diagnostics",JSON.stringify(await diagnostic()));}catch(d){console.error("G03 diagnostic unavailable",d.message);}throw e;}finally{
+ // A successful functional assertion must not be hidden by a profile-removal
+ // race, but a genuinely failed teardown is still a CI failure. Preserve the
+ // primary error if both the browser test and the teardown fail.
+ const teardownErrors=[];
+ try{
+  if(!childExited(chrome)){
+   const exited=waitChildExit(chrome,5000);
+   if(closeBrowser)await Promise.race([closeBrowser().catch(()=>{/* CDP can close before replying; verify process exit below. */}),exited]);
+   if(!await exited)await stopChild(chrome,'Chromium');
+  }
+ }catch(e){teardownErrors.push(e);}finally{try{ws?.close();}catch(e){teardownErrors.push(e);}}
+ try{await stopChild(server,'Next server');}catch(e){teardownErrors.push(e);}
+ try{await rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:200});}catch(e){teardownErrors.push(e);}
+ if(teardownErrors.length){const error=new AggregateError(teardownErrors,'G03 browser teardown failed');console.error(error);if(!primaryFailure)throw error;}
+ else console.log('G03 browser teardown PASS: process exit and temporary profile removal.');
+}
