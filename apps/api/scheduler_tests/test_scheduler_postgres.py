@@ -20,7 +20,7 @@ class DormantSchedulerPostgresTests(unittest.TestCase):
         import psycopg
         from psycopg.types.json import Jsonb
         from psycopg.rows import dict_row
-        cls.pg=psycopg;cls.J=staticmethod(Jsonb);cls.dict_row=dict_row
+        cls.pg=psycopg;cls.J=staticmethod(Jsonb);cls.dict_row=staticmethod(dict_row)
         with psycopg.connect(ADMIN) as conn:
             if conn.execute("SELECT to_regclass('trade_x.forward_schedule')").fetchone()[0] is None:
                 sql=(Path(__file__).resolve().parents[1]/'scheduler_migrations'/'0010_forward_scheduler_draft.sql').read_text()
