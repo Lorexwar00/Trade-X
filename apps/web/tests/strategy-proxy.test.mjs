@@ -290,3 +290,12 @@ test('data source registry, fixture calendar and import dryrun are explicit non-
     assert.equal((await proxyStrategyRequest(request(parts,{...init,query:'?q=1'}),parts,settings,expectNoSend)).status,400);
   }
 });
+
+test('builder preview and archive are exact csrf-guarded endpoints, never arbitrary routes',async()=>{
+ for(const parts of [['strategies','builder-preview'],['strategies',uuid,'archive']]){
+  const init={method:'POST',headers:csrfHeaders,body:'{}'};
+  const response=await proxyStrategyRequest(request(parts,init),parts,settings,async(url,up)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));assert.equal(up.headers.get('idempotency-key'),null);return json();});assert.equal(response.status,200);
+  assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',body:'{}'}),parts,settings,expectNoSend)).status,403);
+  assert.equal((await proxyStrategyRequest(request(parts,{...init,query:'?owner_id=foreign'}),parts,settings,expectNoSend)).status,400);
+ }
+});

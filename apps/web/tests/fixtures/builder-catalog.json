@@ -1,0 +1,424 @@
+{
+  "catalog_schema": "strategy-catalog-v1",
+  "families": [
+    {
+      "rule": "breakout_20_closes",
+      "family": "legacy_candle",
+      "label": "Breakout delle chiusure",
+      "engine_version": "engine-v1",
+      "historical_engine_metadata_preserved": true,
+      "engine_field_editable": false,
+      "defaults": {
+        "lookback": "20"
+      },
+      "required_parameters": [],
+      "optional_parameters": [
+        "lookback"
+      ],
+      "test_kind": "manual_candle_backtest",
+      "availability": "authorized_normalized_closed_bars"
+    },
+    {
+      "rule": "bull_flag",
+      "family": "legacy_candle",
+      "label": "Bull flag",
+      "engine_version": "engine-v1",
+      "historical_engine_metadata_preserved": true,
+      "engine_field_editable": false,
+      "defaults": {},
+      "required_parameters": [
+        "impulse_bars",
+        "flag_bars",
+        "min_impulse_pct",
+        "max_retrace_pct",
+        "max_flag_volume_ratio",
+        "breakout_volume_multiple"
+      ],
+      "optional_parameters": [],
+      "test_kind": "manual_candle_backtest",
+      "availability": "authorized_normalized_closed_bars"
+    },
+    {
+      "rule": "ma20_reclaim",
+      "family": "legacy_candle",
+      "label": "Recupero media mobile",
+      "engine_version": "engine-v1",
+      "historical_engine_metadata_preserved": true,
+      "engine_field_editable": false,
+      "defaults": {
+        "period": "20"
+      },
+      "required_parameters": [],
+      "optional_parameters": [
+        "period"
+      ],
+      "test_kind": "manual_candle_backtest",
+      "availability": "authorized_normalized_closed_bars"
+    },
+    {
+      "rule": "rsi_bounce",
+      "family": "legacy_candle",
+      "label": "Rimbalzo RSI",
+      "engine_version": "engine-v1",
+      "historical_engine_metadata_preserved": true,
+      "engine_field_editable": false,
+      "defaults": {},
+      "required_parameters": [
+        "period",
+        "oversold"
+      ],
+      "optional_parameters": [],
+      "test_kind": "manual_candle_backtest",
+      "availability": "authorized_normalized_closed_bars"
+    },
+    {
+      "rule": "orb",
+      "family": "legacy_candle",
+      "label": "Opening range breakout",
+      "engine_version": "engine-v1",
+      "historical_engine_metadata_preserved": true,
+      "engine_field_editable": false,
+      "defaults": {},
+      "required_parameters": [
+        "session_open",
+        "session_end",
+        "range_minutes",
+        "bar_minutes",
+        "min_volume"
+      ],
+      "optional_parameters": [],
+      "test_kind": "manual_candle_backtest",
+      "availability": "authorized_normalized_closed_bars"
+    },
+    {
+      "rule": "quant_l1_residual_v1",
+      "family": "quantitative_research",
+      "label": "Quantitativa L1 + residuo (simulazione)",
+      "engine_version": "quant-research-v1",
+      "engine_field_editable": false,
+      "defaults": {
+        "asset_symbol": "AAA",
+        "benchmark_symbol": "BBB",
+        "timeframe": "1m",
+        "lookback": "20",
+        "horizon_seconds": "60",
+        "confirmation_timeframe": "none",
+        "max_quote_age_seconds": "10",
+        "queue_weight": "1",
+        "residual_weight": "1",
+        "probability_threshold": "0.60",
+        "target_acceptance": "0.25",
+        "threshold_learning_rate": "0.05",
+        "threshold_min": "0.50",
+        "threshold_max": "0.90",
+        "risk_cap": "0.02",
+        "min_calibration_labels": "20",
+        "latency_seconds": "2",
+        "quantity": "1",
+        "fee_bps_per_side": "1",
+        "slippage_bps_per_side": "1.5"
+      },
+      "required_parameters": [
+        "asset_symbol",
+        "benchmark_symbol",
+        "timeframe",
+        "lookback",
+        "horizon_seconds",
+        "confirmation_timeframe",
+        "max_quote_age_seconds",
+        "queue_weight",
+        "residual_weight",
+        "probability_threshold",
+        "target_acceptance",
+        "threshold_learning_rate",
+        "threshold_min",
+        "threshold_max",
+        "risk_cap",
+        "min_calibration_labels",
+        "latency_seconds",
+        "quantity",
+        "fee_bps_per_side",
+        "slippage_bps_per_side"
+      ],
+      "optional_parameters": [],
+      "test_kind": "quantitative_research",
+      "availability": "separate_quote_trade_or_synthetic_fixture"
+    },
+    {
+      "rule": "filter_pipeline_v1",
+      "family": "filter_pipeline",
+      "label": "Pipeline a filtri (simulazione)",
+      "engine_version": "filter-pipeline-v1",
+      "engine_field_editable": false,
+      "required_parameters": [
+        "pipeline",
+        "simulation"
+      ],
+      "optional_parameters": [],
+      "test_kind": "manual_pipeline_backtest",
+      "availability": "authorized_normalized_closed_bars",
+      "pipeline_catalog": {
+        "schema": "filter-pipeline-v1",
+        "interval_seconds": [
+          60,
+          300,
+          900,
+          3600
+        ],
+        "max_stages": 6,
+        "max_filters_per_stage": 4,
+        "period_min": 2,
+        "period_max": 200,
+        "group_modes": [
+          "all",
+          "any"
+        ],
+        "operators": [
+          "gt",
+          "ge",
+          "lt",
+          "le",
+          "between",
+          "cross_up",
+          "cross_down"
+        ],
+        "metrics": {
+          "close_vs_sma_pct": {
+            "unit": "percent",
+            "threshold_min": "-100",
+            "threshold_max": "1000000",
+            "requires_volume": false,
+            "formula_version": "filter-pipeline-v1",
+            "input_fields": [
+              "close"
+            ],
+            "minimum_closed_bars": "period",
+            "cross_requires_previous_cutoff": true
+          },
+          "close_vs_prior_max_close_pct": {
+            "unit": "percent",
+            "threshold_min": "-100",
+            "threshold_max": "1000000",
+            "requires_volume": false,
+            "formula_version": "filter-pipeline-v1",
+            "input_fields": [
+              "close"
+            ],
+            "minimum_closed_bars": "period+1",
+            "cross_requires_previous_cutoff": true
+          },
+          "rsi_wilder": {
+            "unit": "rsi_points",
+            "threshold_min": "0",
+            "threshold_max": "100",
+            "requires_volume": false,
+            "formula_version": "filter-pipeline-v1",
+            "input_fields": [
+              "close"
+            ],
+            "minimum_closed_bars": "period+1",
+            "cross_requires_previous_cutoff": true
+          },
+          "relative_volume": {
+            "unit": "ratio",
+            "threshold_min": "0",
+            "threshold_max": "1000000",
+            "requires_volume": true,
+            "formula_version": "filter-pipeline-v1",
+            "input_fields": [
+              "volume"
+            ],
+            "minimum_closed_bars": "period+1",
+            "cross_requires_previous_cutoff": true
+          }
+        },
+        "execution_mode": "same_closed_decision",
+        "simulation_schema": "filter-simulation-v1",
+        "simulation_defaults": {
+          "schema": "filter-simulation-v1",
+          "market": "SYNTHETIC",
+          "entry_timing": "next_open",
+          "trade_spec": {
+            "direction": "long",
+            "quantity": "1",
+            "stop_distance": "1",
+            "target_distance": "2"
+          },
+          "execution_policy": {
+            "spread_bps": "0",
+            "max_volume_participation": "1",
+            "max_entry_gap_bps": "10000",
+            "open_fill_assumption": "quantity_fully_filled"
+          },
+          "cost_model": {
+            "version": "manual-v1",
+            "buy_slippage_bps": "0",
+            "sell_slippage_bps": "0",
+            "commission_per_unit": "0",
+            "commission_bps": "0"
+          }
+        },
+        "simulation_fields": [
+          {
+            "group": "trade_spec",
+            "key": "quantity",
+            "label": "Quantità simulata",
+            "unit": "unità",
+            "min": "0",
+            "max": "1000000",
+            "exclusive_min": true
+          },
+          {
+            "group": "trade_spec",
+            "key": "stop_distance",
+            "label": "Distanza stop",
+            "unit": "prezzo",
+            "min": "0",
+            "max": "1000000000",
+            "exclusive_min": true
+          },
+          {
+            "group": "trade_spec",
+            "key": "target_distance",
+            "label": "Distanza target",
+            "unit": "prezzo",
+            "min": "0",
+            "max": "1000000000",
+            "exclusive_min": true
+          },
+          {
+            "group": "execution_policy",
+            "key": "spread_bps",
+            "label": "Spread ipotizzato",
+            "unit": "bps",
+            "min": "0",
+            "max": "1000",
+            "exclusive_min": false
+          },
+          {
+            "group": "execution_policy",
+            "key": "max_volume_participation",
+            "label": "Quota massima del volume",
+            "unit": "frazione",
+            "min": "0",
+            "max": "1",
+            "exclusive_min": true
+          },
+          {
+            "group": "execution_policy",
+            "key": "max_entry_gap_bps",
+            "label": "Gap massimo ingresso",
+            "unit": "bps",
+            "min": "0",
+            "max": "10000",
+            "exclusive_min": false
+          },
+          {
+            "group": "cost_model",
+            "key": "buy_slippage_bps",
+            "label": "Slippage acquisto",
+            "unit": "bps",
+            "min": "0",
+            "max": "1000",
+            "exclusive_min": false
+          },
+          {
+            "group": "cost_model",
+            "key": "sell_slippage_bps",
+            "label": "Slippage vendita",
+            "unit": "bps",
+            "min": "0",
+            "max": "1000",
+            "exclusive_min": false
+          },
+          {
+            "group": "cost_model",
+            "key": "commission_per_unit",
+            "label": "Commissione per unità",
+            "unit": "valuta quotazione",
+            "min": "0",
+            "max": "1000000",
+            "exclusive_min": false
+          },
+          {
+            "group": "cost_model",
+            "key": "commission_bps",
+            "label": "Commissione proporzionale",
+            "unit": "bps",
+            "min": "0",
+            "max": "1000",
+            "exclusive_min": false
+          }
+        ],
+        "templates": [
+          {
+            "id": "synthetic-sma",
+            "label": "Esempio didattico · media mobile",
+            "pipeline": {
+              "schema": "filter-pipeline-v1",
+              "symbol": "DEMO",
+              "interval_seconds": 300,
+              "stages": [
+                {
+                  "mode": "all",
+                  "filters": [
+                    {
+                      "metric": "close_vs_sma_pct",
+                      "period": 20,
+                      "operator": "gt",
+                      "threshold": "0"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "synthetic-two-stage",
+            "label": "Esempio didattico · trend, poi RSI e volume",
+            "pipeline": {
+              "schema": "filter-pipeline-v1",
+              "symbol": "DEMO",
+              "interval_seconds": 300,
+              "stages": [
+                {
+                  "mode": "all",
+                  "filters": [
+                    {
+                      "metric": "close_vs_sma_pct",
+                      "period": 20,
+                      "operator": "gt",
+                      "threshold": "0"
+                    }
+                  ]
+                },
+                {
+                  "mode": "all",
+                  "filters": [
+                    {
+                      "metric": "rsi_wilder",
+                      "period": 14,
+                      "operator": "between",
+                      "threshold": "30",
+                      "upper": "70"
+                    },
+                    {
+                      "metric": "relative_volume",
+                      "period": 10,
+                      "operator": "ge",
+                      "threshold": "1"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "unknown_is_not_false": true
+      }
+    }
+  ],
+  "simulation_only": true,
+  "data_readiness": "separate_from_structural_validation",
+  "order_execution": false
+}

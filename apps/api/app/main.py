@@ -26,6 +26,8 @@ from app.session_adapter import TrustedSessionMiddleware
 from app.request_limits import StrategyLabBodyLimitMiddleware
 from app.database import (
     StoreInvalidInput,
+    StoreArchived,
+    set_strategy_archive as save_strategy_archive,
     StoreNotFound,
     StorePayloadTooLarge,
     StoreRevisionConflict,
@@ -235,6 +237,8 @@ def _store_error(request: Request, exc: Exception) -> JSONResponse:
         return _error(412, "revision_conflict", "La risorsa è stata aggiornata.", request_id)
     if isinstance(exc, StorePayloadTooLarge):
         return _error(413, "response_too_large", "Il dettaglio supera il limite di lettura.", request_id)
+    if isinstance(exc, StoreArchived):
+        return _error(409, "strategy_archived", "Strategia archiviata: ripristinala prima di nuove attività.", request_id)
     if isinstance(exc, StoreInvalidInput):
         return _error(400, "validation_error", "Richiesta non valida.", request_id)
     return _error(503, "dependency_unavailable", "Il servizio non è configurato.", request_id)
@@ -249,7 +253,7 @@ def _store_error(request: Request, exc: Exception) -> JSONResponse:
 def get_profile(request: Request, principal: AuthenticatedPrincipal = Depends(require_principal)) -> JSONResponse:
     try:
         row = load_profile(principal)
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     if row is None:
         return _error(404, "not_found", "Risorsa non disponibile.", getattr(request.state, "request_id", "unavailable"))
@@ -303,7 +307,7 @@ def list_accounts(
             if has_more and rows
             else None
         )
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     except InvalidCursor:
         return _error(400, "invalid_cursor", "Il cursore non è valido.", getattr(request.state, "request_id", "unavailable"))
@@ -510,7 +514,7 @@ def list_strategies_route(
             if has_more and items
             else None
         )
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     except InvalidCursor:
         return _error(400, "invalid_cursor", "Il cursore non è valido.", getattr(request.state, "request_id", "unavailable"))
@@ -544,7 +548,7 @@ def list_strategy_runs_route(
             if has_more and items
             else None
         )
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     except InvalidCursor:
         return _error(400, "invalid_cursor", "Il cursore non è valido.", getattr(request.state, "request_id", "unavailable"))
@@ -568,6 +572,14 @@ def strategy_validate_route(body: StrategyVersionInput,
     principal: AuthenticatedPrincipal = Depends(require_strategy_write)) -> JSONResponse:
     from app.strategy_lab.strategy_catalog import lint_version_document
     return JSONResponse(content=lint_version_document(body.model_dump()),headers={"Cache-Control":"no-store"})
+
+
+@api.post("/api/v1/me/strategies/builder-preview",include_in_schema=False)
+def strategy_builder_preview_route(body:StrategyVersionInput,request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.builder_preview import preview_document
+    try:result=preview_document(body.model_dump())
+    except (ValueError,TypeError,KeyError,OverflowError):return _error(400,'validation_error','Configurazione della prova non valida.',getattr(request.state,'request_id','unavailable'))
+    return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
 
 
 @api.get("/api/v1/me/strategies/data-sources",include_in_schema=False)
@@ -599,7 +611,7 @@ def get_strategy_detail_route(
 ) -> JSONResponse:
     try:
         strategy = load_strategy_detail(principal, strategy_id)
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     if strategy is None:
         return _strategy_not_found(request)
@@ -622,7 +634,7 @@ def list_strategy_versions_route(
         items, has_more = load_strategy_versions(
             principal, strategy_id, limit, before_version_number,
         )
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     next_before_version_number = (
         items[-1]["version_number"] if has_more and items else None
@@ -647,7 +659,7 @@ def get_strategy_version_detail_route(
 ) -> JSONResponse:
     try:
         version = load_strategy_version_detail(principal, strategy_id, version_id)
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     if version is None:
         return _strategy_not_found(request)
@@ -667,7 +679,7 @@ def get_strategy_run_detail_route(
 ) -> JSONResponse:
     try:
         run = load_strategy_run_detail(principal, strategy_id, run_id)
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     if run is None:
         return _strategy_not_found(request)
@@ -724,7 +736,7 @@ def create_strategy_route(
         if saved is None:
             return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
         strategy = _load_strategy(principal, strategy_id)
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     except (KeyError, TypeError, ValueError):
         return _error(400, "validation_error", "La versione strategia non è valida.", getattr(request.state, "request_id", "unavailable"))
@@ -785,13 +797,27 @@ def add_strategy_version_route(
         if saved is None:
             return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
         updated = _load_strategy(principal, strategy_id)
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     except (KeyError, TypeError, ValueError):
         return _error(400, "validation_error", "La versione strategia non è valida.", getattr(request.state, "request_id", "unavailable"))
     if updated is None:
         return _strategy_not_found(request)
     return JSONResponse(status_code=200 if saved.get("replayed") else 201, content=jsonable_encoder({"strategy": updated}), headers={"Cache-Control": "no-store"})
+
+
+class StrategyArchiveInput(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expected_revision:int=Field(ge=1,strict=True)
+    archived:bool=Field(strict=True)
+
+
+@api.post("/api/v1/me/strategies/{strategy_id}/archive",include_in_schema=False)
+def strategy_archive_route(strategy_id:UUID,body:StrategyArchiveInput,request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    try:row=save_strategy_archive(principal,strategy_id,body.expected_revision,body.archived)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    if row is None:return _strategy_not_found(request)
+    return JSONResponse(content=jsonable_encoder({'strategy':row}),headers={'Cache-Control':'no-store'})
 
 
 @api.post("/api/v1/me/strategies/{strategy_id}/promotions", include_in_schema=False)
@@ -808,7 +834,7 @@ def promote_strategy_route(
         event = promote_saved_version(
             principal, strategy_id, body.version_id, body.expected_revision, body.reason,
         )
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     if event is None:
         return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
@@ -834,7 +860,7 @@ def validate_manual_import_route(strategy_id:UUID,body:dict[str,Any],request:Req
         if len(canonical_json(result).encode('utf-8'))>1_500_000:return _error(413,'response_too_large','Riduci il numero di righe.',rid)
     except DryRunError as exc:
         return JSONResponse(content={'valid':False,'error':exc.document(),'persisted':False},headers={'Cache-Control':'no-store'})
-    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput) as exc:return _store_error(request,exc)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
     except (KeyError,ValueError,TypeError,OverflowError):return _error(400,'validation_error','Dati o strategia non validi o oltre i limiti.',rid)
     return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
 
@@ -896,7 +922,7 @@ def run_strategy_backtest_route(
             principal, UUID(manifest.run_id), strategy_id, body.version_id, "backtest",
             idempotency_key, request_hash, manifest_doc, result_doc, provenance,
         )
-    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput) as exc:
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
         return _store_error(request, exc)
     except (KeyError, IndexError, TypeError, ValueError, OverflowError):
         return _error(400, "validation_error", "I dati del backtest non sono validi.", getattr(request.state, "request_id", "unavailable"))
@@ -931,6 +957,7 @@ def _load_strategy_active_only(principal:AuthenticatedPrincipal,strategy_id:UUID
     if row is None:return None
     if str(row.get("id"))!=str(strategy_id):raise StoreUnavailable
     active=row.get("active_version_id")
+    if row.get("archived_at") is not None:return {**row,"versions":[]}
     if active is None:return {**row,"versions":[]}
     entry=load_strategy_version_detail(principal,strategy_id,UUID(str(active)))
     if entry is None or str(entry.get("version_id"))!=str(active) or str(entry.get("strategy_id"))!=str(strategy_id):
@@ -958,6 +985,7 @@ def _quant_json_document(value: object) -> dict:
 def _active_quant_version(strategy: dict[str,Any],version_id: UUID|None=None):
     from app.strategy_lab.core import Rule
     active=strategy.get("active_version_id")
+    if strategy.get("archived_at") is not None:return None
     if active is None or (version_id is not None and str(active)!=str(version_id)):return None
     entry=next((x for x in strategy.get("versions",[]) if str(x.get("id"))==str(active)),None)
     if entry is None:raise StoreUnavailable
@@ -981,7 +1009,7 @@ def quant_strategy_status_route(strategy_id: UUID,request:Request,
                     "parameters":dict(version.parameters),"engine_version":version.engine_version,
                     "research_spec_hash":research_spec_hash(config,policy)}
         return JSONResponse(content={"active_quant_version":pinned,"provider":_quant_provider_status(config),"fixture_available":pinned is not None},headers={"Cache-Control":"no-store"})
-    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput) as exc:return _store_error(request,exc)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
     except (KeyError,TypeError,ValueError):return _store_error(request,StoreUnavailable())
 
 
@@ -1027,7 +1055,7 @@ def run_quant_fixture_route(strategy_id:UUID,body:QuantFixtureInput,request:Requ
             row=save_strategy_run(principal,run_id,strategy_id,body.version_id,"backtest",idempotency_key,
                                   request_hash,manifest_doc,result_doc,provenance)
         finally:_QUANT_FIXTURE_GATE.release()
-    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput) as exc:return _store_error(request,exc)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
     except (KeyError,IndexError,TypeError,ValueError,OverflowError):return _error(400,"validation_error","Configurazione o scenario sintetico non supportati dai limiti del motore.",rid)
     if row is None:return _error(503,"dependency_unavailable","Il servizio non è configurato.",rid)
     replayed=bool(row.get("replayed"))
@@ -1056,7 +1084,7 @@ def market_preview_route(strategy_id:UUID,body:MarketPreviewInput,request:Reques
         active=None if current is None else _active_quant_version(current,body.version_id)
         if active is None or active.content_hash!=version.content_hash:return _error(412,'revision_conflict','La versione attiva è cambiata durante la richiesta.',rid)
         return JSONResponse(content={'preview':result,'version_id':version.version_id,'version_hash':version.content_hash},headers={'Cache-Control':'no-store'})
-    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput) as exc:return _store_error(request,exc)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
     except ProviderPreviewError as exc:
         if exc.code=='provider_not_approved':return _error(503,'provider_not_approved','Anteprima provider non abilitata: mancano approvazioni o credenziali verificate.',rid)
         if exc.code in ('provider_busy','provider_rate_limited'):return _error(429,exc.code,'Provider temporaneamente occupato o limite raggiunto.',rid)
@@ -1103,7 +1131,7 @@ def run_quant_import_route(strategy_id:UUID,body:QuantImportInput,request:Reques
             run_id=uuid5(strategy_id,'quant-import:'+idempotency_key)
             row=save_strategy_run(principal,run_id,strategy_id,body.version_id,'backtest',idempotency_key,request_hash,manifest_doc,result_doc,provenance)
         finally:_QUANT_FIXTURE_GATE.release()
-    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput) as exc:return _store_error(request,exc)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
     except (KeyError,IndexError,TypeError,ValueError,OverflowError):return _error(400,'validation_error','Importazione retrospettiva non valida. Verifica fonte, diritti, calendario, formato e limiti del periodo.',rid)
     if row is None:return _error(503,'dependency_unavailable','Il servizio non è configurato.',rid)
     replayed=bool(row.get('replayed'));run={'run_id':str(row['run_id']),'created_at':row.get('created_at'),
@@ -1124,7 +1152,7 @@ def run_quant_provider_import_route(strategy_id:UUID,body:ProviderCryptoImportIn
         if strategy is None:return _strategy_not_found(request)
         if _active_quant_version(strategy,body.version_id) is None:
             return _error(409,'inactive_quant_version','Seleziona e attiva una versione quantitativa.',rid)
-    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput) as exc:return _store_error(request,exc)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
     return _error(503,'provider_retention_not_enforced','Ricerca da provider non abilitata: mancano diritti specifici e conservazione verificabile. È disponibile soltanto l’anteprima autorizzata.',rid)
 
 

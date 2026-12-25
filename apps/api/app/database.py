@@ -31,6 +31,10 @@ class StoreRevisionConflict(Exception):
     pass
 
 
+class StoreArchived(Exception):
+    pass
+
+
 class StoreInvalidInput(Exception):
     pass
 
@@ -39,7 +43,7 @@ class StorePayloadTooLarge(StoreInvalidInput):
     pass
 
 
-# One runtime-callable sentinel from each required migration (0001 through 0009).
+# Runtime-callable sentinels for the normal migrations (0001–0009, 0011).
 # The probe checks catalog metadata and grants only; it does not read tenant rows.
 _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.get_my_profile(bytea,uuid)",
@@ -53,6 +57,9 @@ _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.commit_my_forward_checkpoint(bytea,uuid,uuid,uuid,uuid,text,text,text,text,text,text,text,text,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,timestamptz,text,boolean,boolean,text,text,jsonb,jsonb,jsonb)",
     "trade_x.issue_google_session(bytea,text,timestamptz,timestamptz)",
     "trade_x.revoke_google_session(bytea,uuid)",
+    "trade_x.list_my_strategy_summaries_archive(bytea,uuid,timestamptz,uuid,integer)",
+    "trade_x.get_my_strategy_detail_archive(bytea,uuid,uuid)",
+    "trade_x.set_my_strategy_archive(bytea,uuid,uuid,bigint,boolean)",
 )
 
 
@@ -87,6 +94,8 @@ def _run_one(sql: str, params: tuple[Any, ...]) -> dict[str, Any] | None:
             raise StoreNotFound from None
         if sqlstate == "22023":
             raise StoreInvalidInput from None
+        if sqlstate == "TX002":
+            raise StoreArchived from None
         if sqlstate == "TX001":
             raise StorePayloadTooLarge from None
         if sqlstate is not None:
@@ -335,7 +344,7 @@ def list_strategy_summaries(
         cursor_created_at, cursor_id = cursor if cursor is not None else (None, None)
         with _connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM trade_x.list_my_strategy_summaries(%s, %s, %s, %s, %s)",
+                "SELECT * FROM trade_x.list_my_strategy_summaries_archive(%s, %s, %s, %s, %s)",
                 (principal.session_hash, principal.owner_id, cursor_created_at, cursor_id, limit),
             ).fetchall()
         has_more = len(rows) > limit
@@ -386,9 +395,14 @@ def get_strategy_detail(
     strategy_id: UUID,
 ) -> dict[str, Any] | None:
     return _run_one(
-        "SELECT * FROM trade_x.get_my_strategy_detail(%s, %s, %s)",
+        "SELECT * FROM trade_x.get_my_strategy_detail_archive(%s, %s, %s)",
         (principal.session_hash, principal.owner_id, strategy_id),
     )
+
+
+def set_strategy_archive(principal:AuthenticatedPrincipal,strategy_id:UUID,expected_revision:int,archived:bool)->dict[str,Any]|None:
+    return _run_one("SELECT * FROM trade_x.set_my_strategy_archive(%s,%s,%s,%s,%s)",
+                    (principal.session_hash,principal.owner_id,strategy_id,expected_revision,archived))
 
 
 def list_strategy_versions(

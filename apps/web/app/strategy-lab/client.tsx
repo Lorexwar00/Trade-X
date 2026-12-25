@@ -5,9 +5,12 @@ import {useEffect, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
 import {SESSION_GENERATION_HEADER, StrategySessionGate} from './session-gate';
 import {verifiedVersion, versionBacktestPolicy, cloneVersionDraft, type VerifiedVersion} from './version-policy';
+import {PIPELINE_RULE,readFamilies,templateDraft,hydratePipeline,compileDraft,validateDraft,readExport,makeExport,type Family,type PipelineDraft} from './builder-model';
+import {BuilderEditor,BuilderPreview,PipelineRunSummary} from './builder';
+import {HistoricalWizard} from './historical-wizard';
 
 type Obj = Record<string, unknown>;
-type Strategy = {id: string; name: string; revision: number; active_version_id: string | null};
+type Strategy = {id: string; name: string; revision: number; active_version_id: string | null; archived_at:string|null};
 type Version = {version_id: string; version_number: number; strategy_name: string; content_hash: string; is_active: boolean};
 type Run = {run_id: string; version_id: string; run_kind: string; created_at: string};
 type Page<T> = {items: T[]; next: string | null};
@@ -15,17 +18,7 @@ const ROOT = '/api/strategy-lab/strategies';
 const LIMIT = 25;
 const MAX_INPUT_BYTES = 2_000_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const RULES = [
-  ['breakout_20_closes', 'Breakout delle chiusure', 'lookback (facoltativo)'],
-  ['bull_flag', 'Bull flag', 'impulse_bars, flag_bars, min_impulse_pct, max_retrace_pct, max_flag_volume_ratio, breakout_volume_multiple'],
-  ['ma20_reclaim', 'Recupero media mobile', 'period (facoltativo)'],
-  ['rsi_bounce', 'Rimbalzo RSI', 'period, oversold'],
-  ['orb', 'Opening range breakout', 'session_open, session_end (ISO con fuso), range_minutes, bar_minutes, min_volume'],
-  ['quant_l1_residual_v1', 'Quantitativa L1 + residuo (simulazione)', 'Parametri completi e immutabili: timeframe, lookback, orizzonte, benchmark, probabilità, costi e rischio'],
-] as const;
 const QUANT_RULE = 'quant_l1_residual_v1';
-const QUANT_ENGINE = 'quant-research-v1';
-const QUANT_DEFAULTS = JSON.stringify({asset_symbol:'AAA',benchmark_symbol:'BBB',timeframe:'1m',lookback:'20',horizon_seconds:'60',confirmation_timeframe:'none',max_quote_age_seconds:'10',queue_weight:'1',residual_weight:'1',probability_threshold:'0.60',target_acceptance:'0.25',threshold_learning_rate:'0.05',threshold_min:'0.50',threshold_max:'0.90',risk_cap:'0.02',min_calibration_labels:'20',latency_seconds:'2',quantity:'1',fee_bps_per_side:'1',slippage_bps_per_side:'1.5'},null,2);
 
 class ApiFault extends Error {
   status: number;
@@ -50,7 +43,7 @@ function integer(value: unknown): number {
 }
 function strategy(value: unknown): Strategy {
   const row = object(value);
-  return {id: id(row.id), name: string(row.name), revision: integer(row.revision), active_version_id: row.active_version_id === null ? null : id(row.active_version_id)};
+  return {id: id(row.id), name: string(row.name), revision: integer(row.revision), active_version_id: row.active_version_id === null ? null : id(row.active_version_id),archived_at:row.archived_at==null?null:string(row.archived_at)};
 }
 function version(value: unknown): Version {
   const row = object(value);
@@ -85,6 +78,7 @@ function errorMessage(status: number, raw: unknown): string {
   if (status === 401) return 'Sessione non disponibile o scaduta. È necessario accedere con un account autorizzato; poi aggiorna.';
   if (status === 403) return 'Richiesta non autorizzata. Aggiorna la sessione prima di riprovare.';
   if (status === 404) return 'Risorsa non disponibile per questa sessione.';
+  if(status===409){try{if(object(object(raw).error).code==='strategy_archived')return 'Strategia archiviata: ripristinala prima di nuove attività.';}catch{/* ordinary conflict */}}
   if (status === 412 || status === 409) return 'Conflitto di revisione o richiesta già associata a dati diversi. Aggiorna e verifica prima di riprovare.';
   if (status === 503) return 'Strategy Lab o il sistema di sessione non sono configurati/disponibili.';
   if (status >= 500) return 'Il servizio non è raggiungibile. Se hai appena inviato una richiesta, verificane prima l’esito.';
@@ -121,9 +115,16 @@ export default function StrategyLabClient() {
   const [previewStart,setPreviewStart]=useState('');
   const [previewEnd,setPreviewEnd]=useState('');
   const [name, setName] = useState('');
-  const [rule, setRule] = useState<string>(RULES[0][0]);
-  const [parameters, setParameters] = useState('{"lookback":"20"}');
-  const [engineVersion, setEngineVersion] = useState('engine-v1');
+  const [rule, setRule] = useState<string>(PIPELINE_RULE);
+  const [parameters, setParameters] = useState('{}');
+  const [engineVersion, setEngineVersion] = useState('filter-pipeline-v1');
+  const [families,setFamilies]=useState<Family[]>([]);
+  const [pipelineDraft,setPipelineDraft]=useState<PipelineDraft|null>(null);
+  const [builderPreview,setBuilderPreview]=useState<Obj|null>(null);
+  const [lintFeedback,setLintFeedback]=useState('');
+  const [search,setSearch]=useState('');
+  const [showArchived,setShowArchived]=useState(false);
+  const [sourceInfo,setSourceInfo]=useState<Obj|null>(null);
   const [reason, setReason] = useState('');
   const [versionId, setVersionId] = useState('');
   const [selectedVersionInfo,setSelectedVersionInfo]=useState<VerifiedVersion|null>(null);
@@ -149,7 +150,8 @@ export default function StrategyLabClient() {
     gate.interrupt(true); needsExplicitLoad.current = true;
     csrf.current = null; setCanWrite(false); setSessionVisible(false); setBusy(false);
     setLoaded(false); setStrategies({items: [], next: null}); clearSelection(); resetPending();
-    setName(''); setRule(RULES[0][0]); setParameters('{"lookback":"20"}'); setEngineVersion('engine-v1');
+    setName(''); setRule(PIPELINE_RULE); setParameters('{}'); setEngineVersion('filter-pipeline-v1');
+    setFamilies([]);setPipelineDraft(null);setBuilderPreview(null);setLintFeedback('');setSearch('');setShowArchived(false);setSourceInfo(null);
     setBacktestInput(''); setReason(''); setPromotionReason(''); setNotice(''); setError(message);
     uncertainWrite.current = false;
     if (previousMayHaveWritten) { verifyPrevious.current = true; setTransitionWarning(true); }
@@ -188,7 +190,8 @@ export default function StrategyLabClient() {
       }
     }
     assertCurrent(ticket);
-    if (payload !== undefined) uncertainWrite.current = true;
+    const temporary=payload!==undefined&&(path===ROOT+'/validate'||path===ROOT+'/builder-preview'||path===ROOT+'/calendar-preview'||path.endsWith('/import-validate')||path.endsWith('/market-preview'));
+    if (payload !== undefined&&!temporary) uncertainWrite.current = true;
     let response: Response;
     try { response = await fetch(path, {method: payload === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', body, headers, signal: ticket.signal}); }
     catch { assertCurrent(ticket); throw new ApiFault(502, 'Connessione interrotta. Verifica l’esito della richiesta; non viene effettuato alcun reinvio automatico.'); }
@@ -214,7 +217,7 @@ export default function StrategyLabClient() {
     if (response.ok) {
       csrf.current = response.headers.get('x-csrf-token'); setCanWrite(csrf.current !== null);
     }
-    if (payload !== undefined && (response.ok || (response.status < 500 && response.status !== 429))) {
+    if (payload !== undefined && !temporary && (response.ok || (response.status < 500 && response.status !== 429))) {
       uncertainWrite.current = false;
       if (idempotent) resetPending();
     }
@@ -235,6 +238,10 @@ export default function StrategyLabClient() {
     setSessionVisible(false); setLoaded(false); setStrategies({items: [], next: null}); clearSelection();
     const result = page(await api(ROOT + query(null)), strategy, 'cursor');
     assertCurrent(ticket);
+    const catalogue=readFamilies(await api(ROOT+'/catalog'));assertCurrent(ticket);setFamilies(catalogue);
+    const source=await api(ROOT+'/data-sources');assertCurrent(ticket);setSourceInfo(source);
+    const c=catalogue.find(f=>f.rule===PIPELINE_RULE)?.pipeline_catalog;
+    if(c)setPipelineDraft(old=>old??templateDraft(c));
     setStrategies(result); setLoaded(true); setSessionVisible(true);
   }
   async function selectStrategy(strategyId: string) {
@@ -258,9 +265,12 @@ export default function StrategyLabClient() {
     if(initial) await chooseVersion(row.id,initial);
   }
   async function chooseVersion(strategyId:string,item:Version) {
-    const ticket=activeTicket();setVersionId(item.version_id);setSelectedVersionInfo(null);setCloneBase(null);
+    const ticket=activeTicket();setVersionId(item.version_id);setSelectedVersionInfo(null);setCloneBase(null);setBuilderPreview(null);setLintFeedback('');setDetails(null);setBacktestInput('');
     const raw=(await api(`${ROOT}/${strategyId}/versions/${item.version_id}`)).version;
-    assertCurrent(ticket);setSelectedVersionInfo(verifiedVersion(raw,strategyId,item));
+    assertCurrent(ticket);const v=verifiedVersion(raw,strategyId,item);setSelectedVersionInfo(v);
+    // Selecting an immutable version hydrates its fields exactly; appending
+    // remains disabled until its explicit clone, never silently change family.
+    loadVersionDraft(v,false);
   }
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -321,26 +331,43 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);
     setRuns({items: unique([...runs.items, ...result.items], row => row.run_id), next: result.next});
   }
-  function versionPayload(): Obj {
-    if (!name.trim() || !engineVersion.trim()) throw new Error('Nome e versione motore sono obbligatori.');
-    const values = jsonObject(parameters);
-    if (Object.values(values).some(value => typeof value !== 'string')) throw new Error('I parametri devono essere coppie nome/valore testuali (anche i numeri come stringhe).');
-    return {name: name.trim(), version: {rule, parameters: values, engine_version: engineVersion.trim(), decision: 'experimental', reason}};
+  const family=families.find(f=>f.rule===rule),pipelineCatalog=family?.pipeline_catalog;
+  function changeDraft(d:PipelineDraft){setPipelineDraft(d);setBuilderPreview(null);setLintFeedback('');}
+  function changeRule(next:string){const f=families.find(x=>x.rule===next);if(!f)throw new Error('Regola non disponibile nel catalogo.');setRule(next);setEngineVersion(f.engine_version);setParameters(JSON.stringify(f.defaults??{}));setCloneBase(null);setBuilderPreview(null);setLintFeedback('');if(f.pipeline_catalog)setPipelineDraft(templateDraft(f.pipeline_catalog));}
+  function versionSpec():Obj{
+    if(!family||engineVersion!==family.engine_version)throw new Error('Motore o famiglia non disponibili nel catalogo.');
+    const values=rule===PIPELINE_RULE&&pipelineDraft&&pipelineCatalog?compileDraft(pipelineDraft,pipelineCatalog):jsonObject(parameters);
+    if(Object.values(values).some(value=>typeof value!=='string'))throw new Error('Parametri non validi.');
+    return {rule,parameters:values,engine_version:engineVersion,decision:'experimental',reason};
   }
+  function versionPayload():Obj{if(!name.trim())throw new Error('Nome della strategia obbligatorio.');return {name:name.trim(),version:versionSpec()};}
+  async function lintSpec(spec:Obj):Promise<Obj>{const result=await api(ROOT+'/validate',spec);if(result.valid!==true){const items=Array.isArray(result.errors)?result.errors.map(x=>{const e=object(x);return `${String(e.path)}: ${String(e.message)}`;}):['Configurazione rifiutata.'];setLintFeedback(items.join(' · '));throw new Error('Configurazione non valida. Controlla i campi.');}if(typeof result.semantic_hash!=='string'||result.rule!==spec.rule||result.engine_version!==spec.engine_version)throw new Error('Validazione server incoerente.');setLintFeedback('Configurazione valida; la disponibilità dei dati non è verificata.');return result;}
+  async function previewDraft(){const spec=versionSpec();const result=await api(ROOT+'/builder-preview',spec);if(result.valid!==true){const msg=Array.isArray(result.errors)?result.errors.map(x=>String(object(x).message)).join(' · '):'Configurazione non valida.';setLintFeedback(msg);throw new Error(msg);}setBuilderPreview(result);}
+  async function readLocalFile(file:File,max=1_000_000){const ticket=activeTicket();if(file.size>max)throw new Error('File oltre il limite consentito.');const text=await file.text();assertCurrent(ticket);return text;}
+  async function importSpec(file:File){const raw=readExport(await readLocalFile(file,65536));const f=families.find(x=>x.rule===raw.rule);if(!f?.pipeline_catalog)throw new Error('Motore di importazione non disponibile.');const result=await lintSpec({rule:raw.rule,engine_version:raw.engine_version,parameters:raw.parameters,decision:'experimental',reason:''});if(result.semantic_hash!==raw.semantic_hash)throw new Error('Impronta semantica del file non corrispondente.');const normalized=object(result.normalized_parameters) as Record<string,string>;const draft=hydratePipeline(normalized,f.pipeline_catalog);setRule(raw.rule);setEngineVersion(f.engine_version);setPipelineDraft(draft);setCloneBase(null);setReason('');setBuilderPreview(null);setNotice('Specifica importata in bozza, senza nuove versioni o dati di mercato.');}
+  async function exportSpec(){const spec=versionSpec();if(spec.rule!==PIPELINE_RULE)throw new Error('Export disponibile per le pipeline.');const result=await lintSpec(spec);const normalized=object(result.normalized_parameters) as Record<string,string>;const original=selectedVersionInfo?.rule===PIPELINE_RULE&&selectedVersionInfo.engine_version===spec.engine_version&&Object.keys(normalized).every(k=>selectedVersionInfo.parameters[k]===normalized[k])?selectedVersionInfo.content_hash:null;
+    const file=makeExport(normalized,String(result.semantic_hash),original);const url=URL.createObjectURL(new Blob([JSON.stringify(file,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='Trade-X-configurazione-pipeline.json';a.click();URL.revokeObjectURL(url);setNotice('Esportata solo la configurazione, senza barre, fonti o risultati. Una nuova versione avrà una diversa identità/hash di versione.');}
+  function loadVersionDraft(v:VerifiedVersion,clone:boolean){const f=families.find(x=>x.rule===v.rule);if(!f)throw new Error('Versione leggibile ma famiglia non disponibile nel catalogo.');const draft=cloneVersionDraft(v);if(v.rule===PIPELINE_RULE){if(!f.pipeline_catalog)throw new Error('Catalogo pipeline mancante.');setPipelineDraft(hydratePipeline(v.parameters,f.pipeline_catalog));}setRule(v.rule);setEngineVersion(f.engine_version);setParameters(draft.parameters);setReason('');setBuilderPreview(null);setLintFeedback('');setCloneBase(clone?draft.base:null);}
+  const draftErrors=rule===PIPELINE_RULE&&pipelineDraft&&pipelineCatalog?validateDraft(pipelineDraft,pipelineCatalog):{};
+  const writeBlock=busy?'Operazione in corso.':!canWrite?'Sessione in sola lettura; aggiorna e accedi.':transitionWarning?'Verifica l’esito precedente.':'';
+  const draftBlock=!family?'Catalogo server non disponibile.':rule===PIPELINE_RULE&&(!pipelineDraft||!pipelineCatalog||Object.keys(draftErrors).length>0)?'Completa o correggi i filtri e le assunzioni della pipeline.':'';
+  const saveBlock=writeBlock||draftBlock||(!name.trim()?'Indica il nome della strategia.':'');
   async function saveStrategy(append: boolean) {
     const ticket = activeTicket();
     const payload = versionPayload();
     if (append && (!selected || !cloneBase || cloneBase.strategy_id!==selected.id || cloneBase.version_id!==versionId)) throw new Error('Duplica prima la versione esatta da modificare.');
     const path = append && selected ? `${ROOT}/${selected.id}/versions` : ROOT;
     if (append && selected) payload.expected_revision = selected.revision;
+    if(!pending.current)await lintSpec(object(payload.version));
     const saved = strategy((await api(path, payload, true)).strategy);
     assertCurrent(ticket);
     setNotice('Versione salvata. Nessuna nuova versione viene attivata automaticamente.');
     await refreshList(); assertCurrent(ticket); await selectStrategy(saved.id); assertCurrent(ticket);
   }
+  async function archiveSelected(archived:boolean){const ticket=activeTicket();if(!selected)throw new Error('Seleziona una strategia.');const strategyId=selected.id;const saved=strategy((await api(`${ROOT}/${strategyId}/archive`,{expected_revision:selected.revision,archived})).strategy);assertCurrent(ticket);if(saved.id!==strategyId||(saved.archived_at!==null)!==archived)throw new Error('Risposta archiviazione incoerente.');setShowArchived(archived);await refreshList();assertCurrent(ticket);await selectStrategy(strategyId);setNotice(archived?'Strategia archiviata: versioni e test rimangono leggibili; ripristina per nuove attività.':'Strategia ripristinata; versioni e storico invariati.');}
   async function promote() {
     const ticket = activeTicket();
-    if (!selected || !versionId || !selectedVersionInfo || selectedVersionInfo.version_id!==versionId || !promotionReason.trim()) throw new Error('Seleziona e verifica una versione e indica una motivazione.');
+    if (!selected || selected.archived_at || !versionId || !selectedVersionInfo || selectedVersionInfo.version_id!==versionId || !promotionReason.trim()) throw new Error('Seleziona e verifica una versione e indica una motivazione.');
     const strategyId = selected.id;
     await api(`${ROOT}/${strategyId}/promotions`, {expected_revision: selected.revision, version_id: id(versionId), reason: promotionReason.trim()});
     assertCurrent(ticket);
@@ -365,7 +392,7 @@ export default function StrategyLabClient() {
   }
   async function executeBacktest() {
     const ticket = activeTicket();
-    if (!selected || !versionId) throw new Error('Seleziona la versione da collaudare.');
+    if (!selected || selected.archived_at || !versionId) throw new Error('Seleziona una strategia non archiviata e la versione da collaudare.');
     const policy=versionBacktestPolicy(selectedVersionInfo,versionId);
     if(!policy.allowed)throw new Error(policy.reason);
     const input = jsonObject(backtestInput);
@@ -379,6 +406,13 @@ export default function StrategyLabClient() {
     const history = page(await api(`${ROOT}/${strategyId}/runs` + query(null)), run, 'cursor');
     assertCurrent(ticket);
     setRuns(history); setDetails({title: `Esito backtest ${savedId}`, data: saved});
+  }
+  async function executePipelineBacktest(input:Obj){
+    const ticket=activeTicket();if(!selected||selected.archived_at||!selectedVersionInfo||selectedVersionInfo.rule!==PIPELINE_RULE||selectedVersionInfo.version_id!==versionId)throw new Error('Seleziona la versione pipeline da collaudare.');
+    const strategyId=selected.id;const body={version_id:id(versionId),manifest:object(input.manifest),bars:input.bars,cost_model:object(input.cost_model)};
+    if(!Array.isArray(body.bars))throw new Error('Barre validate mancanti.');
+    const saved=object((await api(`${ROOT}/${strategyId}/backtests`,body,true)).run);assertCurrent(ticket);const savedId=id(saved.run_id);
+    const history=page(await api(`${ROOT}/${strategyId}/runs`+query(null)),run,'cursor');assertCurrent(ticket);setRuns(history);setDetails({title:`Esito backtest pipeline ${savedId}`,data:saved});setNotice('Risultato simulato registrato; nessun ordine né conservazione delle barre raw in questo flusso.');
   }
   async function downloadHistoricalPreview(){
     const ticket=activeTicket();
@@ -436,11 +470,10 @@ export default function StrategyLabClient() {
   }
   const selectedVersion = versions.items.find(item => item.version_id === versionId);
   const backtestPolicy=versionBacktestPolicy(selectedVersionInfo,versionId);
-  const canAppend=selected!==null&&cloneBase!==null&&cloneBase.strategy_id===selected.id&&cloneBase.version_id===versionId;
+  const canAppend=selected!==null&&selected.archived_at===null&&cloneBase!==null&&cloneBase.strategy_id===selected.id&&cloneBase.version_id===versionId;
   function cloneSelected() {
     if(!selectedVersionInfo||selectedVersionInfo.version_id!==versionId)throw new Error('Versione non verificata.');
-    const draft=cloneVersionDraft(selectedVersionInfo);
-    setRule(draft.rule);setEngineVersion(draft.engineVersion);setParameters(draft.parameters);setReason(draft.reason);setCloneBase(draft.base);
+    loadVersionDraft(selectedVersionInfo,true);
   }
   return (
     <main className="strategy-live" aria-busy={busy}>
@@ -466,9 +499,11 @@ export default function StrategyLabClient() {
           <section className="sl-panel" aria-labelledby="sl-list-title">
             <h2 id="sl-list-title">Le mie strategie</h2>
             {strategies.items.length === 0 && <p>Nessuna strategia registrata.</p>}
-            <ul className="sl-list">{strategies.items.map(item => <li key={item.id}>
+            <label>Cerca tra le strategie caricate<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Nome strategia"/></label>
+            <label className="sl-check"><input type="checkbox" checked={showArchived} onChange={e=>setShowArchived(e.target.checked)}/> Mostra archiviate (tra le strategie caricate)</label>
+            <ul className="sl-list">{strategies.items.filter(item=>(item.archived_at!==null)===showArchived&&item.name.toLocaleLowerCase().includes(search.toLocaleLowerCase())).map(item => <li key={item.id}>
               <button type="button" disabled={busy} aria-pressed={selected?.id === item.id} onClick={() => void action(() => selectStrategy(item.id))}>
-                <strong>{item.name}</strong><small>Revisione {item.revision} · {item.active_version_id ? 'Ha una versione attiva' : 'Inattiva'}</small>
+                <strong>{item.name}</strong><small>Revisione {item.revision} · {item.archived_at?'Archiviata':item.active_version_id ? 'Ha una versione attiva' : 'Inattiva'}</small>
               </button>
             </li>)}</ul>
             {strategies.next && <button type="button" disabled={busy} onClick={() => void action(moreStrategies)}>Carica altre strategie</button>}
@@ -477,24 +512,32 @@ export default function StrategyLabClient() {
             <h2 id="sl-create-title">Crea strategia o nuova versione</h2>
             <fieldset disabled={busy || !canWrite || transitionWarning}>
               <label>Nome della strategia<input value={name} onChange={event => setName(event.target.value)} maxLength={160} /></label>
-              <label>Regola<select value={rule} onChange={event => { setRule(event.target.value); setParameters(event.target.value === QUANT_RULE ? QUANT_DEFAULTS : event.target.value === 'breakout_20_closes' ? '{"lookback":"20"}' : '{}'); setEngineVersion(event.target.value===QUANT_RULE?QUANT_ENGINE:'engine-v1'); }}>
-                {RULES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                {rule==='filter_pipeline_v1'&&<option value='filter_pipeline_v1'>Pipeline (configurazione tecnica della copia)</option>}
-              </select></label>
-              <label>Parametri JSON (valori testuali)<textarea value={parameters} onChange={event => setParameters(event.target.value)} rows={4} maxLength={50000} /></label>
-              <p className="sl-help">Parametri previsti: {RULES.find(entry => entry[0] === rule)?.[2]}. I parametri sono verificati dal motore.</p>
-              <label>Versione motore<input readOnly value={engineVersion} maxLength={80} /></label>
+              <label>Regola<select value={rule} onChange={event=>changeRule(event.target.value)}>{families.map(f=><option key={f.rule} value={f.rule}>{f.label}</option>)}</select></label>
+              {rule===PIPELINE_RULE&&pipelineCatalog&&pipelineDraft?<>
+                <label>Modello didattico<select value="" onChange={e=>{if(e.target.value&&window.confirm('Sostituire la bozza con il modello scelto?')){changeDraft(templateDraft(pipelineCatalog,e.target.value));setCloneBase(null);}}}><option value="">Scegli un modello (facoltativo)</option>{pipelineCatalog.templates.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}</select></label>
+                <BuilderEditor catalog={pipelineCatalog} draft={pipelineDraft} onChange={changeDraft}/>
+                <div className="sl-actions"><button type="button" disabled={Boolean(draftBlock)||hasPending} onClick={()=>void action(previewDraft)}>Prova filtri su esempio sintetico</button><button type="button" disabled={Boolean(draftBlock)||hasPending} onClick={()=>void action(exportSpec)}>Esporta configurazione</button></div>
+                <label>Importa configurazione pipeline<input type="file" accept=".json,application/json" disabled={hasPending} onChange={e=>{const f=e.target.files?.[0];if(f)void action(()=>importSpec(f));e.target.value='';}}/></label>
+                <p className="sl-help">Import/export solo configurazione, non dati o risultati. Il file ha un’impronta semantica; una nuova versione avrà propria identità.</p>{builderPreview&&<BuilderPreview data={builderPreview}/>}
+              </>:family&&rule!==PIPELINE_RULE?<div className="sl-form-grid">{[...family.required_parameters,...family.optional_parameters].map(key=>{const values=jsonObject(parameters);return <label key={key}>{key}{family.optional_parameters.includes(key)?' (facoltativo)':''}<input value={typeof values[key]==='string'?String(values[key]):''} maxLength={160} onChange={e=>{const next={...values};if(!e.target.value&&family.optional_parameters.includes(key))delete next[key];else next[key]=e.target.value;setParameters(JSON.stringify(next));setLintFeedback('');}}/></label>;})}</div>:<p className="sl-help">Regola non disponibile nel catalogo corrente.</p>}
+              {lintFeedback&&<p className="sl-help" role="status">{lintFeedback}</p>}
+              <label>Motore della nuova versione (server)<input readOnly value={engineVersion} maxLength={80} /></label>
               {canAppend&&cloneBase&&<p className='sl-help'>Base verificata v{cloneBase.version_number} · {cloneBase.content_hash.slice(0,12)}. La nuova versione parte come sperimentale con il motore corrente. La base e il suo motore ({cloneBase.engine_version}) restano immutati.</p>}
               {selected&&!canAppend&&<p className='sl-help'>Per modificare una strategia esistente, duplica prima la versione selezionata.</p>}
               <label>Motivazione della versione<input value={reason} onChange={event => setReason(event.target.value)} maxLength={1000} /></label>
-              <div className="sl-actions"><button type="button" onClick={() => void action(() => saveStrategy(false))}>Crea nuova strategia</button>
-                <button type="button" disabled={!canAppend} onClick={() => void action(() => saveStrategy(true))}>Aggiungi versione alla selezionata</button></div>
+              <div className="sl-actions"><button type="button" disabled={Boolean(saveBlock)} onClick={() => void action(() => saveStrategy(false))}>Crea nuova strategia</button>
+                <button type="button" disabled={!canAppend||Boolean(saveBlock)} onClick={() => void action(() => saveStrategy(true))}>Aggiungi versione alla selezionata</button></div>
+              {saveBlock&&<p className="sl-help" role="status">{saveBlock}</p>}
+              {!canAppend&&selected&&<p className="sl-help">Per aggiungere una versione duplica prima la versione selezionata.</p>}
             </fieldset>
           </section>
         </div>
+        {sourceInfo&&<section className="sl-panel"><h2>Fonti e disponibilità dati</h2><p>Calendari, mapping e strumenti di esempio sono fixture, non una conferma di copertura reale. Accesso privato alle sole anteprime già autorizzate; raccolta continua e persistenza provider non abilitate.</p><details><summary>Stato tecnico delle fonti</summary><pre className="sl-json">{JSON.stringify(sourceInfo,null,2)}</pre></details></section>}
         {selected && <>
           <section className="sl-panel">
-            <h2>{selected.name}</h2><p>Revisione {selected.revision} · Versione attiva: {selected.active_version_id ?? 'nessuna'}</p>
+            <h2>{selected.name}</h2><p>Revisione {selected.revision} · {selected.archived_at?'Archiviata · ultima versione attiva conservata:':'Versione attiva:'} {selected.active_version_id ?? 'nessuna'}</p>
+            <button type="button" disabled={Boolean(writeBlock)||hasPending} onClick={()=>{const archived=selected.archived_at===null;if(window.confirm(archived?'Archiviare la strategia senza cancellare versioni e test?':'Ripristinare questa strategia?'))void action(()=>archiveSelected(archived));}}>{selected.archived_at?'Ripristina strategia':'Archivia strategia'}</button>
+            {selected.archived_at&&<p className="sl-help" role="status">Questa strategia non può avviare nuove analisi o versioni; lo storico resta accessibile. Puoi copiarne la configurazione in una nuova strategia.</p>}
             <h3>Versioni immutabili</h3>
             {!versions.items.length && <p>Nessuna versione disponibile.</p>}
             <ul className="sl-list">{versions.items.map(item => <li key={item.version_id}>
@@ -507,17 +550,22 @@ export default function StrategyLabClient() {
               <option value="" disabled>Seleziona una versione</option>
               {versions.items.map(item => <option value={item.version_id} key={item.version_id}>v{item.version_number} {item.is_active ? '· Attiva' : ''}</option>)}
             </select></label>
+            {selectedVersionInfo&&<p className="sl-help">Specifica selezionata v{selectedVersionInfo.version_number} · {selectedVersionInfo.rule} · motore storico {selectedVersionInfo.engine_version}. Per aggiungere una nuova versione occorre duplicarla.</p>}
             <button type='button' disabled={busy||!canWrite||!selectedVersionInfo||transitionWarning} onClick={()=>void action(async()=>cloneSelected())}>Duplica questa versione e modifica</button>
-            <fieldset disabled={busy || !canWrite || transitionWarning}>
+            <fieldset disabled={busy || !canWrite || transitionWarning || Boolean(selected.archived_at)}>
               <label>Motivo della promozione<input value={promotionReason} onChange={event => setPromotionReason(event.target.value)} maxLength={1000} /></label>
               <button type="button" disabled={!selectedVersion || !selectedVersionInfo || selectedVersion.is_active || !promotionReason.trim()} onClick={() => void action(promote)}>Attiva versione selezionata</button>
             </fieldset>
+            {selectedVersion?.is_active?<p className="sl-help">Versione già attiva.</p>:!promotionReason.trim()?<p className="sl-help">Per attivare una versione, selezionala e indica il motivo.</p>:null}
           </section>
+          {selectedVersionInfo?.rule===PIPELINE_RULE&&selectedVersionInfo.version_id===versionId&&<HistoricalWizard key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} run={work=>void action(work)} readFile={readLocalFile} validate={dataset=>api(`${ROOT}/${selected.id}/import-validate`,{version_id:versionId,dataset})} save={executePipelineBacktest}/>}
           <section className="sl-panel" aria-labelledby="sl-quant-title">
             <h2 id="sl-quant-title">Motore quantitativo · L1 + residuo</h2>
             <p>Rilevazione sperimentale, con lookback e orizzonte distinti, conferma a timeframe superiore, calibrazione sui soli esiti precedenti, stime di probabilità, costo e rischio. Nessun ordine reale.</p>
             {quantStatus && <>
               <p>Scenario sintetico: {quantStatus.fixture_available===true ? 'disponibile per la versione attiva' : 'attiva una versione quantitativa'}.</p>
+              {quantStatus.fixture_available!==true&&<p className="sl-help" role="status">Seleziona e attiva una versione L1 + residuo non archiviata per usare questi controlli.</p>}
+              {object(quantStatus.provider).live_read_enabled!==true&&<p className="sl-help">Anteprima non disponibile: diritto di lettura o feed non abilitato.</p>}
               <p>Provider: {object(quantStatus.provider).credentials_configured===true ? 'credenziali configurate; verifica diritti e feed ancora necessaria' : 'credenziali non configurate'}. {object(quantStatus.provider).live_read_enabled===true ? 'Anteprima storica autorizzata; copertura da verificare sui risultati.' : 'Anteprima storica non abilitata.'} Forward continuo non abilitato.</p>
               {quantStatus.active_quant_version!==null&&<details><summary>Parametri immutabili della versione attiva</summary><pre className="sl-json">{JSON.stringify(quantStatus.active_quant_version,null,2)}</pre></details>}
               <fieldset disabled={busy||!canWrite||transitionWarning}>
@@ -554,7 +602,7 @@ export default function StrategyLabClient() {
               <p>Versione selezionata: {selectedVersion ? `v${selectedVersion.version_number}` : 'nessuna'}. Importa i dati normalizzati di cui disponi; nessun dato esterno viene scaricato.</p>
               <p className="sl-help">Il JSON contiene tre sezioni: <code>manifest</code> (intervallo, as_of, expected_interval_seconds, dataset_snapshot_hash SHA-256, calendar_version, trade_spec ed execution_policy), <code>bars</code> (array symbol, bar_start, bar_end, available_at, open, high, low, close, volume), <code>cost_model</code> (versione e costi). I prezzi e costi decimali vanno come stringhe; hash e disponibilità temporale sono verificati dal motore. Non è una previsione finanziaria.</p>
               {!backtestPolicy.allowed&&<p className='sl-help' role='status'>{backtestPolicy.reason}</p>}
-              <fieldset disabled={busy || !canWrite || transitionWarning || !backtestPolicy.allowed}>
+              <fieldset disabled={busy || !canWrite || transitionWarning || Boolean(selected.archived_at) || !backtestPolicy.allowed}>
                 <label>Importa file JSON<input type="file" accept="application/json,.json" onChange={event => {
                   const file = event.target.files?.[0]; if (!file) return;
                   void action(async () => { if (file.size > MAX_INPUT_BYTES) throw new Error('Il file supera il limite consentito.'); const ticket = activeTicket(); const text = await file.text(); assertCurrent(ticket); setBacktestInput(text); });
@@ -573,7 +621,7 @@ export default function StrategyLabClient() {
               <p className="sl-help">I forward test registrati appaiono qui; questa pagina non avvia un processo automatico.</p>
             </section>
           </div>
-          {details && <section className="sl-panel"><div className="sl-toolbar"><h2>{details.title}</h2><button type="button" onClick={() => setDetails(null)}>Chiudi dettagli</button></div><QuantResearchSummary data={details.data}/><pre className="sl-json">{JSON.stringify(details.data, null, 2)}</pre></section>}
+          {details && <section className="sl-panel"><div className="sl-toolbar"><h2>{details.title}</h2><button type="button" onClick={() => setDetails(null)}>Chiudi dettagli</button></div><QuantResearchSummary data={details.data}/><PipelineRunSummary data={details.data}/><details><summary>Dati tecnici (facoltativi)</summary><pre className="sl-json">{JSON.stringify(details.data, null, 2)}</pre></details></section>}
         </>}
       </>}
     </main>

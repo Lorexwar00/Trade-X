@@ -1,0 +1,83 @@
+// Real Chromium DOM of built Next page; isolated synthetic API interception.
+// No auth credentials, external network, provider requests or live database.
+import assert from 'node:assert/strict';
+import {spawn,spawnSync} from 'node:child_process';
+import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {readFileSync} from 'node:fs';
+const catalog=JSON.parse(readFileSync(new URL('./fixtures/builder-catalog.json',import.meta.url),'utf8'));
+const preview=JSON.parse(readFileSync(new URL('./fixtures/builder-preview.json',import.meta.url),'utf8'));
+const temp=await mkdtemp(join(tmpdir(),'tx-g03-browser-'));const port=49152,origin=`http://127.0.0.1:${port}`;
+const root='/api/strategy-lab/strategies',sid='22222222-2222-4222-8222-222222222222',vid='33333333-3333-4333-8333-333333333333',vid2='33333333-3333-4333-8333-333333333334',rid='44444444-4444-4444-8444-444444444444';
+const hash='a'.repeat(64),now='2026-01-05T14:30:00Z';let saved=null,version=null,versions=[],run=null,calls=[],lastDataset=null;
+const server=spawn('pnpm',['exec','next','start','--hostname','127.0.0.1','--port',String(port)],{stdio:['ignore','pipe','pipe'],env:{...process.env,NEXT_TELEMETRY_DISABLED:'1'}});
+let serverOutput='';for(const stream of [server.stdout,server.stderr])stream.on('data',x=>{serverOutput=(serverOutput+x).slice(-6000);});
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(fn,label,timeout=20000){const stop=Date.now()+timeout;let last;while(Date.now()<stop){try{const result=await fn();if(result)return result;}catch(e){last=e;}await delay(100);}throw new Error(`Timeout: ${label}${last?' ('+last.message+')':''}`);}
+let chrome,ws;
+try{
+ await until(async()=>{const r=await fetch(origin+'/strategy-lab');return r.ok;},'Next built server');
+ const executable=[process.env.CHROME_BIN,'google-chrome','chromium','chromium-browser'].filter(Boolean).find(name=>spawnSync('which',[name],{stdio:'ignore'}).status===0);assert.ok(executable,'CI must provide Chromium; no silent skip or download');
+ chrome=spawn(executable,['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-background-networking','--disable-sync','--no-first-run','--disable-default-apps','--remote-debugging-port=0',`--user-data-dir=${temp}`,'about:blank'],{stdio:'ignore'});
+ const debugPort=await until(async()=>Number((await readFile(join(temp,'DevToolsActivePort'),'utf8')).split('\n')[0]),'Chrome DevTools port');
+ const target=(await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).find(x=>x.type==='page');assert.ok(target);ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((ok,no)=>{ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',no,{once:true});});
+ let counter=0;const awaiting=new Map();let interceptionError;
+ function cdp(method,params={}){return new Promise((resolve,reject)=>{const id=++counter;const timer=setTimeout(()=>{awaiting.delete(id);reject(new Error(`CDP timeout: ${method}`));},10000);awaiting.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}));});}
+ function response(path,method,payload){
+  calls.push({path,method,payload});
+  if(method==='GET'&&path===root)return {items:saved?[saved]:[],next_cursor:null,has_more:false};
+  if(path===root+'/catalog')return catalog;if(path===root+'/data-sources')return {sources:[],markets:[],instruments:[]};
+  if(path===root+'/builder-preview')return preview;
+  if(path===root+'/validate')return {valid:true,rule:payload.rule,engine_version:payload.engine_version,normalized_parameters:payload.parameters,semantic_hash:preview.semantic_hash,data_readiness:'not_evaluated'};
+  if(path===root&&method==='POST'){saved={id:sid,name:payload.name,revision:1,active_version_id:null,archived_at:null};version={strategy_id:sid,version_id:vid,version_number:1,strategy_name:saved.name,content_hash:hash,is_active:false,spec:{strategy_id:sid,version_id:vid,version_number:1,content_hash:hash,...payload.version}};versions=[version];return {strategy:saved};}
+  if(path===root+'/'+sid)return {strategy:saved};
+  if(path===root+'/'+sid+'/versions'&&method==='POST'){assert.equal(payload.expected_revision,saved.revision);saved={...saved,revision:saved.revision+1};version={strategy_id:sid,version_id:vid2,version_number:2,strategy_name:saved.name,content_hash:'b'.repeat(64),is_active:false,spec:{strategy_id:sid,version_id:vid2,version_number:2,content_hash:'b'.repeat(64),...payload.version}};versions=[version,...versions];return {strategy:saved};}
+  if(path===root+'/'+sid+'/versions')return {items:versions,has_more:false,next_before_version_number:null};
+  if(path.startsWith(root+'/'+sid+'/versions/'))return {version:versions.find(v=>path.endsWith('/'+v.version_id))};
+  if(path===root+'/'+sid+'/promotions'){assert.equal(payload.expected_revision,saved.revision);saved={...saved,revision:saved.revision+1,active_version_id:payload.version_id};versions=versions.map(v=>({...v,is_active:v.version_id===payload.version_id}));return {active_version_id:payload.version_id,revision:saved.revision};}
+  if(path===root+'/'+sid+'/runs')return {items:run?[run]:[],has_more:false,next_cursor:null};
+  if(path===root+'/'+sid+'/quant-status')return {fixture_available:false,active_quant_version:null,provider:{compatible_entitlement_kinds:[],live_read_enabled:false,crypto_research_import_enabled:false,credentials_configured:false}};
+  if(path===root+'/'+sid+'/archive'){saved={...saved,revision:saved.revision+1,archived_at:payload.archived?now:null};return {strategy:saved};}
+  if(path===root+'/'+sid+'/import-validate'){lastDataset=payload.dataset;return {valid:true,persisted:false,simulation_only:true,backtest_input:{manifest:{fixture:true},bars:[{symbol:'DEMO'}],cost_model:{version:'fixture'}},dataset_manifest:{version_hash:versions.find(v=>v.version_id===payload.version_id).content_hash,bar_count:1,normalized_digest:'b'.repeat(64),dataset_coverage:{expected_decisions:1,available_decisions:1,missing_decisions:0,late_decisions:0}},warnings:['calendar_and_availability_caller_declared']};}
+  if(path===root+'/'+sid+'/backtests'){run={run_id:rid,version_id:vid,run_kind:'backtest',created_at:now,manifest:{synthetic:true,manifest_hash:'c'.repeat(64)},result:{filter_traces:[preview.trace],closed_cycles:[],open_cycles:[],skipped:[],dataset_coverage:{expected_decisions:1,available_decisions:1,missing_decisions:0,late_decisions:0}}};return {run};}
+  throw new Error('Unexpected mocked API path '+method+' '+path);
+ }
+ ws.addEventListener('message',async event=>{const msg=JSON.parse(event.data);if(msg.id){const p=awaiting.get(msg.id);if(p){clearTimeout(p.timer);awaiting.delete(msg.id);msg.error?p.reject(Error(msg.error.message)):p.resolve(msg.result);}return;}
+  if(msg.method==='Fetch.requestPaused'){const {requestId,request}=msg.params;try{const path=new URL(request.url).pathname;const body=response(path,request.method,request.postData?JSON.parse(request.postData):null);await cdp('Fetch.fulfillRequest',{requestId,responseCode:request.method==='POST'&&(path===root||path.endsWith('/backtests'))?201:200,responseHeaders:[{name:'Content-Type',value:'application/json'},{name:'Cache-Control',value:'no-store'},{name:'x-tx-session-generation',value:'A'.repeat(43)},{name:'x-csrf-token',value:'fixture-csrf'}],body:Buffer.from(JSON.stringify(body)).toString('base64')});}catch(e){interceptionError=e;await cdp('Fetch.failRequest',{requestId,errorReason:'Failed'});}}
+  if(msg.method==='Page.javascriptDialogOpening')void cdp('Page.handleJavaScriptDialog',{accept:true});
+ });
+ await cdp('Page.enable');await cdp('Runtime.enable');await cdp('DOM.enable');await cdp('Fetch.enable',{patterns:[{urlPattern:origin+'/api/strategy-lab/*',requestStage:'Request'}]});
+ await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});await cdp('Page.navigate',{url:origin+'/strategy-lab'});
+ const evaluate=async(expression)=>{if(interceptionError)throw interceptionError;const result=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.text);return result.result.value;};
+ const visible=text=>evaluate(`document.body.innerText.includes(${JSON.stringify(text)})`);
+ const click=label=>evaluate(`(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===${JSON.stringify(label)}||x.getAttribute('aria-label')===${JSON.stringify(label)});if(!b||b.matches(':disabled'))return false;b.click();return true;})()`);
+ const field=async(label,value)=>{const ok=await evaluate(`(()=>{const l=[...document.querySelectorAll('label')].find(x=>x.firstChild?.textContent?.trim()===${JSON.stringify(label)}||x.textContent.trim()===${JSON.stringify(label)});const e=l?.querySelector('input,select,textarea');if(!e||e.matches(':disabled'))return false;const v=${JSON.stringify(value)};if(e.type==='checkbox'){if(e.checked!==v)e.click();return true;}const setter=Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set;setter.call(e,v);e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));if(e.tagName!=='SELECT')e.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);assert.equal(ok,true,'field '+label);};
+ await until(()=>visible('Configuratore') .then(x=>x||visible('Flusso visuale')),'builder hydration');assert.equal(await evaluate(`document.querySelector('[aria-labelledby=sl-create-title]').querySelectorAll('textarea').length`),0);
+ await field('Nome della strategia','Synthetic G03 browser');assert.ok(await click('Prova filtri su esempio sintetico'));await until(()=>visible('Scenario sintetico · non salvato'),'synthetic trace');assert.equal(saved,null);
+ // Actual spec-only user download and file import through the built UI.
+ await cdp('Page.setDownloadBehavior',{behavior:'allow',downloadPath:temp});assert.ok(await click('Esporta configurazione'));
+ const exportedFile=join(temp,'Trade-X-configurazione-pipeline.json');const exported=await until(async()=>JSON.parse(await readFile(exportedFile,'utf8')),'spec download');assert.equal(exported.schema,'tradex-strategy-spec-v1');assert.equal(exported.semantic_hash,preview.semantic_hash);assert.deepEqual(Object.keys(exported.parameters).sort(),['pipeline','simulation']);assert.equal(saved,null);
+ async function putFile(selector,file){const doc=await cdp('DOM.getDocument');const q=await cdp('DOM.querySelector',{nodeId:doc.root.nodeId,selector});assert.ok(q.nodeId,selector);await cdp('DOM.setFileInputFiles',{nodeId:q.nodeId,files:[file]});}
+ const configInput='section[aria-labelledby="sl-create-title"] input[type=file]';await putFile(configInput,exportedFile);await until(()=>visible('Specifica importata in bozza'),'spec import via lint');assert.equal(saved,null);
+ const tampered=join(temp,'tamper.json');await writeFile(tampered,JSON.stringify({...exported,semantic_hash:'f'.repeat(64)}));await putFile(configInput,tampered);await until(()=>visible('Impronta semantica del file non corrispondente.'),'tampered import blocked');assert.equal(saved,null);
+
+ await field('Periodo 1.1 (barre chiuse)','999');await until(()=>visible('Intero da 2 a 200.'),'inline validation');assert.equal(await click('Crea nuova strategia'),false);await field('Periodo 1.1 (barre chiuse)','20');
+ assert.ok(await click('Aggiungi stadio'));await field('Periodo 2.1 (barre chiuse)','3');assert.ok(await click('Aggiungi filtro allo stadio 2'));await field('Filtro 2.2 attivo',false);assert.ok(await click('Flusso visuale'));assert.ok(await click('Aumenta zoom flusso'));assert.ok(await click('Sposta stadio 2 prima'));await until(()=>visible('125%'),'canvas zoom');
+ assert.ok(await click('Crea nuova strategia'));await until(()=>visible('Versione salvata.'),'create version');assert.equal(JSON.parse(version.spec.parameters.pipeline).stages[0].filters.length,1);assert.equal(JSON.parse(version.spec.parameters.pipeline).stages[0].filters[0].period,3);
+ await until(()=>visible('Test pipeline con i tuoi dati storici'),'selected pipeline wizard');assert.ok(await click('Duplica questa versione e modifica'));await until(()=>visible('Base verificata v1'),'explicit immutable clone');
+ // Actual mobile viewport and same keyboard-operable controls.
+ await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await delay(150);assert.ok(await evaluate('document.documentElement.scrollWidth <= window.innerWidth+3'),'mobile no page overflow');await evaluate(`document.querySelector('[aria-label="Anticipa stadio 2"]').focus()`);assert.equal(await evaluate(`document.activeElement.getAttribute('aria-label')`),'Anticipa stadio 2');
+ await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+ const immutable=structuredClone(versions.find(v=>v.version_id===vid));await field('Periodo 1.1 (barre chiuse)','15');assert.ok(await click('Aggiungi versione alla selezionata'));await until(()=>visible('Specifica selezionata v2'),'append new immutable version');assert.deepEqual(versions.find(v=>v.version_id===vid),immutable);assert.equal(JSON.parse(version.spec.parameters.pipeline).stages[0].filters[0].period,15);await field('Motivo della promozione','fixture');assert.ok(await click('Attiva versione selezionata'));await until(()=>visible('Promozione confermata dal servizio.'),'promotion');assert.equal(saved.active_version_id,vid2);
+
+ // Wizard: local synthetic file selection, mapped columns and explicit rights/save.
+ const csv=join(temp,'synthetic.csv');await writeFile(csv,'symbol,start,open,high,low,close\nDEMO,2026-01-05T14:30:00Z,100,101,99,100\n');
+ await putFile('section[aria-labelledby="sl-import-title"] input[type=file]',csv);await until(()=>visible('synthetic.csv'),'historical file loaded');
+ assert.equal(await evaluate(`Array.from(document.querySelectorAll('option')).find(x=>x.textContent==='Tabulazione')?.value`),'\t');
+ await field('Tipo fonte','caller_supplied_synthetic');await field('Descrizione fonte','synthetic browser fixture');await field('Fonte orari calendario','synthetic fixture');await field('Sessione 1 apertura UTC','2026-01-05T14:30');await field('Sessione 1 chiusura UTC','2026-01-05T14:35');await field('Inizio valutazione UTC','2026-01-05T14:34');await field('Fine esclusiva valutazione UTC','2026-01-05T14:36');await field('Istante recupero storico UTC','2026-01-05T14:36');
+ assert.equal(await click('Valida dati senza salvare'),false);await field('Dichiaro di avere diritto a usare i dati e conservare i risultati derivati. Non costituisce una licenza del provider.',true);assert.ok(await click('Valida dati senza salvare'));await until(()=>visible('Validazione completata · nessun salvataggio'),'dry run');assert.equal(lastDataset.format,'csv');assert.equal(lastDataset.rights_to_use_and_store_results,true);assert.equal(run,null);assert.equal(await click('Esegui e registra backtest pipeline'),false);await field('Confermo il salvataggio del risultato di simulazione (non delle barre raw), con questi dati e assunzioni.',true);assert.ok(await click('Esegui e registra backtest pipeline'));await until(()=>visible('Risultato simulato registrato'),'explicit backtest save');
+ assert.ok(await click('Archivia strategia'));await until(()=>visible('Strategia archiviata: versioni e test rimangono leggibili'),'archive');assert.equal(saved.archived_at,now);assert.equal(await click('Valida dati senza salvare'),false);assert.ok(await click('Ripristina strategia'));await until(()=>visible('Strategia ripristinata; versioni e storico invariati.'),'restore');assert.equal(saved.archived_at,null);
+ assert.equal(calls.filter(x=>x.path.endsWith('/backtests')).length,1);assert.equal(calls.filter(x=>x.path===root&&x.method==='POST').length,1);
+ console.log('G03 Chromium actual DOM PASS: desktop/mobile, fields, stage order/zoom/keyboard, synthetic preview, create/clone/append/promote, spec export/import/tamper, wizard rights/save, archive/restore. Mocked API; real PG and API separately tested.');
+}catch(e){console.error(serverOutput);throw e;}finally{try{ws?.close();}catch{}chrome?.kill();server.kill();await delay(200);await rm(temp,{recursive:true,force:true});}

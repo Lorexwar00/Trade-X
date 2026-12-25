@@ -268,6 +268,30 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT count(*) FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s",(sid,self.owners[0])).fetchone()[0],2)
         self.assertEqual(str(self.strategy_state(sid)[1]),second["id"])
 
+    def test_archive_restore_real_postgres_preserves_history(self):
+        from test_strategy_lab_filter_pipeline_bridge import version_input,body_for
+        from test_strategy_lab_data_contracts import payload
+        status,_,raw=self.request('POST','/api/v1/me/strategies',principal=self.principal(),body={'name':'Archive PG','version':version_input()},headers={'Idempotency-Key':str(uuid4())})
+        self.assertEqual(status,201,raw);value=response_json(raw)['strategy'];sid=value['id'];vid=value['versions'][0]['id'];original_hash=value['versions'][0]['content_hash'];path=f'/api/v1/me/strategies/{sid}'
+        status,_,raw=self.request('POST',path+'/import-validate',principal=self.principal(),body={'version_id':vid,'dataset':payload()});self.assertEqual(status,200,raw)
+        test_body={'version_id':vid,**response_json(raw)['backtest_input']};key=str(uuid4())
+        status,_,raw=self.request('POST',path+'/backtests',principal=self.principal(),body=test_body,headers={'Idempotency-Key':key});self.assertEqual(status,201,raw);run=response_json(raw)['run'];rid=run['run_id']
+        status,_,raw=self.request('GET',path+'/runs/'+rid,principal=self.principal());self.assertEqual(status,200,raw);before=response_json(raw)['run']
+        status,_,raw=self.request('POST',path+'/promotions',principal=self.principal(),body={'version_id':vid,'expected_revision':1,'reason':'fixture'});self.assertEqual(status,200,raw)
+        archive={'archived':True,'expected_revision':2}
+        self.assertEqual(self.request('POST',path+'/archive',principal=self.principal(1),body=archive)[0],404)
+        status,_,raw=self.request('POST',path+'/archive',principal=self.principal(),body=archive);self.assertEqual(status,200,raw);value=response_json(raw)['strategy'];self.assertEqual(value['revision'],3);self.assertEqual(value['active_version_id'],vid);self.assertIsNotNone(value['archived_at'])
+        self.assertEqual(self.request('POST',path+'/archive',principal=self.principal(),body=archive)[0],412)
+        status,_,raw=self.request('GET',path,principal=self.principal());self.assertIsNotNone(response_json(raw)['strategy']['archived_at'])
+        status,_,raw=self.request('GET',path+'/versions/'+vid,principal=self.principal());self.assertEqual(response_json(raw)['version']['content_hash'],original_hash)
+        status,_,raw=self.request('GET',path+'/runs/'+rid,principal=self.principal());self.assertEqual(status,200,raw);after=response_json(raw)['run']
+        for field in ('request_hash','manifest','result','provenance'):self.assertEqual(after[field],before[field])
+        self.assertEqual(self.request('POST',path+'/backtests',principal=self.principal(),body=test_body,headers={'Idempotency-Key':str(uuid4())})[0],409)
+        self.assertEqual(self.request('POST',path+'/versions',principal=self.principal(),body={'name':'Archive PG','version':version_input(),'expected_revision':3},headers={'Idempotency-Key':str(uuid4())})[0],409)
+        status,_,raw=self.request('POST',path+'/archive',principal=self.principal(),body={'archived':False,'expected_revision':3});self.assertEqual(status,200,raw);value=response_json(raw)['strategy'];self.assertIsNone(value['archived_at']);self.assertEqual(value['revision'],4);self.assertEqual(value['active_version_id'],vid)
+        status,_,raw=self.request('GET',path+'/versions/'+vid,principal=self.principal());self.assertEqual(response_json(raw)['version']['content_hash'],original_hash)
+        status,_,raw=self.request('POST',path+'/backtests',principal=self.principal(),body=test_body,headers={'Idempotency-Key':str(uuid4())});self.assertEqual(status,201,raw)
+
     def test_generated_coverage_roundtrip_real_postgres(self):
         # Actual G02 dry-run -> append-only historical run on the disposable
         # integration database. No provider data or production DSN.

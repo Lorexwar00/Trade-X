@@ -11,7 +11,7 @@ from typing import Mapping
 from app.strategy_lab.core import Rule
 from app.strategy_lab.filter_pipeline import catalog as pipeline_catalog, parse_pipeline_json
 from app.strategy_lab.filter_pipeline_version import parse_simulation_json
-from app.strategy_lab.persistence import build_version,canonical_new_engine,require_new_version_engine
+from app.strategy_lab.persistence import build_version,canonical_new_engine,require_new_version_engine,content_digest
 from app.strategy_lab.quant_spec import QUANT_PARAMETERS
 
 _CLASSIC = {
@@ -62,6 +62,25 @@ def _detailed_pipeline_catalog() -> dict:
         definition['minimum_closed_bars']='period' if key=='close_vs_sma_pct' else 'period+1'
         definition['cross_requires_previous_cutoff']=True
     doc['execution_mode']='same_closed_decision'
+    doc['simulation_schema']='filter-simulation-v1'
+    doc['simulation_defaults']={'schema':'filter-simulation-v1','market':'SYNTHETIC','entry_timing':'next_open',
+        'trade_spec':{'direction':'long','quantity':'1','stop_distance':'1','target_distance':'2'},
+        'execution_policy':{'spread_bps':'0','max_volume_participation':'1','max_entry_gap_bps':'10000','open_fill_assumption':'quantity_fully_filled'},
+        'cost_model':{'version':'manual-v1','buy_slippage_bps':'0','sell_slippage_bps':'0','commission_per_unit':'0','commission_bps':'0'}}
+    doc['simulation_fields']=[
+        {'group':'trade_spec','key':'quantity','label':'Quantità simulata','unit':'unità','min':'0','max':'1000000','exclusive_min':True},
+        {'group':'trade_spec','key':'stop_distance','label':'Distanza stop','unit':'prezzo','min':'0','max':'1000000000','exclusive_min':True},
+        {'group':'trade_spec','key':'target_distance','label':'Distanza target','unit':'prezzo','min':'0','max':'1000000000','exclusive_min':True},
+        {'group':'execution_policy','key':'spread_bps','label':'Spread ipotizzato','unit':'bps','min':'0','max':'1000','exclusive_min':False},
+        {'group':'execution_policy','key':'max_volume_participation','label':'Quota massima del volume','unit':'frazione','min':'0','max':'1','exclusive_min':True},
+        {'group':'execution_policy','key':'max_entry_gap_bps','label':'Gap massimo ingresso','unit':'bps','min':'0','max':'10000','exclusive_min':False},
+        {'group':'cost_model','key':'buy_slippage_bps','label':'Slippage acquisto','unit':'bps','min':'0','max':'1000','exclusive_min':False},
+        {'group':'cost_model','key':'sell_slippage_bps','label':'Slippage vendita','unit':'bps','min':'0','max':'1000','exclusive_min':False},
+        {'group':'cost_model','key':'commission_per_unit','label':'Commissione per unità','unit':'valuta quotazione','min':'0','max':'1000000','exclusive_min':False},
+        {'group':'cost_model','key':'commission_bps','label':'Commissione proporzionale','unit':'bps','min':'0','max':'1000','exclusive_min':False}]
+    doc['templates']=[{'id':'synthetic-sma','label':'Esempio didattico · media mobile','pipeline':{'schema':doc['schema'],'symbol':'DEMO','interval_seconds':300,'stages':[{'mode':'all','filters':[{'metric':'close_vs_sma_pct','period':20,'operator':'gt','threshold':'0'}]}]}},
+        {'id':'synthetic-two-stage','label':'Esempio didattico · trend, poi RSI e volume','pipeline':{'schema':doc['schema'],'symbol':'DEMO','interval_seconds':300,'stages':[{'mode':'all','filters':[{'metric':'close_vs_sma_pct','period':20,'operator':'gt','threshold':'0'}]},{'mode':'all','filters':[{'metric':'rsi_wilder','period':14,'operator':'between','threshold':'30','upper':'70'},{'metric':'relative_volume','period':10,'operator':'ge','threshold':'1'}]}]}}]
+
     doc['unknown_is_not_false']=True
     return doc
 
@@ -99,4 +118,6 @@ def lint_version_document(spec: Mapping[str,object]) -> dict:
         result['normalized_parameters']=dict(version.parameters)
         result['rule']=version.rule.value
         result['engine_version']=version.engine_version
+        # Semantic fingerprint deliberately excludes new version identity, reason, and test metadata.
+        result['semantic_hash']=content_digest({'rule':version.rule.value,'engine_version':version.engine_version,'parameters':dict(version.parameters)})
     return result

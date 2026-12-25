@@ -1,0 +1,164 @@
+{
+  "valid": true,
+  "persisted": false,
+  "simulation_only": true,
+  "synthetic": true,
+  "data_readiness": "synthetic_only",
+  "source": "deterministic_synthetic_builder_v1",
+  "semantic_hash": "3625c73bb424dab91b6c1e526a2ebd964e5445d6443f16b3367034248b5f503d",
+  "trace": {
+    "verdict": "pass",
+    "symbol": "DEMO",
+    "as_of": "2026-01-01T01:55:00+00:00",
+    "expected_bar_end": "2026-01-01T01:55:00+00:00",
+    "stages": [
+      {
+        "stage_index": 0,
+        "mode": "all",
+        "verdict": "pass",
+        "filters": [
+          {
+            "filter_index": 0,
+            "spec": {
+              "metric": "close_vs_sma_pct",
+              "period": 20,
+              "operator": "gt",
+              "threshold": "0",
+              "upper": null
+            },
+            "verdict": "pass",
+            "value": "0.938271604938271604938271604938300",
+            "previous_value": null,
+            "reason": null
+          }
+        ],
+        "reason": null
+      }
+    ]
+  },
+  "unavailable_trace": {
+    "verdict": "unknown",
+    "symbol": "DEMO",
+    "as_of": "2026-01-01T01:55:00+00:00",
+    "expected_bar_end": "2026-01-01T01:55:00+00:00",
+    "stages": [
+      {
+        "stage_index": 0,
+        "mode": "all",
+        "verdict": "unknown",
+        "filters": [
+          {
+            "filter_index": 0,
+            "spec": {
+              "metric": "close_vs_sma_pct",
+              "period": 20,
+              "operator": "gt",
+              "threshold": "0",
+              "upper": null
+            },
+            "verdict": "unknown",
+            "value": null,
+            "previous_value": null,
+            "reason": "expected_bar_unavailable"
+          }
+        ],
+        "reason": null
+      }
+    ]
+  },
+  "chart": [
+    {
+      "at": "2026-01-01T00:05:00+00:00",
+      "close": "100"
+    },
+    {
+      "at": "2026-01-01T00:10:00+00:00",
+      "close": "100.1"
+    },
+    {
+      "at": "2026-01-01T00:15:00+00:00",
+      "close": "100.2"
+    },
+    {
+      "at": "2026-01-01T00:20:00+00:00",
+      "close": "100.3"
+    },
+    {
+      "at": "2026-01-01T00:25:00+00:00",
+      "close": "100.4"
+    },
+    {
+      "at": "2026-01-01T00:30:00+00:00",
+      "close": "100.5"
+    },
+    {
+      "at": "2026-01-01T00:35:00+00:00",
+      "close": "100.6"
+    },
+    {
+      "at": "2026-01-01T00:40:00+00:00",
+      "close": "100.7"
+    },
+    {
+      "at": "2026-01-01T00:45:00+00:00",
+      "close": "100.8"
+    },
+    {
+      "at": "2026-01-01T00:50:00+00:00",
+      "close": "100.9"
+    },
+    {
+      "at": "2026-01-01T00:55:00+00:00",
+      "close": "101"
+    },
+    {
+      "at": "2026-01-01T01:00:00+00:00",
+      "close": "101.1"
+    },
+    {
+      "at": "2026-01-01T01:05:00+00:00",
+      "close": "101.2"
+    },
+    {
+      "at": "2026-01-01T01:10:00+00:00",
+      "close": "101.3"
+    },
+    {
+      "at": "2026-01-01T01:15:00+00:00",
+      "close": "101.4"
+    },
+    {
+      "at": "2026-01-01T01:20:00+00:00",
+      "close": "101.5"
+    },
+    {
+      "at": "2026-01-01T01:25:00+00:00",
+      "close": "101.6"
+    },
+    {
+      "at": "2026-01-01T01:30:00+00:00",
+      "close": "101.7"
+    },
+    {
+      "at": "2026-01-01T01:35:00+00:00",
+      "close": "101.8"
+    },
+    {
+      "at": "2026-01-01T01:40:00+00:00",
+      "close": "101.9"
+    },
+    {
+      "at": "2026-01-01T01:45:00+00:00",
+      "close": "102"
+    },
+    {
+      "at": "2026-01-01T01:50:00+00:00",
+      "close": "102.1"
+    },
+    {
+      "at": "2026-01-01T01:55:00+00:00",
+      "close": "102.2"
+    }
+  ],
+  "fixture_hash": "a99642f82e7ae70bfbb0f01e27cc322a1456ae605f41c5b277f689f8e8db1c32"
+}

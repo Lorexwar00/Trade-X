@@ -26,3 +26,22 @@
 .strategy-live .sl-notice { color: #b9f6d0; padding: 10px; border: 1px solid #476e5e; border-radius: 5px; }
 .strategy-live .sl-warning { border-color: #a88945; }
 .strategy-live .sl-json { max-height: 480px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; border: 1px solid #3b524b; background: #0b1014; }
+.strategy-live .sl-columns:has(.sl-builder) {grid-template-columns: minmax(0,1fr);}
+.strategy-live .sl-form-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:4px 14px;align-items:start;}
+.strategy-live label.sl-check {display:flex;align-items:flex-start;gap:8px;line-height:1.5;}
+.strategy-live .sl-check input[type=checkbox] {width:20px;height:20px;flex-shrink:0;accent-color:#7ed9a2;margin:2px 0 0;}
+.strategy-live .sl-stage {border:1px solid #3c6151;border-radius:8px;margin:12px 0;padding:12px;min-width:0;background:#111f20;}
+.strategy-live .sl-filter {border:1px solid #355046;border-radius:6px;padding:10px;margin-bottom:10px;background:#0d1718;}
+.strategy-live .sl-field-error {color:#ffd0c7;font-size:12px;}
+.strategy-live input[aria-invalid=true],.strategy-live select[aria-invalid=true] {border-color:#fca39c;}
+.strategy-live :focus-visible {outline:3px solid #aaf2c3;outline-offset:3px;}
+.strategy-live .sl-flow-viewport {overflow:auto;padding:16px;margin:8px 0;border:1px solid #355046;border-radius:6px;max-width:100%;}
+.strategy-live .sl-flow {display:flex;align-items:center;gap:2.1em;margin:0;padding:0;list-style:none;width:max-content;}
+.strategy-live .sl-flow-node {position:relative;display:grid;min-width:9em;max-width:14em;gap:.45em;padding:.7em;border:1px solid #7ac79a;border-radius:8px;background:#19332a;text-align:center;}
+.strategy-live .sl-flow-node:not(:last-child)::after {content:'→';position:absolute;left:100%;top:40%;margin-left:.45em;color:#a6e9c2;font-size:1.2em;}
+.strategy-live .sl-flow-off {opacity:.55;border-style:dashed;}
+.strategy-live .sl-flow-node button {font:inherit;padding:.3em;}
+.strategy-live .sl-preview svg {width:100%;max-width:480px;color:#a4f0bf;background:#0b1415;border:1px solid #355046;}
+.strategy-live .sl-trace {overflow-wrap:anywhere;line-height:1.5;border-top:1px solid #355046;margin-top:8px;padding:5px 0;}
+.strategy-live .sl-trace ol,.strategy-live .sl-trace ul {padding-inline-start:1.3rem;}
+@media (max-width:520px){.strategy-live .sl-panel{padding:12px}.strategy-live .sl-form-grid{grid-template-columns:minmax(0,1fr)}.strategy-live button{min-height:44px}.strategy-live .sl-toolbar{align-items:flex-start}.strategy-live .sl-stage,.strategy-live .sl-filter{padding:8px}}

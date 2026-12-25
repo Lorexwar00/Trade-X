@@ -100,11 +100,13 @@ jobs:
       - name: Install frozen web dependencies
         run: pnpm install --frozen-lockfile
       - name: Test Strategy Lab proxy
-        run: node --test tests/strategy-proxy.test.mjs tests/auth-proxy.test.mjs tests/version-policy.test.mjs
+        run: node --test tests/strategy-proxy.test.mjs tests/auth-proxy.test.mjs tests/version-policy.test.mjs tests/builder-model.test.mjs
       - name: Typecheck
         run: pnpm run typecheck
       - name: Build
         run: pnpm run build
+      - name: Test G03 actual browser DOM on synthetic intercepted API
+        run: node tests/builder-browser.mjs
 
   contract:
     name: API contract gates (OpenAPI foundation, schema candidate on Postgres 17)
