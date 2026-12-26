@@ -1,6 +1,6 @@
 # Trade-X — G10, riconciliazione del candidato integrato
 
-**Stato:** candidato isolato, non pubblicato. Base Git `57d264f1701fc520c3cb5f58d2d1830c6922d1a6` (G09). Il solo collaudo di questo delta non equivale a verifica dei dati/licenze o alla messa in servizio. I nove gate precedenti hanno PASS tecnico indipendente di Sol; G08 riguarda il contratto dormiente. I risultati G10 locali: ASGI mirato 14/14; Node mirato 29/29; sintassi harness JS. Il nuovo test Chromium → Next HTTPS → FastAPI → PostgreSQL 18 reale e i nuovi test PostgreSQL sono **da eseguire in CI isolata**, non dichiarati riusciti. Nessun ambiente utente o fonte reale usato nel collaudo G10.
+**Stato:** ramo di collaudo, non pubblicato. G10 checkpoint `e436cf27817033e3e979552555b26e12994a47d5`, CI51870395284 all3 SUCCESS, Sol indipendente. API458/458 incl PostgreSQL18, MT516/scheduler23, PG17 OpenAPI88/115, Web43/43 (genuine NextRequest), typecheck/build, Chromium G03–G09 e G10 **vero HTTPS browser → Next proxy → FastAPI sessione/CSRF → PostgreSQL18**, nessuna intercettazione, logout204/redirect/token401/DB postconditions/teardown PASS. Browser unico proprietario Google sintetico A e due sessioni; B issuer diverso negato, risorsa B non leggibile da A; multiowner API/PG separati. Non è verifica OAuth Google reale o licenza fonte. G10 nuova tranche D1/resampling locale in attesa di Sol/CI; nessun PASS finale operativo.
 
 ## Evidenze tecniche per gate (già concluse)
 | Gate | Commit | CI |
@@ -32,8 +32,8 @@ Legenda: **T** = già collaudato nel perimetro documentato; **P** = parziale/non
 | T08 | T | Lint server + catalogo, ASGI/Node | Form legacy JSON validato |
 | T09 | T/G10 | Versioni immutabili, CAS e promozione, archivio; G10 rename metadata/additive 0014 e replay | Voti/promozioni manuali; no auto active |
 | T10 | T | Template+export/import pipeline, ricerca/archivio; browser G03 + PG | Export configurazione pipeline; non export raw provider |
-| T11 | P | Multi-timeframe chiuso, resample causale, session-day variabile/DST; advanced tests | D1 primario non eseguibile nel simulatore capitale; dati multistream dichiarati |
-| T12 | P | Stream informativi/strumento secondario chiusi, cutoff e calendario; advanced_bridge | Import multistream già normalizzato, nessuna connessione automatica globale |
+| T11 | T/G10 nuova | Multi-timeframe chiuso, resample causale, session-day variabile/DST; nuova D1 primaria simulazione/studio, next declared open, scadenza, missing/late exit; test golden/ASGI | Nuova CI/G10 browser pendente, non mercato reale o esecuzione |
+| T12 | T/G10 nuova | Stream informativi chiusi + opzione aggregazione da stream inferiore same scope, mapping nativo, digest/manifest e missing/late, no quotes | CI nuova pendente; file dati dichiarato, nessuna connessione automatica globale |
 | T13 | T | THEN entro N decisioni chiuse, reset, no future; advanced tests | Distinto da filtro AND stessa decisione, bounded |
 | T14 | T | Sequenze/pattern tipizzati, crossover prior e invalidazione; advanced tests | Solo pattern catalogo |
 | T15 | T | Preview sintetica, trace threshold/value/reset; builder + advanced_bridge/browser | Preview non legata a dati reali |
@@ -87,14 +87,14 @@ Legenda: **T** = già collaudato nel perimetro documentato; **P** = parziale/non
 | C05 | Engine family canonico new writes, legacy read/replay G01 | G10 compatibilità compact |
 | C06 | Source compatibility stock/crypto, bounded scope/paging, rights gates G02/03 | Nessuna pretesa copertura completa provider |
 | C07 | Anteprima rinominata «Visualizza anteprima» no file/raw retention G02/03 | Scarico provider non abilitato per diritti |
-| C08 | Native sequential/MTF/pattern v2 G03/04 | Bounded operator set, D1 execution no |
+| C08 | Native sequential/MTF/pattern v2 G03/04 | Bounded operator set, D1 nuova simulazione dichiarata in CI |
 | C09 | Portfolio costs/fills/risk/manifest, study wizard G05/07 | Modello, G10 diagnostica opzionale gap/latency non osservata |
 | C10 | Native trace, report, charts, reasons G03/07 | Alcuni fallback JSON tecnici |
 | C11 | Archive/restore, rename 0014 G10, watchlist G08, source registry status | Rename CI pending; nessun live connector enablement |
 | C12 | Scanner/news/calendar native; forward status dormant G02/06/08 | Nessun live collector/evaluator |
 | C13 | UI compact summary create/append exact targeted replay, promote DB CAS no full load G10 | Legacy response mode preservato; nuove PG/ASGI tests |
 | C14 | Chromium G03–09 + real browser→API→PG G10 | Nuovo harness e review pendenti; no live OAuth |
-| C15 | Visible units, costs, hipothetic fills, unknown, no slippage inference G05/07/10 | D1/FX/real margin and independent shock unsupported |
+| C15 | Visible units, costs, hipothetic fills, unknown, no slippage inference G05/07/10 | D1 candidato dichiarato nuovo; FX/real margin unsupported |
 
 ## 37 controlli esistenti: verifiche e alternative esplicite
 G10 prova reale = browser built Next con sessione DB autentica sintetica e middleware CSRF reale; non Google OAuth vivo. Le altre prove sono precise suite di unit/integration/DOM precedenti, **non** dichiarate tutte già esercitate nel browser reale G10.
@@ -153,3 +153,6 @@ Criteri di rilascio: CI integrale su commit identico, prova Sol indipendente, ve
 ### G10 seconda tranche
 Correzione least privilege: il child API non eredita variabili TX_TEST_* o TX_MIGRATOR_DATABASE_URL; Web inoltre non riceve DSN runtime. Solo seed/verifier conservano DSN admin effimero. Guard Node 7/7. T44/48 ora implementati in modalità opzionale: gap avverso sul riferimento di apertura ipotetico OHLC (non altera barre, quote, mark reale del dato, nessuna BBO inventata) prima del veto gap/rischio; ritardo 1–4 aperture attese conserva candidato originale e scadenza, non sostituisce la selezione. Metriche di rendimenti confrontabili sul medesimo grid di chiusure, zero rate, annualizzazione esplicitamente dichiarata, prezzo benchmark primario, campione minimo tre rendimenti regolari completi, CAGR solo ≥365 giorni. Null per evidenza insufficiente. Configurazione sigillata prima dell’OOS, solo diagnostica successiva: il ranking, i fold e il risultato base precedenti restano identici. Motore e goldens 32/32, ASGI research 3/3, nuova UI/CI reale pendente. Nessun persist, no dati/ordini reali.
 Altri residui tecnici non esterni: T11/12 D1 primary execution e resampling native; T41/43/47 registro longitudinale derivato con consenso e provenienza owner/replay; T54 ulteriori failure/recovery GUI. Da affrontare in tranche dedicate; non attribuirli a licenza se implementazione autonoma ancora possibile. Diritti provider/capture/physical purge/live collector/evaluator rimangono gate distinti.
+
+### G10 D1 / derivazione, tranche successiva al checkpoint E2E
+Motore supporta D1 di seduta dichiarata come primario, aperture dei trading_day espliciti, scadenze in minuti e stale mark senza inventare percorsi intraday; quote mancanti o bar tardive restano no-fill/unresolved. Source mapping target←lower originale, stesso simbolo/MIC/feed/valuta, no catene, overwrite o quote derivate; aggregazioni solo griglia completa e availability max componenti, missing non colmati; derivation dichiarata nel digest normalizzato/manifest, legacy senza mapping mantiene forma. Selezione nativa e azioni nel browser reale esteso, CI pending. Local focused 40 tests run 39 PASS/1 errore harness payload; correzione del singolo payload ASGI verificata 1/1; altri test invariati. Node derivation model 1/1, syntax. T41/43/47 retention derivata e T54 ulteriori negative ancora da affrontare. Nessuna licenza/capture, nuovo costo o deployment.

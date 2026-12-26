@@ -58,6 +58,7 @@ def capital_documents(items:Sequence[tuple[StrategyVersion,object,object]],portf
                 'source_kind':e.kind,'source_description':description,'source_window_start':start,'source_window_end':end,
                 'source_rights_asserted':e.rights_asserted,'provider_verified':False,'calendar_verified':False,
                 'pinned_simulation':sim.document(),'run_policy':result_payload(lp)}
+        if e.derivations:source['derived_streams']=[{'target':t,'source':s} for t,s in e.derivations]
         legs.append(Leg(v,e,lp));sources.append(source);starts.append(start);ends.append(end)
     # Caller windows must agree. Synthetic windows have different per-stream
     # warmup cutoffs, so use their intersection; never enlarge a source window.

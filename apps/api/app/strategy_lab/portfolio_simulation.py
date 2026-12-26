@@ -160,11 +160,12 @@ def _correlation(a,b,when,minimum):
     # complete and available by this decision. No synthetic price/FX joins.
     def returns(asset):
         out={};previous=None
+        daily=asset.primary.stream.bar_mode=='session_day';grid={b:i for i,(_,b) in enumerate(_spans(asset.primary.sessions,asset.primary.stream.interval_seconds,asset.primary.stream.bar_mode))} if daily else {}
         for row in asset.primary.bars:
             if row.bar_end>when:break
             if row.available_at>row.bar_end:
                 previous=None;continue
-            if previous is not None and previous.bar_end==row.bar_start:out[(previous.bar_end,row.bar_end)]=row.close/previous.close-D1
+            if previous is not None and (grid.get(row.bar_end,-2)==grid.get(previous.bar_end,-4)+1 if daily else previous.bar_end==row.bar_start):out[(previous.bar_end,row.bar_end)]=row.close/previous.close-D1
             previous=row
         return out
     x,y=returns(a),returns(b);keys=sorted(x.keys()&y.keys())
@@ -210,8 +211,7 @@ def _simulate(legs,policy,start,end,shock=None):
         scope=primary.stream;terms=leg.policy.terms;key=scope.mic+':'+scope.symbol
         if scope.currency!=policy.currency or terms.currency!=scope.currency:raise ValueError('FX unavailable: all traded scopes and ledger must share declared currency')
         if key in assets:raise ValueError('one selected immutable version per traded instrument')
-        if scope.bar_mode!='fixed':raise ValueError('session-day execution not supported; use intraday primary and optional D1 informative stream')
-        if any((session.closes-session.opens)%timedelta(seconds=scope.interval_seconds) for session in primary.sessions):raise ValueError('execution calendar has an incomplete bar tail')
+        if scope.bar_mode=='fixed' and any((session.closes-session.opens)%timedelta(seconds=scope.interval_seconds) for session in primary.sessions):raise ValueError('execution calendar has an incomplete bar tail')
         lp=leg.policy
         if lp.sizing=='fixed' and lp.sizing_value!=sim.trade_spec.quantity or lp.stop_mode=='pinned_absolute' and lp.stop_value!=sim.trade_spec.stop_distance or lp.target_mode=='pinned_absolute' and lp.target_value!=sim.trade_spec.target_distance:raise ValueError('fixed/pinned values differ from immutable strategy version')
         result=evaluate(spec,leg.evidence,requested_start=start,requested_end=end)
@@ -392,6 +392,10 @@ def _simulate(legs,policy,start,end,shock=None):
     if cash!=policy.initial_cash+sum((x['cash_delta'] for x in ledger),D0):raise AssertionError('cash reconciliation failed')
     if fees!=sum((f['fee'] for f in fills),D0):raise AssertionError('fee reconciliation failed')
     out={'schema':SCHEMA,'simulation_only':True,'as_observed':False,'provider_verified':False,'calendar_verified':False,'currency':policy.currency,'requested_start':start,'requested_end':end,'initial_cash':policy.initial_cash,'final_cash':cash,'final_equity':eq,'final_gross_exposure':gross,'realized_net_pnl':realized,'fees':fees,'short_collateral':reserve(),'open_positions':open_positions,'fills':fills,'ledger':ledger,'signals':signals,'equity_series':marks,'ambiguous_intrabar_count':ambiguous,'declared_calendar_bounds':{k:{'first_open':a.primary.sessions[0].opens,'last_close':a.primary.sessions[-1].closes,'window_outside_declared_bounds':start<a.primary.sessions[0].opens or end>a.primary.sessions[-1].closes+timedelta(microseconds=1)} for k,a in sorted(assets.items())},'decision_trace':{k:[{'cutoff':t.cutoff,'verdict':t.verdict.value,'state':t.state,'reason':t.reason,'stage_verdicts':[g.verdict.value for g in t.groups],'reset_verdict':None if t.reset is None else t.reset.verdict.value} for t in a.traces.values()] for k,a in sorted(assets.items())},'signal_counts':{k:{v:sum(t.verdict.value==v for t in a.traces.values()) for v in ('pass','fail','unknown')} for k,a in sorted(assets.items())},'assumptions':['retrospective caller-declared data; not source or calendar verification','OHLC next-open is an explicit hypothetical open price from the fixed retrospective snapshot; full-bar receipt does not establish opening availability. Extending cutoff with unchanged snapshot cannot change that assumed fill; no future bar volume used at entry. BBO entry does not require the future candle.','OHLC barrier/gap reference is hypothetical; cash recognized at known close. Ordering uses explicit stop-first or target-first, no actual tick execution or guarantee of price','quote fills use declared eligible side and size; no depth or queue inference','entry bar can trigger after hypothetical open at its known close; trailing updates next bar only','partial exit may remain pending; missing/late exit evidence freezes affected position and equity','single declared currency; no FX conversions or leveraged positions; short collateral is synthetic','last-known marks labeled with bounded age; unavailable equity is null; stop risk is not a guaranteed maximum loss']}
+    daily_scopes=[a.key for a in assets.values() if a.primary.stream.bar_mode=='session_day']
+    if daily_scopes:
+        out['session_day_execution_scopes']=daily_scopes
+        out['assumptions'].append('session-day bar follows declared first open/final close of trading day; next entry at next declared session open, expiry in elapsed minutes, no fabricated overnight/holiday bars; intraday path unresolved by OHLC and no actual daily execution claim')
     if shock is not None:
         out['execution_shock']={'adverse_open_gap_bps':shock.adverse_open_gap_bps,'delay_expected_opens':shock.delay_expected_opens,'unexecuted_pending_count':sum(a.pending is not None for a in assets.values()),'simulated_counterfactual_only':True}
     return out

@@ -35,3 +35,20 @@ test('advanced validation rejects incompatible evidence, previous-event in same-
  const d=advancedTemplate(ac,'then-ema-rsi-volume');d.stages[1].window_bars=0;assert.ok(validateAdvanced(d,ac)[d.stages[1].id]);d.stages[1].window_bars=4;const f=d.stages[0].group.filters[0];f.left.indicator.period=201;assert.ok(validateAdvanced(d,ac)[f.id+'-left']);f.left.indicator.period=50;f.right={kind:'previous_event',ref:structuredClone(f.left)};assert.ok(validateAdvanced(d,ac)[f.id]);f.right={kind:'threshold',value:'0'};d.streams[1].bar_mode='session_day';assert.ok(validateAdvanced(d,ac)['stream-hour']);d.streams[1].interval_seconds=86400;assert.deepEqual(validateAdvanced(d,ac),{});
  const p=compileAdvanced(d,ac),file=makeExport(p,'b'.repeat(64),null,ADVANCED_RULE);assert.equal(file.engine_version,'filter-pipeline-v2');assert.deepEqual(readExport(JSON.stringify(file)),file);assert.throws(()=>readExport(JSON.stringify({...file,engine_version:'filter-pipeline-v1'})));
 });
+
+import {derivationOptions,normalizeDerivations,datasetWithDerivations} from '../app/strategy-lab/resample-model.ts';
+test('explicit resampling never chains, overwrites or crosses source scope',()=>{
+ const asset={id:'asset',symbol:'AAA',mic:'SYNTHETIC',feed:'caller',currency:'USD',interval_seconds:60,bar_mode:'fixed'};
+ const mid={...asset,id:'mid',interval_seconds:300},daily={...asset,id:'daily',interval_seconds:86400,bar_mode:'session_day'},other={...asset,id:'other',currency:'EUR'};const streams=[asset,mid,daily,other];
+ assert.deepEqual(derivationOptions(streams,'daily').map(x=>x.id),['asset','mid']);
+ const m=[{target:'daily',source:'asset'},{target:'mid',source:'asset'}];assert.deepEqual(normalizeDerivations(streams,m),m);
+ assert.throws(()=>normalizeDerivations(streams,[{target:'daily',source:'mid'},{target:'mid',source:'asset'}]),/catene/);
+ assert.throws(()=>normalizeDerivations(streams,[{target:'daily',source:'other'}]),/compatibile/);
+ const bare={streams:[{stream:asset}]};assert.deepEqual(datasetWithDerivations(bare,streams,m),{...bare,derive_streams:m});
+ assert.throws(()=>datasetWithDerivations({streams:[{stream:asset},{stream:mid}]},streams,m),/omettere/);
+ assert.throws(()=>datasetWithDerivations({...bare,derive_streams:[{target:'daily',source:'mid'}]},streams,m),/coincide/);
+ assert.throws(()=>datasetWithDerivations({...bare,derive_streams:[{target:'daily',source:'asset'}]},streams,[]),/coincide/);
+ assert.deepEqual(datasetWithDerivations({...bare,derive_streams:[]},streams,[]),{...bare,derive_streams:[]});
+ assert.equal(datasetWithDerivations(bare,streams,[]),bare);
+ assert.deepEqual(datasetWithDerivations({...bare,derive_streams:[...m].reverse()},streams,m),{...bare,derive_streams:m});
+});

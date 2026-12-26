@@ -202,9 +202,14 @@ def _grid(sessions,seconds,bar_mode='fixed'):return tuple(end for _,end in _span
 @dataclass(frozen=True,slots=True)
 class Evidence:
     streams:tuple[StreamEvidence,...];kind:str;rights_asserted:bool
+    derivations:tuple[tuple[str,str],...]=() # target id, directly supplied lower source id
     def __post_init__(self):
         if type(self.streams) is not tuple or not 1<=len(self.streams)<=MAX_STREAMS or any(type(s) is not StreamEvidence for s in self.streams) or self.kind not in ('synthetic','caller_declared_retrospective') or self.rights_asserted is not True:raise ValueError('explicit authorized caller/synthetic evidence required; no provider grant')
         if len({s.stream.id for s in self.streams})!=len(self.streams) or sum(len(s.bars)+len(s.quotes) for s in self.streams)>MAX_INPUT_ROWS or sum(len(_grid(s.sessions,s.stream.interval_seconds,s.stream.bar_mode)) for s in self.streams)>MAX_GRID:raise ValueError('duplicate or excessive evidence')
+        if type(self.derivations) is not tuple or len(self.derivations)>MAX_STREAMS-1 or any(type(x) is not tuple or len(x)!=2 or any(type(y) is not str for y in x) for x in self.derivations):raise ValueError('invalid explicit stream derivation')
+        targets={x[0] for x in self.derivations};sources={x[1] for x in self.derivations};ids={s.stream.id for s in self.streams}
+        if len(targets)!=len(self.derivations) or targets&sources or not (targets|sources)<=ids:raise ValueError('no duplicate derivation targets, chains or unknown streams')
+
 
 
 def resample_closed(source:StreamEvidence,target:Stream,*,as_of:datetime)->StreamEvidence:

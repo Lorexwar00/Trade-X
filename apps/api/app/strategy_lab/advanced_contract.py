@@ -9,7 +9,7 @@ from decimal import Decimal as D
 from typing import Mapping
 import json
 from app.strategy_lab.core import Bar,_utc
-from app.strategy_lab.advanced_pipeline import (SCHEMA,RULE,ENGINE,MAX_STREAMS,MAX_SESSIONS,MAX_INPUT_ROWS,MAX_DECISIONS,AdvancedSpec,Stream,Session,Quote,StreamEvidence,Evidence,parse_json,evaluate,_grid,catalog)
+from app.strategy_lab.advanced_pipeline import (SCHEMA,RULE,ENGINE,MAX_STREAMS,MAX_SESSIONS,MAX_INPUT_ROWS,MAX_DECISIONS,AdvancedSpec,Stream,Session,Quote,StreamEvidence,Evidence,parse_json,evaluate,_grid,catalog,resample_closed)
 from app.strategy_lab.advanced_indicators import Indicator
 from app.strategy_lab.filter_pipeline import _shape,_parse_decimal,_decimal_text
 from app.strategy_lab.filter_pipeline_version import parse_simulation_json
@@ -43,7 +43,7 @@ def _optional_decimal(value):return None if value is None else _parse_decimal(va
 
 
 def parse_preview_dataset(spec:AdvancedSpec,raw:object):
-    d=_shape(raw,{'source_kind','source_description','rights_asserted','requested_start','requested_end','streams'},'advanced retrospective evidence')
+    d=_shape(raw,{'source_kind','source_description','rights_asserted','requested_start','requested_end','streams'}|({'derive_streams'} if type(raw) is dict and 'derive_streams' in raw else set()),'advanced retrospective evidence')
     if d['source_kind']!='caller_declared_retrospective' or d['rights_asserted'] is not True or type(d['source_description']) is not str or not 1<=len(d['source_description'].strip())<=256 or len(d['source_description'])>256 or any(ord(x)<32 for x in d['source_description']):raise ValueError('explicit caller-held rights and source description required')
     streams=[];count=0
     for item in _rows(d['streams'],MAX_STREAMS):
@@ -68,7 +68,21 @@ def parse_preview_dataset(spec:AdvancedSpec,raw:object):
         for row in quotes:
             r=_shape(row,{'event_at','available_at','bid','ask','bid_size','ask_size'},'quote');qrows.append(Quote(_timestamp(r['event_at']),_timestamp(r['available_at']),_parse_decimal(r['bid']),_parse_decimal(r['ask']),_optional_decimal(r['bid_size']),_optional_decimal(r['ask_size'])))
         streams.append(StreamEvidence(scope,tuple(sessions),tuple(bars),tuple(qrows)))
-    return Evidence(tuple(streams),d['source_kind'],True),_timestamp(d['requested_start']),_timestamp(d['requested_end']),d['source_description'].strip()
+    start,end=_timestamp(d['requested_start']),_timestamp(d['requested_end'])
+    if start>=end:raise ValueError('invalid requested retrospective window')
+    derivations=[];supplied={s.stream.id:s for s in streams};expected={s.id:s for s in spec.streams}
+    if len(supplied)!=len(streams):raise ValueError('duplicate source evidence stream')
+    if 'derive_streams' in d:
+        for raw_map in _rows(d['derive_streams'],MAX_STREAMS-1):
+            row=_shape(raw_map,{'target','source'},'explicit resample mapping');target,source=row['target'],row['source']
+            if type(target) is not str or type(source) is not str or target not in expected or target in supplied or source not in supplied or any(t==target for t,_ in derivations):raise ValueError('resample needs omitted target and directly supplied source; no chain or overwrite')
+            derivations.append((target,source))
+        if (set(supplied)|{t for t,_ in derivations})!=set(expected):raise ValueError('provide all remaining declared streams; no inference for unassigned stream')
+        # Aggregate exact same scope/complete lower grid. Preserve component
+        # availability; never manufacture quotes or fill gaps.
+        for target,source in sorted(derivations):streams.append(resample_closed(supplied[source],expected[target],as_of=end))
+        if derivations:streams.sort(key=lambda s:s.stream.id)
+    return Evidence(tuple(streams),d['source_kind'],True,tuple(sorted(derivations))),start,end,d['source_description'].strip()
 
 
 def _obs(o):
@@ -83,7 +97,9 @@ def _group(g,config):
 
 
 def _evidence_document(e:Evidence):
-    return {'kind':e.kind,'rights_asserted':e.rights_asserted,'streams':[{'stream':s.stream.document(),'sessions':[{'open':x.opens.isoformat(),'close':x.closes.isoformat(),'trading_day':None if getattr(x,'trading_day',None) is None else x.trading_day.isoformat()} for x in s.sessions],'bars':s.bars,'quotes':s.quotes} for s in e.streams]}
+    out={'kind':e.kind,'rights_asserted':e.rights_asserted,'streams':[{'stream':s.stream.document(),'sessions':[{'open':x.opens.isoformat(),'close':x.closes.isoformat(),'trading_day':None if getattr(x,'trading_day',None) is None else x.trading_day.isoformat()} for x in s.sessions],'bars':s.bars,'quotes':s.quotes} for s in e.streams]}
+    if e.derivations:out['derive_streams']=[{'target':t,'source':s} for t,s in e.derivations]
+    return out
 
 def _payload(result:dict,spec:AdvancedSpec)->dict:
     # Preserve the canonical configured comparison even for UNKNOWN or
@@ -99,7 +115,7 @@ def _payload(result:dict,spec:AdvancedSpec)->dict:
 def preview_manual(parameters:Mapping[str,str],raw:object)->dict:
     from app.strategy_lab.persistence import content_digest
     spec,_=parse_version_parameters(parameters);e,start,end,description=parse_preview_dataset(spec,raw);result=_payload(evaluate(spec,e,requested_start=start,requested_end=end),spec)
-    return {**result,'valid':True,'source_description':description,'rights_asserted':True,'evidence_digest':content_digest({'normalized_evidence':_evidence_document(e),'source_description':description,'start':start,'end':end,'spec':spec.canonical_json()}),'test_kind':'signal_trace_only','capital_simulation':False,'data_readiness':'retrospective_caller_declared_not_verified'}
+    return {**result,**({'derived_streams':[{'target':t,'source':s} for t,s in e.derivations]} if e.derivations else {}),'valid':True,'source_description':description,'rights_asserted':True,'evidence_digest':content_digest({'normalized_evidence':_evidence_document(e),'source_description':description,'start':start,'end':end,'spec':spec.canonical_json()}),'test_kind':'signal_trace_only','capital_simulation':False,'data_readiness':'retrospective_caller_declared_not_verified'}
 
 
 def synthetic_inputs(parameters:Mapping[str,str]):
