@@ -484,6 +484,9 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         from test_strategy_lab_portfolio_simulation import policy
         from app.strategy_lab.persistence import result_payload,content_digest
         a,dataset,cfg=study_input();spec={'rule':a.version.rule.value,'engine_version':a.version.engine_version,'parameters':dict(a.version.parameters)};root='/api/v1/me/strategies';p=self.principal()
+        # Distinct synthetic symbol keeps this actual owner-wide OOS overlap test
+        # independent of earlier/later historical fixtures; no baseline reset.
+        pipe=json.loads(spec['parameters']['pipeline']);pipe['streams'][0]['symbol']='CTXTTL';spec['parameters']['pipeline']=json.dumps(pipe);dataset['streams'][0]['stream']['symbol']='CTXTTL'
         code,_,raw=self.request('POST',root,principal=p,body={'name':'context retention isolated','version':spec},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);x=response_json(raw)['strategy'];sid=x['id'];vid=x['versions'][0]['id'];path=root+'/'+sid
         updated=copy.deepcopy(spec);pipe=json.loads(updated['parameters']['pipeline']);pipe['stages'][0]['group']['filters'][0]['right']['value']='99';updated['parameters']['pipeline']=json.dumps(pipe)
         code,_,raw=self.request('POST',path+'/versions',principal=p,body={'name':'context retention isolated','version':updated,'expected_revision':1},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);vid2=next(v['id'] for v in response_json(raw)['strategy']['versions'] if v['version_number']==2)
