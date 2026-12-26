@@ -485,13 +485,17 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         from test_strategy_lab_native_import import legacy_setup
         from test_quant_import import source_fixture
         from app.strategy_lab.quant_spec import QUANT_RULE,QUANT_ENGINE_VERSION,QUANT_PARAMETERS
-        from app.strategy_lab.persistence import content_digest,canonical_json
+        from app.strategy_lab.persistence import content_digest
+        def has_raw_bars(value):
+            if isinstance(value,dict):return 'bars' in value or any(has_raw_bars(v) for v in value.values())
+            if isinstance(value,list):return any(has_raw_bars(v) for v in value)
+            return False
         p=self.principal();root='/api/v1/me/strategies';v,raw=legacy_setup()
         code,_,body=self.request('POST',root,principal=p,body={'name':'Native legacy fixture','version':{'rule':v.rule.value,'engine_version':v.engine_version,'parameters':dict(v.parameters)}},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,body);row=response_json(body)['strategy'];sid=row['id'];vid=row['versions'][0]['id'];path=root+'/'+sid;body={'version_id':vid,'dataset':raw}
         self.assertEqual(self.request('POST',path+'/import-validate',principal=self.principal(1),body=body)[0],404)
         code,_,result=self.request('POST',path+'/import-validate',principal=p,body=body);self.assertEqual(code,200,result);d=response_json(result);self.assertTrue(d['valid']);self.assertFalse(d['persisted']);self.assertEqual(response_json(self.request('GET',path+'/runs',principal=p)[2])['items'],[])
         key={'Idempotency-Key':str(uuid4())};bt={'version_id':vid,**d['backtest_input']};bad=copy.deepcopy(bt);bad['manifest']['rights_to_use_and_store_results']=False;self.assertEqual(self.request('POST',path+'/backtests',principal=p,body=bad,headers=key)[0],400)
-        code,_,result=self.request('POST',path+'/backtests',principal=p,body=bt,headers=key);self.assertEqual(code,201,result);run=response_json(result)['run'];self.assertEqual(run['manifest']['manifest_digest_schema'],'legacy-guided-manifest-v1');self.assertEqual(run['provenance']['legacy_scope']['symbol'],'TEST');self.assertEqual(run['result']['manifest_hash'],run['manifest']['manifest_hash']);self.assertEqual(run['manifest']['dataset_coverage'],d['dataset_manifest']['dataset_coverage']);self.assertNotIn('"bars":',canonical_json(run));self.assertEqual(self.request('POST',path+'/backtests',principal=p,body=bt,headers=key)[0],200)
+        code,_,result=self.request('POST',path+'/backtests',principal=p,body=bt,headers=key);self.assertEqual(code,201,result);run=response_json(result)['run'];self.assertEqual(run['manifest']['manifest_digest_schema'],'legacy-guided-manifest-v1');self.assertEqual(run['provenance']['legacy_scope']['symbol'],'TEST');self.assertEqual(run['result']['manifest_hash'],run['manifest']['manifest_hash']);self.assertEqual(run['manifest']['dataset_coverage'],d['dataset_manifest']['dataset_coverage']);self.assertFalse(has_raw_bars(run));self.assertEqual(self.request('POST',path+'/backtests',principal=p,body=bt,headers=key)[0],200)
         code,_,body=self.request('POST',root,principal=p,body={'name':'Native quant preflight fixture','version':{'rule':QUANT_RULE,'engine_version':QUANT_ENGINE_VERSION,'parameters':dict(QUANT_PARAMETERS)}},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,body);q=response_json(body)['strategy'];qid=q['id'];qvid=q['versions'][0]['id'];qp=root+'/'+qid
         _,_,data,_=source_fixture();req={'version_id':qvid,'dataset':data};preflight={**req,'quantity_units_asserted':True,'bar_volume_unit':'quantity'};self.assertEqual(self.request('POST',qp+'/quant-import-validate',principal=p,body=preflight)[0],409)
         self.assertEqual(self.request('POST',qp+'/promotions',principal=p,body={'expected_revision':1,'version_id':qvid,'reason':'explicit quant fixture activate'})[0],200)
