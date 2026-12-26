@@ -55,7 +55,7 @@ from app.database import (
     record_strategy_run as save_strategy_run,
     runtime_database_ready as probe_runtime_database_ready,
     resolve_session_owner,
-    get_derived_research_record, reserve_research_holdout, record_derived_research, list_derived_research,
+    get_derived_research_record, reserve_research_holdout, record_derived_research, list_derived_research, dispose_derived_research, load_context_records,
 )
 from app.cursor import MAX_CURSOR_LENGTH, CursorKeyUnavailable, InvalidCursor, decode_account_cursor, decode_strategy_cursor, decode_strategy_run_cursor, encode_account_cursor, encode_strategy_cursor, encode_strategy_run_cursor
 
@@ -1412,6 +1412,38 @@ def _verified_research_record(record,strategy_id,record_id):
         if record['id']!=str(record_id) or record['strategy_id']!=str(strategy_id) or summary['strategy_id']!=str(strategy_id) or record['version_id']!=summary['version_id'] or record['version_hash']!=summary['version_hash'] or record['source_kind']!=summary['source_kind'] or not validate_shape(summary,SHAPES[kind]) or content_digest(summary)!=record['summary_digest'] or content_digest(summary['scope'])!=summary['scope_digest'] or (kind=='offline_model' and content_digest(summary['selection_settings'])!=summary['scope']['settings_digest']):raise ValueError('record integrity')
     except (ValueError,TypeError,KeyError,AttributeError):raise StoreUnavailable from None
     return record
+
+@api.post('/api/v1/me/strategies/{strategy_id}/research-history/{record_id}/disposition',include_in_schema=False)
+def research_disposition_route(strategy_id:UUID,record_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.advanced_contract import _timestamp
+    try:
+        if set(body)!={'expected_revision','action','expires_at','confirmed'} or type(body['expected_revision']) is not int or not 0<=body['expected_revision']<=33 or body['confirmed'] is not True or body['action'] not in ('hide','expire_at') or (body['action']=='hide')!=(body['expires_at'] is None):raise ValueError('disposition')
+        expiry=None if body['expires_at'] is None else _timestamp(body['expires_at'])
+        result=dispose_derived_research(principal,strategy_id,record_id,body['expected_revision'],body['action'],expiry)
+        return JSONResponse(content={'retention':result},headers={'Cache-Control':'no-store'})
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,OverflowError):return _store_error(request,StoreInvalidInput())
+
+@api.post('/api/v1/me/strategies/{strategy_id}/context-ranking',include_in_schema=False)
+def context_history_rank_route(strategy_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from datetime import datetime,timezone
+    from app.strategy_lab.context_history_rank import rank_request,rank_history
+    from app.strategy_lab.persistence import _check_json_input_size
+    from app.strategy_lab.core import Rule
+    try:
+        _check_json_input_size(body)
+        ids,scope,source,ctx,cut,minimum,windows=rank_request(body,datetime.now(timezone.utc))
+        versions={}
+        for vid in ids:
+            v=_capital_version(principal,strategy_id,UUID(vid))
+            if v.rule is not Rule.FILTER_PIPELINE_V2:raise ValueError('advanced versions required')
+            versions[vid]=v.content_hash
+        records=load_context_records(principal,strategy_id,scope,source,cut)
+        for r in records:_verified_research_record(r,strategy_id,UUID(r['id']))
+        result=rank_history(records,versions,scope,source,ctx,cut,minimum,windows)
+        return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,OverflowError,ArithmeticError):return _store_error(request,StoreInvalidInput())
 
 @api.post('/api/v1/me/strategies/{strategy_id}/research-history',include_in_schema=False)
 def record_research_history_route(strategy_id:UUID,body:dict[str,Any],request:Request,idempotency_key:str=Header(...,alias='Idempotency-Key',min_length=16,max_length=128),principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:

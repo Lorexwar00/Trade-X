@@ -71,6 +71,8 @@ _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.reserve_my_research_holdout(bytea,uuid,uuid,uuid,text,bigint,uuid,text,text,text,text,text[],numeric,numeric,boolean)",
     "trade_x.record_my_derived_research(bytea,uuid,uuid,uuid,text,bigint,uuid,text,text,text,text,jsonb,boolean)",
     "trade_x.list_my_derived_research(bytea,uuid,uuid)",
+    "trade_x.dispose_my_derived_research(bytea,uuid,uuid,uuid,bigint,text,timestamptz,boolean)",
+    "trade_x.list_my_context_rank_records(bytea,uuid,uuid,text,text,timestamptz)",
 )
 
 
@@ -694,3 +696,15 @@ def list_derived_research(principal,strategy_id):
     row=_run_one('SELECT trade_x.list_my_derived_research(%s,%s,%s) AS history',(principal.session_hash,principal.owner_id,strategy_id))
     if type(row) is not dict or type(row.get('history')) is not dict:raise StoreUnavailable
     return row['history']
+
+
+def dispose_derived_research(principal,strategy_id,record_id,revision,action,expiry):
+    row=_run_one('SELECT trade_x.dispose_my_derived_research(%s,%s,%s,%s,%s,%s,%s,true) AS retention',(principal.session_hash,principal.owner_id,strategy_id,record_id,revision,action,expiry))
+    if type(row) is not dict or type(row.get('retention')) is not dict:raise StoreUnavailable
+    return row['retention']
+
+
+def load_context_records(principal,strategy_id,scope,source,cutoff):
+    row=_run_one('SELECT trade_x.list_my_context_rank_records(%s,%s,%s,%s,%s,%s) AS records',(principal.session_hash,principal.owner_id,strategy_id,scope,source,cutoff))
+    if type(row) is not dict or type(row.get('records')) is not list:raise StoreUnavailable
+    return row['records']

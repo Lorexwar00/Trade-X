@@ -94,6 +94,10 @@ def verify(payload):
         assert all(r[2]['raw_retained'] is False and r[2]['as_observed'] is False and r[2]['promotion_performed'] is False for r in records)
         assert records[2][3] is not None and records[2][2]['model']['model_digest']
         assert conn.execute('SELECT count(*) FROM trade_x.derived_research_record WHERE owner_id=%s',(b,)).fetchone()[0]==0
+        assert conn.execute('SELECT strategy_id,revision,action,confirmed FROM trade_x.derived_research_disposition WHERE owner_id=%s',(a,)).fetchall()==[(advanced2,1,'hide',True)]
+        assert conn.execute('SELECT count(*) FROM trade_x.derived_research_disposition WHERE owner_id=%s',(b,)).fetchone()[0]==0
+        assert conn.execute('SELECT count(*) FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s',(advanced2,a)).fetchone()[0]==2
+        assert conn.execute('SELECT active_version_id FROM trade_x.strategy WHERE id=%s AND owner_id=%s',(advanced2,a)).fetchone()[0]==conn.execute('SELECT id FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s AND version_number=1',(advanced2,a)).fetchone()[0]
         assert conn.execute('SELECT count(*) FROM trade_x.user_watchlist_revision WHERE owner_id=%s',(a,)).fetchone()[0]==1
         assert conn.execute('SELECT count(*) FROM trade_x.user_watchlist_revision WHERE owner_id=%s',(b,)).fetchone()[0]==0
         assert conn.execute("SELECT count(*) FROM trade_x.auth_session WHERE owner_id=%s AND revoked_at IS NOT NULL",(a,)).fetchone()[0]==1

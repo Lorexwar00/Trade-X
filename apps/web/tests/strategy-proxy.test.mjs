@@ -361,3 +361,24 @@ test('derived research history exact private paths and write idempotency',async(
  assert.equal((await proxyStrategyRequest(request(detail,{method:'POST',headers:csrfHeaders,body}),detail,settings,expectNoSend)).status,404);
  assert.equal((await proxyStrategyRequest(request(parts,{method:'DELETE',headers:csrfHeaders}),parts,settings,expectNoSend)).status,405);
 });
+
+
+test('logical disposition and contextual ranking exact guarded paths',async()=>{
+ for(const parts of [['strategies',uuid,'context-ranking'],['strategies',uuid,'research-history',uuid,'disposition']]){
+  const body='{}';const res=await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body}),parts,settings,async(url,up)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));assert.equal(up.headers.get('idempotency-key'),null);return json(200);});assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+  assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'x-csrf-token':'wrong'},body}),parts,settings,expectNoSend)).status,403);
+  assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body,query:'?owner_id='+uuid}),parts,settings,expectNoSend)).status,400);
+  assert.equal((await proxyStrategyRequest(request(parts),parts,settings,expectNoSend)).status,404);
+ }
+});
+
+test('logical retention timer rearms beyond native timer cap and retires each deadline',async()=>{
+ const {watchRetentionDeadlines,MAX_TIMER_DELAY}=await import('../app/strategy-lab/retention-expiry.ts');
+ let now=0,id=0;const work=new Map(),expired=[],clock={now:()=>now,schedule:(cb,d)=>{assert.ok(d>=1&&d<=MAX_TIMER_DELAY);work.set(++id,{cb,at:now+d});return id;},cancel:h=>work.delete(h)};
+ function advance(t){while(work.size){const [key,x]=[...work].sort((a,b)=>a[1].at-b[1].at)[0];if(x.at>t)break;now=x.at;work.delete(key);x.cb();}now=t;}
+ const stop=watchRetentionDeadlines([{id:'long',at:MAX_TIMER_DELAY*2+10},{id:'early',at:MAX_TIMER_DELAY+5},{id:'early',at:MAX_TIMER_DELAY+20},{id:'late',at:MAX_TIMER_DELAY*2+100}],ids=>expired.push(...ids),clock);
+ advance(MAX_TIMER_DELAY);assert.deepEqual(expired,[]);assert.equal(work.size,1,'must rearm before actual expiry');
+ advance(MAX_TIMER_DELAY+5);assert.deepEqual(expired,['early']);assert.equal(work.size,1);
+ advance(MAX_TIMER_DELAY*2+9);assert.deepEqual(expired,['early']);advance(MAX_TIMER_DELAY*2+10);assert.deepEqual(expired,['early','long']);assert.equal(work.size,1);
+ stop();advance(MAX_TIMER_DELAY*2+100);assert.deepEqual(expired,['early','long']);assert.equal(work.size,0);
+});

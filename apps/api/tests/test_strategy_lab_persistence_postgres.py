@@ -81,6 +81,7 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
             with cls.psycopg.connect(ADMIN_DSN) as connection:
                 connection.execute("SET LOCAL session_replication_role = 'replica'")
                 for table in (
+                    "derived_research_disposition",
                     "derived_research_record",
                     "research_holdout_registration",
                     "user_watchlist_revision",
@@ -477,6 +478,43 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=ANY(%s::uuid[])',([sid,sid2],)).fetchone()[0],0)
         with self.psycopg.connect(API_DSN) as conn:
             with self.assertRaises(self.psycopg.errors.InsufficientPrivilege):conn.execute('SELECT * FROM trade_x.derived_research_record').fetchall()
+
+    def test_context_prior_history_and_logical_disposition_real_postgres(self):
+        from test_strategy_lab_research_study import study_input
+        from test_strategy_lab_portfolio_simulation import policy
+        from app.strategy_lab.persistence import result_payload,content_digest
+        a,dataset,cfg=study_input();spec={'rule':a.version.rule.value,'engine_version':a.version.engine_version,'parameters':dict(a.version.parameters)};root='/api/v1/me/strategies';p=self.principal()
+        code,_,raw=self.request('POST',root,principal=p,body={'name':'context retention isolated','version':spec},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);x=response_json(raw)['strategy'];sid=x['id'];vid=x['versions'][0]['id'];path=root+'/'+sid
+        updated=copy.deepcopy(spec);pipe=json.loads(updated['parameters']['pipeline']);pipe['stages'][0]['group']['filters'][0]['right']['value']='99';updated['parameters']['pipeline']=json.dumps(pipe)
+        code,_,raw=self.request('POST',path+'/versions',principal=p,body={'name':'context retention isolated','version':updated,'expected_revision':1},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);vid2=next(v['id'] for v in response_json(raw)['strategy']['versions'] if v['version_number']==2)
+        body={'kind':'chronological_study','expected_revision':2,'rights_to_store_derived':True,'input':{'version_ids':[vid,vid2],'dataset':dataset,'leg_policy':result_payload(a.policy),'portfolio_policy':result_payload(policy()),'config':cfg}};h={'Idempotency-Key':str(uuid4())}
+        code,_,raw=self.request('POST',path+'/research-history',principal=p,body=body,headers=h);self.assertEqual(code,201,raw);r=response_json(raw)['record'];url=path+'/research-history/'+r['id'];disp=url+'/disposition';s=r['summary'];self.assertEqual(r['retention']['revision'],0);self.assertEqual(r['retention']['state'],'visible')
+        rank={'version_ids':[vid,vid2],'scope_digest':s['scope_digest'],'source_kind':s['source_kind'],'context':s['context_rows'][0]['context'],'decision_at':datetime.now(timezone.utc).isoformat(),'min_closed_cycles':1,'min_matched_windows':2}
+        code,_,raw=self.request('POST',path+'/context-ranking',principal=p,body=rank);self.assertEqual(code,200,raw);out=response_json(raw);self.assertEqual(out['status'],'prior_context_diagnostic',raw);self.assertEqual(len(out['matched_windows']),2);self.assertFalse(out['oos_used']);self.assertFalse(out['promotion_performed'])
+        self.assertEqual(self.request('POST',path+'/context-ranking',principal=self.principal(1),body=rank)[0],404)
+        past={**rank,'decision_at':r['recorded_at']};code,_,raw=self.request('POST',path+'/context-ranking',principal=p,body=past);self.assertEqual(code,200,raw);self.assertIsNone(response_json(raw)['suggested_version_id'])
+        future=(datetime.now(timezone.utc)+timedelta(days=2)).isoformat();shorter=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat();expiry={'action':'expire_at','expected_revision':0,'expires_at':future,'confirmed':True}
+        self.assertEqual(self.request('POST',disp,principal=p,body={**expiry,'confirmed':False})[0],400);self.assertEqual(self.request('POST',disp,principal=p,csrf_verified=False,body=expiry)[0],503);self.assertEqual(self.request('POST',disp,principal=self.principal(1),body=expiry)[0],404)
+        self.assertEqual(self.request('POST',disp,principal=p,body=expiry)[0],200)
+        self.assertEqual(self.request('POST',disp,principal=p,body=expiry)[0],412);self.assertEqual(self.request('POST',disp,principal=p,body={**expiry,'expected_revision':1})[0],400)
+        self.assertEqual(self.request('POST',disp,principal=p,body={**expiry,'expected_revision':1,'expires_at':shorter})[0],200)
+        code,_,raw=self.request('GET',url,principal=p);self.assertEqual(code,200,raw);changed=response_json(raw)['record'];self.assertEqual(changed['summary_digest'],r['summary_digest']);self.assertEqual(changed['summary'],r['summary']);self.assertEqual(changed['retention']['revision'],2)
+        hide={'action':'hide','expires_at':None,'expected_revision':2,'confirmed':True};code,_,raw=self.request('POST',disp,principal=p,body=hide);self.assertEqual(code,200,raw);self.assertEqual(response_json(raw)['retention']['state'],'hidden');self.assertFalse(response_json(raw)['retention']['physical_erasure_verified'])
+        self.assertEqual(self.request('GET',url,principal=p)[0],404);self.assertEqual(self.request('POST',path+'/research-history',principal=p,body=body,headers=h)[0],404);self.assertEqual(self.request('POST',disp,principal=p,body=hide)[0],404)
+        out=response_json(self.request('GET',path+'/research-history',principal=p)[2]);self.assertEqual(out['records'],[]);self.assertEqual(out['hidden_or_expired_count'],1);self.assertEqual(out['incomplete_registered_attempts'],[])
+        code,_,raw=self.request('POST',path+'/context-ranking',principal=p,body=rank);self.assertEqual(code,200,raw);self.assertIsNone(response_json(raw)['suggested_version_id'])
+        # The previous holdout remains registered, even if hidden. A new explicit
+        # attempt may be recorded and counts the overlap; not a replay resurrection.
+        code,_,raw=self.request('POST',path+'/research-history',principal=p,body=body,headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);r2=response_json(raw)['record'];self.assertEqual(r2['registered_holdout']['overlap_count'],1)
+        d2=path+'/research-history/'+r2['id']+'/disposition';soon=(datetime.now(timezone.utc)+timedelta(seconds=1)).isoformat();self.assertEqual(self.request('POST',d2,principal=p,body={**expiry,'expires_at':soon})[0],200)
+        with self.psycopg.connect(ADMIN_DSN) as conn:
+            conn.execute('SELECT pg_sleep(1.05)');self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.derived_research_record WHERE strategy_id=%s',(sid,)).fetchone()[0],2);self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.research_holdout_registration WHERE strategy_id=%s',(sid,)).fetchone()[0],2);self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.derived_research_disposition WHERE strategy_id=%s',(sid,)).fetchone()[0],4)
+        self.assertEqual(self.request('GET',path+'/research-history/'+r2['id'],principal=p)[0],404);self.assertEqual(self.request('POST',d2,principal=p,body={**expiry,'expected_revision':1})[0],404)
+        self.assertEqual(response_json(self.request('GET',path+'/research-history',principal=p)[2])['hidden_or_expired_count'],2)
+        with self.psycopg.connect(API_DSN) as conn:
+            with self.assertRaises(self.psycopg.errors.InsufficientPrivilege):conn.execute('SELECT * FROM trade_x.derived_research_disposition').fetchall()
+        with self.psycopg.connect(API_DSN) as conn:
+            with self.assertRaises(self.psycopg.errors.InsufficientPrivilege):conn.execute('SELECT trade_x.derived_visibility(%s,%s)',(p.owner_id,UUID(r['id']))).fetchone()
 
     def test_derived_model_real_postgres_no_auto_promotion_and_explicit_retention(self):
         from test_strategy_lab_adaptive_model import SETTINGS

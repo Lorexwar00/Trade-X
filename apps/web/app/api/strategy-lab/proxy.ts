@@ -117,7 +117,7 @@ function origin(raw: string | undefined, upstream: boolean): URL | null {
 }
 
 function routePolicy(method: string, segments: readonly string[]): RoutePolicy | null {
-  if (segments[0] !== 'strategies' || segments.length > 4) return null;
+  if (segments[0] !== 'strategies' || segments.length > 5) return null;
   if (segments.length === 1) {
     if (method === 'GET') return {query: 'cursor', idempotency: false};
     if (method === 'POST') return {query: 'none', idempotency: true};
@@ -132,11 +132,12 @@ function routePolicy(method: string, segments: readonly string[]): RoutePolicy |
     if (method === 'GET' && action === 'versions') return {query: 'version', idempotency: false};
     if (method === 'GET' && action === 'runs') return {query: 'cursor', idempotency: false};
     if (method === 'GET' && ['quant-status','research-history'].includes(action)) return {query:'none',idempotency:false};
-    if (method === 'POST' && ['market-preview','import-validate','archive','rename','capital-preview','research-preview','adaptive-preview'].includes(action)) return {query:'none',idempotency:false};
+    if (method === 'POST' && ['market-preview','import-validate','archive','rename','capital-preview','research-preview','adaptive-preview','context-ranking'].includes(action)) return {query:'none',idempotency:false};
     if (method === 'POST' && ['versions','promotions','backtests','capital-backtest','quant-fixture','quant-import','quant-provider-import','research-history'].includes(action)) {
       return {query: 'none', idempotency: action !== 'promotions'};
     }
   }
+  if (segments.length === 5 && method === 'POST' && segments[2] === 'research-history' && UUID.test(segments[3]) && segments[4] === 'disposition') return {query:'none',idempotency:false};
   if (segments.length === 4 && method === 'GET' && ['versions', 'runs','research-history'].includes(segments[2]) && UUID.test(segments[3])) {
     return {query: 'none', idempotency: false};
   }
