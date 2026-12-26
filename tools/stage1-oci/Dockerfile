@@ -22,7 +22,12 @@ ENV NEXT_TELEMETRY_DISABLED=1 PYTHONDONTWRITEBYTECODE=1
 COPY --from=pydeps /opt/tx/venv /opt/tx/venv
 COPY --from=webbuild /usr/local/bin/node /usr/local/bin/node
 COPY --from=webbuild /usr/local/lib/node_modules/pnpm /usr/local/lib/node_modules/pnpm
-RUN ln -s /usr/local/lib/node_modules/pnpm/bin/pnpm.cjs /usr/local/bin/pnpm && node --version && test "$(pnpm --version)" = 11.25.0
+RUN test ! -e /usr/local/bin/pnpm && test ! -L /usr/local/bin/pnpm \
+ && test -r /usr/local/lib/node_modules/pnpm/bin/pnpm.mjs \
+ && printf '%s\n' '#!/bin/sh' 'exec /usr/local/bin/node /usr/local/lib/node_modules/pnpm/bin/pnpm.mjs "$@"' > /usr/local/bin/pnpm \
+ && chmod 0755 /usr/local/bin/pnpm \
+ && node --version \
+ && test "$(pnpm --version)" = 11.25.0
 COPY --from=webbuild /opt/tx/web-old /opt/tx/web-old
 COPY --from=webbuild /opt/tx/web-new /opt/tx/web-new
 COPY sources/api-old/ /opt/tx/api-old/
