@@ -483,7 +483,8 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         from app.strategy_lab.quant_spec import QUANT_RULE,QUANT_PARAMETERS,QUANT_ENGINE_VERSION
         from app.strategy_lab.persistence import content_digest
         root='/api/v1/me/strategies';p=self.principal();code,_,raw=self.request('POST',root,principal=p,body={'name':'derived model fixture','version':{'rule':QUANT_RULE,'parameters':QUANT_PARAMETERS,'engine_version':QUANT_ENGINE_VERSION}},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);r=response_json(raw)['strategy'];sid=r['id'];vid=r['versions'][0]['id'];path=root+'/'+sid;input={'version_id':vid,'dataset':None,'settings':SETTINGS};payload={'kind':'offline_model','expected_revision':2,'rights_to_store_derived':True,'input':input};h={'Idempotency-Key':str(uuid4())}
-        self.assertEqual(self.request('POST',path+'/research-history',principal=p,body=payload,headers=h)[0],409)
+        self.assertEqual(self.request('POST',path+'/research-history',principal=p,body=payload,headers=h)[0],412)
+        self.assertEqual(self.request('POST',path+'/research-history',principal=p,body={**payload,'expected_revision':1},headers=h)[0],409)
         self.assertEqual(self.request('POST',path+'/promotions',principal=p,body={'expected_revision':1,'version_id':vid,'reason':'derived model fixture'})[0],200)
         code,_,raw=self.request('POST',path+'/research-history',principal=p,body=payload,headers=h);self.assertEqual(code,201,raw);rec=response_json(raw)['record'];self.assertEqual(rec['summary_digest'],content_digest(rec['summary']));model=rec['summary']['model'];self.assertEqual(model['model_digest'],content_digest({k:v for k,v in model.items() if k!='model_digest'}));self.assertTrue(rec['summary']['oos_opened']);self.assertFalse(rec['summary']['promotion_performed']);self.assertEqual(rec['kind'],'offline_model')
         with self.psycopg.connect(ADMIN_DSN) as conn:
