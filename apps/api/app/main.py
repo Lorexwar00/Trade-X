@@ -32,6 +32,7 @@ from app.database import (
     StoreNotFound,
     StorePayloadTooLarge,
     StoreRevisionConflict,
+    StoreResearchRegistrationConflict,
     StoreUnauthenticated,
     StoreUnavailable,
     get_profile as load_profile,
@@ -54,6 +55,7 @@ from app.database import (
     record_strategy_run as save_strategy_run,
     runtime_database_ready as probe_runtime_database_ready,
     resolve_session_owner,
+    get_derived_research_record, reserve_research_holdout, record_derived_research, list_derived_research,
 )
 from app.cursor import MAX_CURSOR_LENGTH, CursorKeyUnavailable, InvalidCursor, decode_account_cursor, decode_strategy_cursor, decode_strategy_run_cursor, encode_account_cursor, encode_strategy_cursor, encode_strategy_run_cursor
 
@@ -239,6 +241,8 @@ def _store_error(request: Request, exc: Exception) -> JSONResponse:
         return _error(401, "unauthenticated", "È richiesta una sessione valida.", request_id)
     if isinstance(exc, StoreNotFound):
         return _error(404, "not_found", "Risorsa non disponibile.", request_id)
+    if isinstance(exc, StoreResearchRegistrationConflict):
+        return _error(409, "research_attempt_registered", "OOS già registrato senza report: controlla lo storico e avvia un nuovo tentativo esplicito, non un reinvio. Il riuso registrato sarà conteggiato.",request_id)
     if isinstance(exc, StoreRevisionConflict):
         return _error(412, "revision_conflict", "La risorsa è stata aggiornata.", request_id)
     if isinstance(exc, StorePayloadTooLarge):
@@ -610,7 +614,7 @@ def source_registry_route(principal:AuthenticatedPrincipal=Depends(require_princ
     from app.strategy_lab.markets import MARKETS,INSTRUMENTS
     from app.strategy_lab.source_rights import source_policy_status
     from app.strategy_lab.provider_preview import provider_status
-    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'adaptive_model':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
+    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'adaptive_model':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'derived_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'max_owner_registrations':128,'raw_retained':False,'provider_verified':False,'real_inference_enabled':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
           'instruments':[{'instrument_id':x.instrument_id,'mic':x.mic,'symbol':x.symbol,'currency':x.currency,'tick_size':str(x.tick_size),'lot_size':str(x.lot_size),'synthetic':True} for x in INSTRUMENTS.values()]}
     return JSONResponse(content=data,headers={'Cache-Control':'no-store'})
 
@@ -1164,27 +1168,38 @@ def portfolio_preview_route(body:dict[str,Any],request:Request,principal:Authent
     return JSONResponse(content={'manifest':manifest,'result':result,'provenance':provenance,'persisted':False},headers={'Cache-Control':'no-store'})
 
 
-@api.post('/api/v1/me/strategies/{strategy_id}/research-preview',include_in_schema=False)
-def research_preview_route(strategy_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+class ResearchBusy(Exception):pass
+class ResearchInactive(Exception):pass
+class ResearchReplay(Exception):
+    def __init__(self,record):self.record=record
+
+def _chronological_research(principal,strategy_id,body,register=None):
     from time import monotonic
-    from app.strategy_lab.research_study import research_study,StudyCancelled
+    from app.strategy_lab.research_study import research_study
     from app.strategy_lab.advanced_contract import _timestamp
     from app.strategy_lab.persistence import _check_json_input_size
-    rid=getattr(request.state,'request_id','unavailable')
+    _check_json_input_size(body)
+    if set(body)!={'version_ids','dataset','leg_policy','portfolio_policy','config'} or type(body['version_ids']) is not list or not 1<=len(body['version_ids'])<=8 or any(type(x) is not str for x in body['version_ids']):raise ValueError('explicit bounded immutable version list required')
+    ids=[UUID(x) for x in body['version_ids']]
+    if len(set(ids))!=len(ids):raise ValueError('duplicate immutable version')
+    if body['dataset'] is not None and (type(body['dataset']) is not dict or _timestamp(body['dataset']['requested_end'])>datetime.now(timezone.utc)):raise ValueError('historical caller window required')
+    if not _QUANT_FIXTURE_GATE.acquire(blocking=False):raise ResearchBusy
     try:
-        _check_json_input_size(body)
-        if set(body)!={'version_ids','dataset','leg_policy','portfolio_policy','config'} or type(body['version_ids']) is not list or not 1<=len(body['version_ids'])<=8 or any(type(x) is not str for x in body['version_ids']):raise ValueError('explicit bounded immutable version list required')
-        ids=[UUID(x) for x in body['version_ids']]
-        if len(set(ids))!=len(ids):raise ValueError('duplicate immutable version')
-        if body['dataset'] is not None and (type(body['dataset']) is not dict or _timestamp(body['dataset']['requested_end'])>datetime.now(timezone.utc)):raise ValueError('historical caller window required')
-        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una ricerca è già in corso.',rid)
-        try:
-            _capital_preview_strategy(principal,strategy_id)
-            versions=[_capital_version(principal,strategy_id,vid) for vid in ids]
-            deadline=monotonic()+20
-            result=research_study(versions,body['dataset'],body['leg_policy'],body['portfolio_policy'],body['config'],cancelled=lambda:monotonic()>=deadline)
-        finally:_QUANT_FIXTURE_GATE.release()
+        _capital_preview_strategy(principal,strategy_id)
+        versions=[_capital_version(principal,strategy_id,vid) for vid in ids]
+        deadline=monotonic()+20;source='synthetic' if body['dataset'] is None else 'caller_declared_retrospective'
+        kwargs={} if register is None else {'register_holdout':register(versions[0],source)}
+        result=research_study(versions,body['dataset'],body['leg_policy'],body['portfolio_policy'],body['config'],cancelled=lambda:monotonic()>=deadline,**kwargs)
+        return versions[0],source,result
+    finally:_QUANT_FIXTURE_GATE.release()
+
+@api.post('/api/v1/me/strategies/{strategy_id}/research-preview',include_in_schema=False)
+def research_preview_route(strategy_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.research_study import StudyCancelled
+    rid=getattr(request.state,'request_id','unavailable')
+    try:_,_,result=_chronological_research(principal,strategy_id,body)
     except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except ResearchBusy:return _error(429,'research_busy','Una ricerca è già in corso.',rid)
     except StudyCancelled:return _error(408,'research_cancelled','Limite temporale della ricerca raggiunto; riduci finestre o candidati. Nessun risultato salvato.',rid)
     except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Studio non valido: controlla versioni comparabili, fonte/diritti, calendario, finestre, costi e limiti.',rid)
     return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
@@ -1326,35 +1341,105 @@ def quant_strategy_status_route(strategy_id: UUID,request:Request,
     except (KeyError,TypeError,ValueError):return _store_error(request,StoreUnavailable())
 
 
-@api.post('/api/v1/me/strategies/{strategy_id}/adaptive-preview',include_in_schema=False)
-def adaptive_model_preview_route(strategy_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+def _adaptive_research(principal,strategy_id,body,register=None):
     from app.strategy_lab.adaptive_model import offline_study,parse_settings
     from app.strategy_lab.quant_spec import parse_quant_spec
     from app.strategy_lab.quant_fixture import make_server_fixture
     from app.strategy_lab.quant_import import parse_retrospective_import,_ns
     from app.strategy_lab.persistence import _check_json_input_size
-    rid=getattr(request.state,'request_id','unavailable')
+    _check_json_input_size(body,maximum_bytes=1_000_000)
+    if set(body)!={'version_id','dataset','settings'} or type(body['version_id']) is not str or (body['dataset'] is not None and type(body['dataset']) is not dict):raise ValueError('exact offline model request required')
+    selected=UUID(body['version_id']);parse_settings(body['settings'])
+    strategy=_load_strategy_active_only(principal,strategy_id)
+    if strategy is None:raise StoreNotFound
+    if strategy.get('archived_at') is not None:raise StoreArchived
+    version=_active_quant_version(strategy,selected)
+    if version is None:raise ResearchInactive
+    config,policy=parse_quant_spec(version.version_id,dict(version.parameters))
+    if not _QUANT_FIXTURE_GATE.acquire(blocking=False):raise ResearchBusy
     try:
-        _check_json_input_size(body,maximum_bytes=1_000_000)
-        if set(body)!={'version_id','dataset','settings'} or type(body['version_id']) is not str or (body['dataset'] is not None and type(body['dataset']) is not dict):raise ValueError('exact offline model request required')
-        selected=UUID(body['version_id']);parse_settings(body['settings'])
-        strategy=_load_strategy_active_only(principal,strategy_id)
-        if strategy is None:return _strategy_not_found(request)
-        if strategy.get('archived_at') is not None:raise StoreArchived
-        version=_active_quant_version(strategy,selected)
-        if version is None:return _error(409,'inactive_quant_version','Seleziona la versione quantitativa attiva per lo studio offline.',rid)
-        config,policy=parse_quant_spec(version.version_id,dict(version.parameters))
-        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una simulazione è già in corso.',rid)
-        try:
-            if body['dataset'] is None:fixture,cutoff=make_server_fixture(config,policy)
-            else:
-                fixture=parse_retrospective_import(body['dataset'],config,policy)
-                cutoff=min(fixture.retrieved_ns,_ns(body['dataset']['evaluation_end'],'evaluation_end')-1)
-            result=offline_study(version,fixture,cutoff,body['settings'])
-        finally:_QUANT_FIXTURE_GATE.release()
+        if body['dataset'] is None:fixture,cutoff=make_server_fixture(config,policy)
+        else:
+            fixture=parse_retrospective_import(body['dataset'],config,policy)
+            cutoff=min(fixture.retrieved_ns,_ns(body['dataset']['evaluation_end'],'evaluation_end')-1)
+        source='synthetic' if body['dataset'] is None else 'caller_declared_retrospective'
+        kwargs={} if register is None else {'register_holdout':register(version,source)}
+        result=offline_study(version,fixture,cutoff,body['settings'],**kwargs)
+        return version,source,result
+    finally:_QUANT_FIXTURE_GATE.release()
+
+@api.post('/api/v1/me/strategies/{strategy_id}/adaptive-preview',include_in_schema=False)
+def adaptive_model_preview_route(strategy_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    rid=getattr(request.state,'request_id','unavailable')
+    try:_,_,result=_adaptive_research(principal,strategy_id,body)
     except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except ResearchInactive:return _error(409,'inactive_quant_version','Seleziona la versione quantitativa attiva per lo studio offline.',rid)
+    except ResearchBusy:return _error(429,'research_busy','Una simulazione è già in corso.',rid)
     except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Studio modello non valido: controlla versione, diritti dati, cronologia, finestre e limiti.',rid)
     return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
+
+@api.get('/api/v1/me/strategies/{strategy_id}/research-history',include_in_schema=False)
+def research_history_route(strategy_id:UUID,request:Request,principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
+    try:result=list_derived_research(principal,strategy_id)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
+
+@api.get('/api/v1/me/strategies/{strategy_id}/research-history/{record_id}',include_in_schema=False)
+def research_history_detail_route(strategy_id:UUID,record_id:UUID,request:Request,principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
+    try:
+        result=get_derived_research_record(principal,strategy_id,record_id)
+        if result is not None:_verified_research_record(result,strategy_id,record_id)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    if result is None:return _strategy_not_found(request)
+    return JSONResponse(content={'record':result},headers={'Cache-Control':'no-store'})
+
+def _verified_research_record(record,strategy_id,record_id):
+    from app.strategy_lab.persistence import content_digest
+    from app.strategy_lab.research_history import SHAPES,validate_shape
+    try:
+        summary=record['summary'];kind=record['kind']
+        if record['id']!=str(record_id) or record['strategy_id']!=str(strategy_id) or summary['strategy_id']!=str(strategy_id) or record['version_id']!=summary['version_id'] or record['version_hash']!=summary['version_hash'] or record['source_kind']!=summary['source_kind'] or not validate_shape(summary,SHAPES[kind]) or content_digest(summary)!=record['summary_digest'] or content_digest(summary['scope'])!=summary['scope_digest'] or (kind=='offline_model' and content_digest(summary['selection_settings'])!=summary['scope']['settings_digest']):raise ValueError('record integrity')
+    except (ValueError,TypeError,KeyError,AttributeError):raise StoreUnavailable from None
+    return record
+
+@api.post('/api/v1/me/strategies/{strategy_id}/research-history',include_in_schema=False)
+def record_research_history_route(strategy_id:UUID,body:dict[str,Any],request:Request,idempotency_key:str=Header(...,alias='Idempotency-Key',min_length=16,max_length=128),principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.research_history import KINDS,ns,symbols_for,summarize
+    from app.strategy_lab.research_study import StudyCancelled
+    from app.strategy_lab.persistence import _check_json_input_size,content_digest
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        _check_json_input_size(body)
+        if set(body)!={'kind','expected_revision','rights_to_store_derived','input'} or body['kind'] not in KINDS or type(body['expected_revision']) is not int or body['expected_revision']<1 or body['rights_to_store_derived'] is not True or type(body['input']) is not dict:raise ValueError('explicit derived retention authority required')
+        kind=body['kind'];revision=body['expected_revision'];record_id=uuid5(strategy_id,'derived-research:'+idempotency_key);request_hash=content_digest({'strategy_id':str(strategy_id),'body':body})
+        prior=get_derived_research_record(principal,strategy_id,record_id,request_hash)
+        if prior is not None:return JSONResponse(content={'record':_verified_research_record(prior,strategy_id,record_id),'replayed':True},headers={'Cache-Control':'no-store'})
+        current=load_strategy_detail(principal,strategy_id)
+        if current is None:raise StoreNotFound
+        if current.get('archived_at') is not None:raise StoreArchived
+        if type(current.get('revision')) is not int:raise StoreUnavailable
+        if current['revision']!=revision:raise StoreRevisionConflict
+        def register(version,source):
+            def holdout(digest,start,end):
+                registration=reserve_research_holdout(principal,strategy_id,version,revision,record_id,request_hash,digest,kind,source,symbols_for(version,kind),ns(start),ns(end))
+                if registration.get('finalized') is True:
+                    existing=get_derived_research_record(principal,strategy_id,record_id,request_hash)
+                    if existing is None:raise StoreUnavailable
+                    raise ResearchReplay(_verified_research_record(existing,strategy_id,record_id))
+            return holdout
+        compute=_chronological_research if kind=='chronological_study' else _adaptive_research
+        version,source,result=compute(principal,strategy_id,body['input'],register=register)
+        summary=summarize(version,kind,source,result)
+        stored=record_derived_research(principal,strategy_id,version,revision,record_id,request_hash,kind,source,content_digest(summary),summary)
+        _verified_research_record(stored,strategy_id,record_id)
+        if stored.get('summary_digest')!=content_digest(summary):raise StoreRevisionConflict
+        return JSONResponse(status_code=201,content={'record':stored,'replayed':False},headers={'Cache-Control':'no-store'})
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except ResearchReplay as exc:return JSONResponse(content={'record':exc.record,'replayed':True},headers={'Cache-Control':'no-store'})
+    except ResearchInactive:return _error(409,'inactive_quant_version','Seleziona la versione quantitativa attiva per lo studio offline.',rid)
+    except ResearchBusy:return _error(429,'research_busy','Una ricerca è già in corso.',rid)
+    except StudyCancelled:return _error(408,'research_cancelled','Limite ricerca raggiunto. Controlla lo storico: una registrazione OOS precedente potrebbe essere presente senza report.',rid)
+    except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Studio o diritti di conservazione non validi; nessun dato raw salvato. Verifica eventuale registrazione OOS.',rid)
 
 
 @api.post("/api/v1/me/strategies/{strategy_id}/quant-fixture",include_in_schema=False)

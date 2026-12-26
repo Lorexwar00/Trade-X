@@ -131,13 +131,13 @@ function routePolicy(method: string, segments: readonly string[]): RoutePolicy |
     const action = segments[2];
     if (method === 'GET' && action === 'versions') return {query: 'version', idempotency: false};
     if (method === 'GET' && action === 'runs') return {query: 'cursor', idempotency: false};
-    if (method === 'GET' && action === 'quant-status') return {query:'none',idempotency:false};
+    if (method === 'GET' && ['quant-status','research-history'].includes(action)) return {query:'none',idempotency:false};
     if (method === 'POST' && ['market-preview','import-validate','archive','rename','capital-preview','research-preview','adaptive-preview'].includes(action)) return {query:'none',idempotency:false};
-    if (method === 'POST' && ['versions','promotions','backtests','capital-backtest','quant-fixture','quant-import','quant-provider-import'].includes(action)) {
+    if (method === 'POST' && ['versions','promotions','backtests','capital-backtest','quant-fixture','quant-import','quant-provider-import','research-history'].includes(action)) {
       return {query: 'none', idempotency: action !== 'promotions'};
     }
   }
-  if (segments.length === 4 && method === 'GET' && ['versions', 'runs'].includes(segments[2]) && UUID.test(segments[3])) {
+  if (segments.length === 4 && method === 'GET' && ['versions', 'runs','research-history'].includes(segments[2]) && UUID.test(segments[3])) {
     return {query: 'none', idempotency: false};
   }
   return null;

@@ -31,6 +31,10 @@ class StoreRevisionConflict(Exception):
     pass
 
 
+class StoreResearchRegistrationConflict(StoreRevisionConflict):
+    pass
+
+
 class StoreArchived(Exception):
     pass
 
@@ -63,6 +67,10 @@ _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.rename_my_strategy(bytea,uuid,uuid,bigint,text)",
     "trade_x.list_my_watchlist_revisions(bytea,uuid)",
     "trade_x.set_my_watchlist_member(bytea,uuid,text,text,text,text,text,text,timestamptz,bigint,boolean,boolean,boolean)",
+    "trade_x.get_my_derived_research_record(bytea,uuid,uuid,uuid,text)",
+    "trade_x.reserve_my_research_holdout(bytea,uuid,uuid,uuid,text,bigint,uuid,text,text,text,text,text[],numeric,numeric,boolean)",
+    "trade_x.record_my_derived_research(bytea,uuid,uuid,uuid,text,bigint,uuid,text,text,text,text,jsonb,boolean)",
+    "trade_x.list_my_derived_research(bytea,uuid,uuid)",
 )
 
 
@@ -97,6 +105,8 @@ def _run_one(sql: str, params: tuple[Any, ...]) -> dict[str, Any] | None:
             raise StoreNotFound from None
         if sqlstate == "22023":
             raise StoreInvalidInput from None
+        if sqlstate == "TX003":
+            raise StoreResearchRegistrationConflict from None
         if sqlstate == "TX002":
             raise StoreArchived from None
         if sqlstate == "TX001":
@@ -662,3 +672,25 @@ def acknowledge_forward_alert(principal:AuthenticatedPrincipal,alert_id:UUID)->b
     row=_run_one('SELECT trade_x.ack_my_forward_alert(%s,%s,%s) AS acknowledged',(principal.session_hash,principal.owner_id,alert_id))
     if type(row) is not dict or type(row.get('acknowledged')) is not bool:raise StoreUnavailable
     return row['acknowledged']
+
+
+def get_derived_research_record(principal,strategy_id,record_id,request_hash=None):
+    row=_run_one('SELECT trade_x.get_my_derived_research_record(%s,%s,%s,%s,%s) AS record',(principal.session_hash,principal.owner_id,strategy_id,record_id,request_hash))
+    if type(row) is not dict or 'record' not in row or (row['record'] is not None and type(row['record']) is not dict):raise StoreUnavailable
+    return row['record']
+
+def reserve_research_holdout(principal,strategy_id,version,revision,record_id,request_hash,selection_digest,kind,source,symbols,start,end):
+    row=_run_one('SELECT trade_x.reserve_my_research_holdout(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) AS registration',(principal.session_hash,principal.owner_id,strategy_id,UUID(version.version_id),version.content_hash,revision,record_id,request_hash,selection_digest,kind,source,symbols,start,end,True))
+    if type(row) is not dict or type(row.get('registration')) is not dict:raise StoreUnavailable
+    return row['registration']
+
+def record_derived_research(principal,strategy_id,version,revision,record_id,request_hash,kind,source,summary_digest,summary):
+    from psycopg.types.json import Jsonb
+    row=_run_one('SELECT trade_x.record_my_derived_research(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) AS record',(principal.session_hash,principal.owner_id,strategy_id,UUID(version.version_id),version.content_hash,revision,record_id,request_hash,kind,source,summary_digest,Jsonb(summary),True))
+    if type(row) is not dict or type(row.get('record')) is not dict:raise StoreUnavailable
+    return row['record']
+
+def list_derived_research(principal,strategy_id):
+    row=_run_one('SELECT trade_x.list_my_derived_research(%s,%s,%s) AS history',(principal.session_hash,principal.owner_id,strategy_id))
+    if type(row) is not dict or type(row.get('history')) is not dict:raise StoreUnavailable
+    return row['history']

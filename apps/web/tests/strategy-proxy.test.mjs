@@ -349,3 +349,15 @@ test('G09 offline adaptive preview is exact owner-scoped CSRF non-persisting POS
 test('G10 rename is an exact owner CSRF guarded write, no automatic idempotent retry',async()=>{
  const parts=['strategies',uuid,'rename'];assert.equal((await proxyStrategyRequest(request(parts),parts,settings,expectNoSend)).status,404);const res=await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body:JSON.stringify({name:'metadata',expected_revision:3})}),parts,settings,async(url,up)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));assert.equal(up.headers.get('idempotency-key'),null);return json(200,{}, {strategy:{revision:4}});});assert.equal(res.status,200);assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,[generationHeader]:'B'.repeat(43)},body:'{}'}),parts,settings,expectNoSend)).status,409);assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'x-csrf-token':'wrong'},body:'{}'}),parts,settings,expectNoSend)).status,403);
 });
+
+test('derived research history exact private paths and write idempotency',async()=>{
+ const parts=['strategies',uuid,'research-history'],detail=[...parts,uuid],body=JSON.stringify({kind:'offline_model',rights_to_store_derived:true});
+ for(const p of [parts,detail]){
+  const r=await proxyStrategyRequest(request(p),p,settings,async(url,init)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+p.join('/'));assert.equal(init.method,'GET');return json(200);});assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');
+ }
+ assert.equal((await proxyStrategyRequest(request(parts,{query:'?owner_id='+uuid}),parts,settings,expectNoSend)).status,400);
+ assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'idempotency-key':'short'},body}),parts,settings,expectNoSend)).status,400);
+ const saved=await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body}),parts,settings,async(url,init)=>{assert.equal(init.headers.get('idempotency-key'),idem);assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));return json(201);});assert.equal(saved.status,201);
+ assert.equal((await proxyStrategyRequest(request(detail,{method:'POST',headers:csrfHeaders,body}),detail,settings,expectNoSend)).status,404);
+ assert.equal((await proxyStrategyRequest(request(parts,{method:'DELETE',headers:csrfHeaders}),parts,settings,expectNoSend)).status,405);
+});

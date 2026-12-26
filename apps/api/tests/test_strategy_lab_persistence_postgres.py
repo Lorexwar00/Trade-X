@@ -11,7 +11,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID,uuid4
 
 from app.auth_boundary import AuthenticatedPrincipal
 from app.main import app
@@ -81,6 +81,8 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
             with cls.psycopg.connect(ADMIN_DSN) as connection:
                 connection.execute("SET LOCAL session_replication_role = 'replica'")
                 for table in (
+                    "derived_research_record",
+                    "research_holdout_registration",
                     "user_watchlist_revision",
                     "user_watchlist_state",
                     "strategy_run",
@@ -417,6 +419,76 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],0)
             self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0],1)
         self.assertEqual(self.request('POST',path+'/archive',principal=p,body={'expected_revision':2,'archived':True})[0],200);self.assertEqual(self.request('POST',path+'/adaptive-preview',principal=p,body=body)[0],409)
+
+    def test_derived_history_real_postgres_pre_oos_overlap_idempotency_owner_and_archive(self):
+        from test_strategy_lab_research_study import study_input,grid
+        from test_strategy_lab_portfolio_simulation import policy
+        from app.strategy_lab.persistence import result_payload,content_digest,canonical_json
+        a,dataset,cfg=study_input(optimizer=grid());spec={'rule':a.version.rule.value,'engine_version':a.version.engine_version,'parameters':dict(a.version.parameters)};root='/api/v1/me/strategies';p=self.principal()
+        def make(name):
+            code,_,raw=self.request('POST',root,principal=p,body={'name':name,'version':spec},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);x=response_json(raw)['strategy'];return x['id'],x['versions'][0]['id']
+        sid,vid=make('derived history A');sid2,vid2=make('derived history B');path=root+'/'+sid;path2=root+'/'+sid2
+        payload={'kind':'chronological_study','expected_revision':1,'rights_to_store_derived':True,'input':{'version_ids':[vid],'dataset':dataset,'leg_policy':result_payload(a.policy),'portfolio_policy':result_payload(policy()),'config':cfg}};h={'Idempotency-Key':str(uuid4())}
+        self.assertEqual(self.request('POST',path+'/research-preview',principal=p,body=payload['input'])[0],200)
+        self.assertEqual(self.request('POST',path+'/research-history',principal=p,body={**payload,'rights_to_store_derived':False},headers=h)[0],400)
+        self.assertEqual(self.request('POST',path+'/research-history',principal=p,csrf_verified=False,body=payload,headers=h)[0],503)
+        self.assertEqual(self.request('POST',path+'/research-history',principal=self.principal(1),body=payload,headers=h)[0],404)
+        self.assertEqual(response_json(self.request('GET',path+'/research-history',principal=p)[2])['records'],[])
+        code,headers,raw=self.request('POST',path+'/research-history',principal=p,body=payload,headers=h);self.assertEqual(code,201,raw);self.assertEqual(headers['cache-control'],'no-store');r=response_json(raw)['record'];self.assertEqual(r['summary_digest'],content_digest(r['summary']));self.assertTrue(r['summary']['oos_opened']);self.assertEqual(r['registered_holdout']['overlap_count'],0);self.assertLessEqual(datetime.fromisoformat(r['registered_holdout']['registered_at']),datetime.fromisoformat(r['recorded_at']));self.assertEqual(r['summary']['lifetime_holdout_freshness'],'not_verified');self.assertNotIn('"bars":',canonical_json(r));self.assertNotIn('"quotes":',canonical_json(r));self.assertNotIn('"oos_ledger":',canonical_json(r))
+        self.assertEqual(self.request('GET',path+'/research-history/'+r['id'],principal=self.principal(1))[0],404)
+        code,_,raw=self.request('GET',path+'/research-history/'+r['id'],principal=p);self.assertEqual(code,200,raw);self.assertEqual(response_json(raw)['record'],r)
+        code,_,raw=self.request('POST',path+'/research-history',principal=p,body=payload,headers=h);self.assertEqual(code,200,raw);self.assertTrue(response_json(raw)['replayed']);self.assertEqual(response_json(raw)['record'],r)
+        self.assertEqual(self.request('POST',path+'/research-history',principal=p,body={**payload,'expected_revision':2},headers=h)[0],412)
+        p2={**payload,'input':{**payload['input'],'version_ids':[vid2]}};code,_,raw=self.request('POST',path2+'/research-history',principal=p,body=p2,headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);self.assertEqual(response_json(raw)['record']['registered_holdout']['overlap_count'],1)
+        # Actual low-privilege EXECUTE with valid session but invalid nested
+        # report/rights/digest/scope or reused unfinished registration is denied.
+        from psycopg.types.json import Jsonb
+        from app.strategy_lab.research_history import ns
+        pending=uuid4();digest='a'*64;doc=r['summary'];reg=r['registered_holdout']
+        def reserve(identifier,symbols=None):
+            with self.psycopg.connect(API_DSN) as conn:
+                return conn.execute('SELECT trade_x.reserve_my_research_holdout(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(p.session_hash,p.owner_id,UUID(sid),UUID(vid),r['version_hash'],1,identifier,digest,doc['selection_digest'],'chronological_study',doc['source_kind'],symbols or doc['symbols'],int(reg['start_ns']),int(reg['end_ns']),True)).fetchone()[0]
+        self.assertEqual(reserve(pending)['overlap_count'],2)
+        with self.assertRaises(self.psycopg.Error) as duplicate:reserve(pending)
+        self.assertEqual(duplicate.exception.sqlstate,'TX003')
+        with self.assertRaises(self.psycopg.Error) as wrong_symbols:reserve(uuid4(),['WRONG'])
+        self.assertEqual(wrong_symbols.exception.sqlstate,'22023')
+        newer=uuid4();self.assertEqual(reserve(newer)['overlap_count'],3)
+        def record(summary,summary_hash=None,rights=True):
+            with self.psycopg.connect(API_DSN) as conn:
+                return conn.execute('SELECT trade_x.record_my_derived_research(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(p.session_hash,p.owner_id,UUID(sid),UUID(vid),r['version_hash'],1,pending,digest,'chronological_study',doc['source_kind'],summary_hash or content_digest(summary),Jsonb(summary),rights)).fetchone()[0]
+        for mutate in (lambda x:x['scope'].update(bars=[{'price':'100'}]),lambda x:x['oos_metrics'].update(win_rate_pct=True),lambda x:x.update(calendar_verified=True),lambda x:x.update(lifetime_holdout_freshness='verified'),lambda x:x.update(symbols=['WRONG']),lambda x:x['scope'].update(leg_policy_digest='0'*64)):
+            bad=copy.deepcopy(doc);mutate(bad)
+            with self.assertRaises(self.psycopg.Error) as denied:record(bad)
+            self.assertEqual(denied.exception.sqlstate,'22023')
+        for bad_hash,rights in (('0'*64,True),(None,False)):
+            with self.assertRaises(self.psycopg.Error) as denied:record(doc,bad_hash,rights)
+            self.assertEqual(denied.exception.sqlstate,'22023')
+        bad=copy.deepcopy(doc);bad['oos_window']['end_exclusive']=(datetime.fromisoformat(bad['oos_window']['end_exclusive'])+timedelta(seconds=1)).isoformat();bad['oos_metrics']['window']=bad['oos_window']
+        with self.assertRaises(self.psycopg.Error) as denied:record(bad)
+        self.assertEqual(denied.exception.sqlstate,'40001')
+        listed=response_json(self.request('GET',path+'/research-history',principal=p)[2]);self.assertEqual(len(listed['incomplete_registered_attempts']),2);self.assertEqual(len(listed['records']),1)
+        self.assertEqual(self.request('POST',path+'/archive',principal=p,body={'expected_revision':1,'archived':True})[0],200)
+        self.assertEqual(self.request('POST',path+'/research-history',principal=p,body=payload,headers=h)[0],200)
+        self.assertEqual(self.request('POST',path+'/research-history',principal=p,body=payload,headers={'Idempotency-Key':str(uuid4())})[0],409)
+        with self.psycopg.connect(ADMIN_DSN) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.derived_research_record WHERE strategy_id=ANY(%s::uuid[])',([sid,sid2],)).fetchone()[0],2)
+            self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.research_holdout_registration WHERE strategy_id=ANY(%s::uuid[])',([sid,sid2],)).fetchone()[0],4)
+            self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=ANY(%s::uuid[])',([sid,sid2],)).fetchone()[0],0)
+        with self.psycopg.connect(API_DSN) as conn:
+            with self.assertRaises(self.psycopg.errors.InsufficientPrivilege):conn.execute('SELECT * FROM trade_x.derived_research_record').fetchall()
+
+    def test_derived_model_real_postgres_no_auto_promotion_and_explicit_retention(self):
+        from test_strategy_lab_adaptive_model import SETTINGS
+        from app.strategy_lab.quant_spec import QUANT_RULE,QUANT_PARAMETERS,QUANT_ENGINE_VERSION
+        from app.strategy_lab.persistence import content_digest
+        root='/api/v1/me/strategies';p=self.principal();code,_,raw=self.request('POST',root,principal=p,body={'name':'derived model fixture','version':{'rule':QUANT_RULE,'parameters':QUANT_PARAMETERS,'engine_version':QUANT_ENGINE_VERSION}},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);r=response_json(raw)['strategy'];sid=r['id'];vid=r['versions'][0]['id'];path=root+'/'+sid;input={'version_id':vid,'dataset':None,'settings':SETTINGS};payload={'kind':'offline_model','expected_revision':2,'rights_to_store_derived':True,'input':input};h={'Idempotency-Key':str(uuid4())}
+        self.assertEqual(self.request('POST',path+'/research-history',principal=p,body=payload,headers=h)[0],409)
+        self.assertEqual(self.request('POST',path+'/promotions',principal=p,body={'expected_revision':1,'version_id':vid,'reason':'derived model fixture'})[0],200)
+        code,_,raw=self.request('POST',path+'/research-history',principal=p,body=payload,headers=h);self.assertEqual(code,201,raw);rec=response_json(raw)['record'];self.assertEqual(rec['summary_digest'],content_digest(rec['summary']));model=rec['summary']['model'];self.assertEqual(model['model_digest'],content_digest({k:v for k,v in model.items() if k!='model_digest'}));self.assertTrue(rec['summary']['oos_opened']);self.assertFalse(rec['summary']['promotion_performed']);self.assertEqual(rec['kind'],'offline_model')
+        with self.psycopg.connect(ADMIN_DSN) as conn:
+            self.assertEqual(conn.execute('SELECT revision,active_version_id FROM trade_x.strategy WHERE id=%s',(sid,)).fetchone(),(2,__import__('uuid').UUID(vid)))
+            self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s',(sid,)).fetchone()[0],0)
 
     def test_generated_coverage_roundtrip_real_postgres(self):
         # Actual G02 dry-run -> append-only historical run on the disposable

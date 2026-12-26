@@ -170,7 +170,7 @@ def contextual_ranking(observations,key,cutoff,minimum):
     ranked=sorted((r for r in matrix if r['context_score'] is not None),key=lambda x:(-x['context_score'],x['candidate_id']))
     return {'as_of':cutoff,'context':key,'matrix':matrix,'candidate_id':ranked[0]['candidate_id'] if ranked else None,'status':'prior_context_diagnostic' if ranked else 'INCONCLUSIVE','regime_available':key['regime']!='unknown','context_policy':'UTC month and declared session open hour; five strictly preceding eligible closes: trend >+0.5%/<-0.5%, otherwise range; no live regime claim','not_active_version_change':True}
 
-def _study(versions,dataset,leg_raw,portfolio_raw,config,cancelled):
+def _study(versions,dataset,leg_raw,portfolio_raw,config,cancelled,register_holdout):
     if cancelled():raise StudyCancelled()
     d=_shape(config,{'requested_start','requested_end','split','optimizer','seed','bootstrap_block','bootstrap_reps','ablation'}|({'diagnostics'} if type(config) is dict and 'diagnostics' in config else set()),'study settings');diag=parse_diagnostics(d['diagnostics']) if 'diagnostics' in d else None;seed=integer(d['seed'],0,2**32-1);block=integer(d['bootstrap_block'],1,8);reps=integer(d['bootstrap_reps'],100,2000)
     choices,opt=candidates(versions,d['optimizer'],seed);base=versions[0];spec,_=parse_version_parameters(dict(base.parameters));lp=parse_leg_policy(leg_raw);policy=parse_portfolio_policy(portfolio_raw)
@@ -234,6 +234,8 @@ def _study(versions,dataset,leg_raw,portfolio_raw,config,cancelled):
     selection_seal=result_payload(seal);selection_digest=content_digest(selection_seal)
     result_oos=None;oos_ledger=None;funn=None;stress=[];perturbations=[];ablation=None;boot=None;params=None;diagnostics_oos=None
     if chosen is not None:
+        if cancelled():raise StudyCancelled()
+        if register_holdout is not None:register_holdout(selection_digest,oos.starts,oos.ends)
         # Phase B: one selected baseline OOS. Diagnostics are declared before
         # evaluation; no selection/change of candidate after opening holdout.
         result_oos,_raw=one(chosen,oos);oos_ledger={k:_raw[k] for k in ('fills','ledger','signals','assumptions')};p,_=parse_version_parameters(dict(chosen.parameters));funn=funnel(p,clipped(e,oos),oos)
@@ -285,6 +287,6 @@ def _study(versions,dataset,leg_raw,portfolio_raw,config,cancelled):
     if len(canonical_json(out).encode('utf-8'))>MAX_RESULT:raise ValueError('study response budget exceeded; reduce folds/candidates')
     return out
 
-def research_study(versions,dataset,leg_raw,portfolio_raw,config,*,cancelled=lambda:False):
+def research_study(versions,dataset,leg_raw,portfolio_raw,config,*,cancelled=lambda:False,register_holdout=None):
     if type(versions) not in (tuple,list) or not 1<=len(versions)<=MAX_CANDIDATES or any(type(v) is not StrategyVersion or v.rule is not Rule.FILTER_PIPELINE_V2 for v in versions):raise ValueError('bounded immutable advanced versions required')
-    with localcontext(_decimal_context()):return _study(versions,dataset,leg_raw,portfolio_raw,config,cancelled)
+    with localcontext(_decimal_context()):return _study(versions,dataset,leg_raw,portfolio_raw,config,cancelled,register_holdout)

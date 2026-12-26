@@ -143,7 +143,7 @@ def _model(config,train,settings,version,source,train_cut):
 
 def _numeric_model(doc):return {**doc,**{k:D(doc[k]) for k in ('slope_scaled','intercept','base_threshold','adaptive_threshold')}}
 
-def offline_study(version:StrategyVersion,fixture,as_of_ns:int,settings_raw):
+def offline_study(version:StrategyVersion,fixture,as_of_ns:int,settings_raw,*,register_holdout=None):
     if type(version) is not StrategyVersion or version.rule is not Rule.QUANT_L1_RESIDUAL or version.engine_version!='quant-research-v1' or fixture.config.version_id!=version.version_id or fixture.config.mode is not EvidenceMode.RETROSPECTIVE:raise ValueError('exact immutable quantitative retrospective version required')
     from app.strategy_lab.quant_spec import parse_quant_spec
     expected,policy=parse_quant_spec(version.version_id,dict(version.parameters))
@@ -177,6 +177,7 @@ def offline_study(version:StrategyVersion,fixture,as_of_ns:int,settings_raw):
             seal={'scope':scope,'train_digest':t.evidence_digest,'train_report_digest':content_digest(result['train']),'model_digest':None if model is None else model['model_digest'],'validation_report_digest':None if validation is None else content_digest(validation),'selected':selected,'selection_reason':'validation_gate_pass' if selected else 'development_gate_inconclusive'}
             result['selection_seal']=result_payload(seal);result['selection_digest']=content_digest(result['selection_seal'])
             if selected:
+                if register_holdout is not None:register_holdout(result['selection_digest'],first_oos,end_oos)
                 result['oos_opened']=True
                 report=assess_phase(collect_phase(fixture,oos,end_oos,settings,source),_numeric_model(model),stats,settings.min_oos,settings);result['oos']=report;result['reasons']=list(report['reasons']);result['status']='diagnostic_pass' if report['status']=='diagnostic_pass' else 'INCONCLUSIVE'
                 if result['status']=='diagnostic_pass' and settings.context is not None:result['context_suggestion']={'context':settings.context,'candidate_threshold':model['adaptive_threshold'],'model_digest':model['model_digest'],'manual_review_only':True,'interpretation':'One prior-only selectivity step, not a profit forecast or recommendation to trade.'}
