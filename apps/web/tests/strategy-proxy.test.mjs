@@ -458,3 +458,27 @@ test('typed research CSV metadata retains exact revisions, rights and identity-b
  const fence=(await import('../app/strategy-lab/capital-preview-state.ts')).capitalPreviewFence(),old=fence.capture();fence.invalidate();assert.equal(old(),false);assert.equal(fence.capture()(),true);assert.throws(()=>prepareScannerPackage(u,false,[row,row],['advanced'],true));assert.throws(()=>prepareScannerPackage(u,false,[row],['other'],true));assert.throws(()=>prepareScannerPackage(u,false,[{...row,instrument_id:'unknown'}],['advanced'],true));
  const q={...version,rule:'quant_l1_residual_v1'};const snapshot={versionId:q.version_id,versionHash:q.content_hash,sourceSnapshotSha256:'b'.repeat(64),dataset:{rights_to_store:true,bars:[]}};assert.equal(guidedQuantUsable(snapshot,q),true);assert.equal(guidedQuantUsable({...snapshot,versionHash:'0'.repeat(64)},q),false);assert.equal(guidedQuantUsable({...snapshot,dataset:{rights_to_store:false}},q),false);assert.equal(guidedQuantUsable(null,q),false);
 });
+
+test('owner run retention proxy is exact write-gated and logical TTL remains monotone',async()=>{
+ const sibling=['strategies',uuid,'runs-visible'],metadata=['strategies',uuid,'runs',uuid,'retention'],disposition=['strategies',uuid,'runs',uuid,'disposition'];
+ for(const [parts,q] of [[sibling,'?limit=1'],[metadata,'']]){
+  assert.equal((await proxyStrategyRequest(request(parts,{query:q}),parts,settings,async(url,up)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/')+q);assert.equal(up.method,'GET');return json();})).status,200);
+  assert.equal((await proxyStrategyRequest(request(parts,{query:'?owner_id=other'}),parts,settings,expectNoSend)).status,400);
+  assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body:'{}'}),parts,settings,expectNoSend)).status,404);
+ }
+ assert.equal((await proxyStrategyRequest(request(disposition,{method:'POST',body:'{}'}),disposition,settings,expectNoSend)).status,403);
+ assert.equal((await proxyStrategyRequest(request(disposition,{method:'POST',headers:csrfHeaders,body:'{}'}),disposition,settings,async(url,up)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+disposition.join('/'));assert.equal(up.headers.get('idempotency-key'),null);return json();})).status,200);
+ assert.equal((await proxyStrategyRequest(request(disposition),disposition,settings,expectNoSend)).status,404);
+ const {isTemporaryPreviewPath}=await import('../app/strategy-lab/session-gate.ts');assert.equal(isTemporaryPreviewPath('/api/strategy-lab/'+disposition.join('/')),false,'disposition remains guarded as a write');
+ const {readRunRetention,runVisible,canShortenRun,runDispositionRequest}=await import('../app/strategy-lab/run-retention-model.ts');
+ const now=Date.parse('2026-03-01T00:00:00Z'),future='2026-03-03T00:00:00Z',shorter='2026-03-02T00:00:00Z';
+ const initial={revision:0,state:'visible',expires_at:null,managed:true,read_only_reason:null,physical_erasure_verified:false};
+ assert.deepEqual(readRunRetention(initial),initial);assert.equal(runVisible(initial,now),true);
+ const chosen=readRunRetention({...initial,revision:1,expires_at:future});
+ assert.equal(canShortenRun(chosen,shorter,now),true);assert.equal(canShortenRun(chosen,future,now),false);assert.equal(canShortenRun(chosen,'2026-03-04T00:00:00Z',now),false);
+ assert.equal(runVisible(chosen,Date.parse(future)),false);assert.throws(()=>runDispositionRequest(chosen,'hide','',true,Date.parse(future)));
+ assert.deepEqual(runDispositionRequest(chosen,'expire_at',shorter,true,now),{expected_revision:1,action:'expire_at',expires_at:new Date(shorter).toISOString(),confirmed:true});
+ assert.throws(()=>runDispositionRequest(chosen,'hide','',false,now));assert.throws(()=>runDispositionRequest(chosen,'expire_at',future,true,now));
+ const forwarded=readRunRetention({...initial,managed:false,read_only_reason:'forward_or_checkpoint_read_only'});assert.throws(()=>runDispositionRequest(forwarded,'hide','',true,now));
+ assert.throws(()=>readRunRetention({...initial,physical_erasure_verified:true}));assert.throws(()=>readRunRetention({...initial,managed:false}));assert.throws(()=>readRunRetention({...initial,state:'expired'}));
+});

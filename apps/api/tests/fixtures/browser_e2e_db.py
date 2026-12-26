@@ -96,6 +96,16 @@ def verify(payload):
         assert len(quant_manual)==1
         from app.strategy_lab.persistence import content_digest
         assert content_digest(quant_manual[0][1]['source_snapshot'])==quant_manual[0][0]['source_snapshot_sha256']
+        hidden=UUID(payload['hidden_quant'])
+        exact=conn.execute('SELECT request_hash,manifest,result FROM trade_x.strategy_run WHERE id=%s AND owner_id=%s AND strategy_id=%s',(hidden,a,quant)).fetchone()
+        assert exact[0]==payload['hidden_quant_request_hash'] and exact[1]['source_snapshot_sha256']==payload['hidden_quant_snapshot_sha']
+        assert content_digest(exact[2]['source_snapshot'])==payload['hidden_quant_snapshot_sha']
+        disposition=conn.execute('SELECT revision,action,expires_at,confirmed FROM trade_x.strategy_run_disposition WHERE owner_id=%s AND strategy_id=%s AND run_id=%s ORDER BY revision',(a,quant,hidden)).fetchall()
+        assert len(disposition)==3 and [(x[0],x[1],x[3]) for x in disposition]==[(1,'expire_at',True),(2,'expire_at',True),(3,'hide',True)]
+        assert disposition[1][2]<disposition[0][2] and disposition[2][2] is None
+        assert conn.execute('SELECT count(*) FROM trade_x.strategy_run_disposition WHERE owner_id=%s',(a,)).fetchone()[0]==3
+        assert conn.execute('SELECT count(*) FROM trade_x.strategy_run_disposition WHERE owner_id=%s',(b,)).fetchone()[0]==0
+
         records=conn.execute('SELECT kind,strategy_id,summary,holdout_id FROM trade_x.derived_research_record WHERE owner_id=%s ORDER BY kind',(a,)).fetchall()
         assert len(records)==3 and all(r[0:2]==('chronological_study',advanced2) for r in records[:2]) and records[2][0:2]==('offline_model',quant)
         assert all(r[2]['raw_retained'] is False and r[2]['as_observed'] is False and r[2]['promotion_performed'] is False for r in records)

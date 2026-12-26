@@ -88,6 +88,7 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
                     "research_holdout_registration",
                     "user_watchlist_revision",
                     "user_watchlist_state",
+                    "strategy_run_disposition",
                     "strategy_run",
                     "strategy_promotion_audit",
                     "strategy_version",
@@ -316,6 +317,83 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         status,_,raw=self.request('GET',path+'/versions/'+vid,principal=self.principal());self.assertEqual(response_json(raw)['version']['content_hash'],original_hash)
         status,_,raw=self.request('POST',path+'/backtests',principal=self.principal(),body=test_body,headers={'Idempotency-Key':str(uuid4())});self.assertEqual(status,201,raw)
 
+    def test_backtest_run_disposition_real_postgres_immutable_replay_owner_paging(self):
+        from test_strategy_lab_filter_pipeline_bridge import version_input
+        from test_strategy_lab_data_contracts import payload
+        import time
+        p=self.principal();other=self.principal(1);root='/api/v1/me/strategies'
+        code,_,raw=self.request('POST',root,principal=p,body={'name':'Run visibility PG fixture','version':version_input()},headers={'Idempotency-Key':str(uuid4())})
+        self.assertEqual(code,201,raw);strategy=response_json(raw)['strategy'];sid=strategy['id'];vid=strategy['versions'][0]['id'];path=root+'/'+sid
+        code,_,raw=self.request('POST',path+'/import-validate',principal=p,body={'version_id':vid,'dataset':payload()});self.assertEqual(code,200,raw)
+        body={'version_id':vid,**response_json(raw)['backtest_input']}
+        keys=[str(uuid4()) for _ in range(4)];ids=[];original={}
+        for key in keys:
+            code,_,raw=self.request('POST',path+'/backtests',principal=p,body=body,headers={'Idempotency-Key':key});self.assertEqual(code,201,raw);rid=response_json(raw)['run']['run_id'];ids.append(rid)
+            code,_,raw=self.request('GET',path+'/runs/'+rid,principal=p);self.assertEqual(code,200,raw);original[rid]=response_json(raw)['run']
+        oldest,hidden,expiring,newest=ids;url=path+'/runs/'+hidden;disp=url+'/disposition'
+        # Exact sibling page adds only retention; legacy summary/detail shape preserved.
+        code,_,raw=self.request('GET',path+'/runs',principal=p);self.assertEqual(code,200,raw);legacy=response_json(raw)
+        code,_,raw=self.request('GET',path+'/runs-visible',principal=p);self.assertEqual(code,200,raw);native=response_json(raw)
+        self.assertEqual([{k:v for k,v in x.items() if k!='retention'} for x in native['items']],legacy['items'])
+        self.assertTrue(all(x['retention']=={'revision':0,'state':'visible','expires_at':None,'managed':True,'read_only_reason':None,'physical_erasure_verified':False} for x in native['items']))
+        self.assertEqual(self.request('GET',path+'/runs-visible',principal=other)[0],404)
+        self.assertEqual(self.request('GET',url+'/retention',principal=other)[0],404)
+        self.assertEqual(self.request('GET',url+'/retention')[0],401)
+        future=(datetime.now(UTC)+timedelta(days=2)).isoformat();shorter=(datetime.now(UTC)+timedelta(days=1)).isoformat()
+        expiry={'expected_revision':0,'action':'expire_at','expires_at':future,'confirmed':True}
+        for patch in ({'confirmed':False},{'expected_revision':False},{'expires_at':'infinity'},{'extra':True}):
+            self.assertEqual(self.request('POST',disp,principal=p,body={**expiry,**patch})[0],400)
+        self.assertEqual(self.request('POST',disp,principal=p,csrf_verified=False,body=expiry)[0],503)
+        self.assertEqual(self.request('POST',disp,principal=other,body=expiry)[0],404)
+        code,_,raw=self.request('POST',disp,principal=p,body=expiry);self.assertEqual(code,200,raw);self.assertEqual(response_json(raw)['retention']['revision'],1)
+        self.assertEqual(self.request('POST',disp,principal=p,body=expiry)[0],412)
+        self.assertEqual(self.request('POST',disp,principal=p,body={**expiry,'expected_revision':1})[0],400)
+        self.assertEqual(self.request('POST',disp,principal=p,body={**expiry,'expected_revision':1,'expires_at':shorter})[0],200)
+        # Re-read exact immutable hash/payload and exact replay before disposition.
+        self.assertEqual(response_json(self.request('GET',url,principal=p)[2])['run'],original[hidden])
+        code,_,raw=self.request('POST',path+'/backtests',principal=p,body=body,headers={'Idempotency-Key':keys[1]});self.assertEqual(code,200,raw);self.assertEqual(response_json(raw)['run']['run_id'],hidden)
+        hide={'expected_revision':2,'action':'hide','expires_at':None,'confirmed':True}
+        code,_,raw=self.request('POST',disp,principal=p,body=hide);self.assertEqual(code,200,raw);self.assertEqual(response_json(raw)['retention']['state'],'hidden')
+        for leaf in ('','/retention'):self.assertEqual(self.request('GET',url+leaf,principal=p)[0],404)
+        self.assertEqual(self.request('POST',disp,principal=p,body=hide)[0],404)
+        self.assertEqual(self.request('POST',path+'/backtests',principal=p,body=body,headers={'Idempotency-Key':keys[1]})[0],404)
+        changed=copy.deepcopy(body);changed['manifest']['source_description']='other caller description'
+        self.assertEqual(self.request('POST',path+'/backtests',principal=p,body=changed,headers={'Idempotency-Key':keys[1]})[0],404)
+        # Real elapsed TTL on another run, no sleep based on wallclock assumption
+        # beyond waiting until the server-stored bounded expiry.
+        soon=datetime.now(UTC)+timedelta(seconds=1)
+        code,_,raw=self.request('POST',path+'/runs/'+expiring+'/disposition',principal=p,body={**expiry,'expires_at':soon.isoformat()});self.assertEqual(code,200,raw)
+        time.sleep(max(0,(soon-datetime.now(UTC)).total_seconds())+0.075)
+        self.assertEqual(self.request('GET',path+'/runs/'+expiring,principal=p)[0],404)
+        self.assertEqual(self.request('GET',path+'/runs/'+expiring+'/retention',principal=p)[0],404)
+        self.assertEqual(self.request('POST',path+'/backtests',principal=p,body=body,headers={'Idempotency-Key':keys[2]})[0],404)
+        for route in ('/runs','/runs-visible'):
+            code,_,raw=self.request('GET',path+route+'?limit=1',principal=p);self.assertEqual(code,200,raw);page=response_json(raw);self.assertEqual([x['run_id'] for x in page['items']],[newest]);self.assertTrue(page['has_more'])
+            code,_,raw=self.request('GET',path+route+'?limit=1&cursor='+page['next_cursor'],principal=p);self.assertEqual(code,200,raw);last=response_json(raw);self.assertEqual([x['run_id'] for x in last['items']],[oldest]);self.assertFalse(last['has_more'])
+        # Direct runtime rollback cannot resurrect a hidden key even outside HTTP.
+        from psycopg.types.json import Jsonb
+        source=original[hidden]
+        with self.psycopg.connect(API_DSN) as conn:
+            with self.assertRaises(self.psycopg.Error) as denied,conn.transaction():
+                conn.execute('SELECT * FROM trade_x.record_my_backtest_run(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(self.sessions[0],self.owners[0],UUID(hidden),UUID(sid),UUID(vid),keys[1],source['request_hash'],Jsonb(source['manifest']),Jsonb(source['result']),Jsonb(source['provenance']))).fetchone()
+            self.assertEqual(denied.exception.sqlstate,'P0002')
+        with self.psycopg.connect(API_DSN) as conn:
+            with self.assertRaises(self.psycopg.errors.InsufficientPrivilege),conn.transaction():conn.execute('SELECT * FROM trade_x.strategy_run_disposition').fetchall()
+            with self.assertRaises(self.psycopg.errors.InsufficientPrivilege),conn.transaction():conn.execute('SELECT trade_x.run_visible_at(%s,%s,clock_timestamp())',(self.owners[0],UUID(hidden))).fetchone()
+        with self.psycopg.connect(ADMIN_DSN) as conn:
+            rows=conn.execute('SELECT id,request_hash,manifest,result,provenance FROM trade_x.strategy_run WHERE owner_id=%s AND strategy_id=%s',(self.owners[0],UUID(sid))).fetchall()
+            self.assertEqual(len(rows),4)
+            self.assertEqual({str(row[0]):list(row[1:]) for row in rows},{rid:[original[rid][field] for field in ('request_hash','manifest','result','provenance')] for rid in ids})
+            self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run_disposition WHERE owner_id=%s AND strategy_id=%s',(self.owners[0],UUID(sid))).fetchone()[0],4)
+            self.assertTrue(conn.execute("SELECT relforcerowsecurity FROM pg_class WHERE oid='trade_x.strategy_run_disposition'::regclass").fetchone()[0])
+            conn.execute('SET LOCAL ROLE trade_x_foundation_function_owner')
+            conn.execute("SELECT set_config('app.owner_id','',true)")
+            self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run_disposition').fetchone()[0],0)
+            conn.execute("SELECT set_config('app.owner_id',%s,true)",(str(self.owners[1]),))
+            self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run_disposition WHERE owner_id=%s',(self.owners[0],)).fetchone()[0],0)
+
+        code,_,raw=self.request('POST',path+'/backtests',principal=p,body=body,headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);self.assertNotIn(response_json(raw)['run']['run_id'],ids)
+ 
     def test_advanced_v2_immutable_versions_and_no_preview_run_real_postgres(self):
         from test_strategy_lab_advanced_bridge import simple_spec,manual_dataset
         spec=simple_spec();status,_,raw=self.request('POST','/api/v1/me/strategies',principal=self.principal(),body={'name':'Advanced PG fixture','version':spec},headers={'Idempotency-Key':str(uuid4())})

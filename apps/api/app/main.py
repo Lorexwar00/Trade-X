@@ -41,11 +41,11 @@ from app.database import (
     append_strategy_version as save_strategy_version,
     create_strategy as save_strategy,
     list_strategy_summaries as load_strategy_summaries,
-    list_strategy_runs as load_strategy_runs,
+    list_strategy_runs as load_strategy_runs, list_visible_strategy_runs as load_visible_strategy_runs,
     get_strategy_detail as load_strategy_detail,
     list_strategy_versions as load_strategy_versions,
     get_strategy_version_detail as load_strategy_version_detail,
-    get_strategy_run_detail as load_strategy_run_detail,
+    get_strategy_run_detail as load_strategy_run_detail, get_strategy_run_retention, dispose_strategy_run,
     list_watchlist_revisions as load_watchlist_revisions,
     set_watchlist_member as save_watchlist_member,
     get_forward_dashboard as load_forward_dashboard,
@@ -579,6 +579,40 @@ def list_strategy_runs_route(
     )
 
 
+@api.get("/api/v1/me/strategies/{strategy_id}/runs-visible", include_in_schema=False)
+def list_visible_strategy_runs_route(
+    strategy_id: UUID,
+    request: Request,
+    cursor_token: Optional[str] = Query(default=None, alias="cursor", max_length=MAX_CURSOR_LENGTH),
+    limit: int = Query(default=50, ge=1, le=100),
+    principal: AuthenticatedPrincipal = Depends(require_principal),
+) -> JSONResponse:
+    try:
+        position = (
+            decode_strategy_run_cursor(cursor_token, principal.owner_id, strategy_id, limit)
+            if cursor_token else None
+        )
+        items, has_more = load_visible_strategy_runs(principal, strategy_id, limit, position)
+        next_cursor = (
+            encode_strategy_run_cursor(
+                principal.owner_id, strategy_id, items[-1]["created_at"], items[-1]["run_id"], limit
+            )
+            if has_more and items
+            else None
+        )
+    except (StoreUnavailable, StoreUnauthenticated, StoreNotFound, StoreRevisionConflict, StoreInvalidInput, StoreArchived) as exc:
+        return _store_error(request, exc)
+    except InvalidCursor:
+        return _error(400, "invalid_cursor", "Il cursore non è valido.", getattr(request.state, "request_id", "unavailable"))
+    except CursorKeyUnavailable:
+        return _error(503, "dependency_unavailable", "Il servizio non è configurato.", getattr(request.state, "request_id", "unavailable"))
+    return JSONResponse(
+        status_code=200,
+        content=jsonable_encoder({"items": items, "next_cursor": next_cursor, "has_more": has_more}),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @api.get("/api/v1/me/strategies/catalog", include_in_schema=False)
 def strategy_catalog_route(principal: AuthenticatedPrincipal = Depends(require_principal)) -> JSONResponse:
     from app.strategy_lab.strategy_catalog import catalog_document
@@ -621,7 +655,7 @@ def source_registry_route(principal:AuthenticatedPrincipal=Depends(require_princ
     from app.strategy_lab.markets import MARKETS,INSTRUMENTS
     from app.strategy_lab.source_rights import source_policy_status
     from app.strategy_lab.provider_preview import provider_status
-    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'adaptive_model':True,'adjustment_preview':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'portfolio_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'raw_retained':False,'provider_verified':False},'derived_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'max_owner_registrations':128,'raw_retained':False,'provider_verified':False,'real_inference_enabled':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
+    data={'run_disposition':{'available':True,'backtest_only':True,'physical_erasure_verified':False},'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'adaptive_model':True,'adjustment_preview':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'portfolio_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'raw_retained':False,'provider_verified':False},'derived_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'max_owner_registrations':128,'raw_retained':False,'provider_verified':False,'real_inference_enabled':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
           'instruments':[{'instrument_id':x.instrument_id,'mic':x.mic,'symbol':x.symbol,'currency':x.currency,'tick_size':str(x.tick_size),'lot_size':str(x.lot_size),'synthetic':True} for x in INSTRUMENTS.values()]}
     return JSONResponse(content=data,headers={'Cache-Control':'no-store'})
 
@@ -867,6 +901,26 @@ def get_strategy_run_detail_route(
         content=jsonable_encoder({"run": run}),
         headers={"Cache-Control": "no-store"},
     )
+
+
+@api.get('/api/v1/me/strategies/{strategy_id}/runs/{run_id}/retention',include_in_schema=False)
+def strategy_run_retention_route(strategy_id:UUID,run_id:UUID,request:Request,principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
+    try:
+        doc=get_strategy_run_retention(principal,strategy_id,run_id)
+        return JSONResponse(content=jsonable_encoder({'strategy_id':strategy_id,'run_id':run_id,'retention':doc}),headers={'Cache-Control':'no-store'})
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+
+
+@api.post('/api/v1/me/strategies/{strategy_id}/runs/{run_id}/disposition',include_in_schema=False)
+def strategy_run_disposition_route(strategy_id:UUID,run_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.advanced_contract import _timestamp
+    try:
+        if set(body)!={'expected_revision','action','expires_at','confirmed'} or type(body['expected_revision']) is not int or not 0<=body['expected_revision']<=32 or body['confirmed'] is not True or body['action'] not in ('hide','expire_at') or (body['action']=='hide')!=(body['expires_at'] is None):raise ValueError('disposition')
+        expiry=None if body['expires_at'] is None else _timestamp(body['expires_at'])
+        doc=dispose_strategy_run(principal,strategy_id,run_id,body['expected_revision'],body['action'],expiry)
+        return JSONResponse(content=jsonable_encoder({'strategy_id':strategy_id,'run_id':run_id,'retention':doc}),headers={'Cache-Control':'no-store'})
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,OverflowError):return _store_error(request,StoreInvalidInput())
 
 
 @api.post("/api/v1/me/strategies", include_in_schema=False)

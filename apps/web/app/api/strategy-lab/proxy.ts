@@ -136,13 +136,14 @@ function routePolicy(method: string, segments: readonly string[]): RoutePolicy |
   if (segments.length === 3) {
     const action = segments[2];
     if (method === 'GET' && action === 'versions') return {query: 'version', idempotency: false};
-    if (method === 'GET' && action === 'runs') return {query: 'cursor', idempotency: false};
+    if (method === 'GET' && ['runs','runs-visible'].includes(action)) return {query: 'cursor', idempotency: false};
     if (method === 'GET' && ['quant-status','research-history'].includes(action)) return {query:'none',idempotency:false};
     if (method === 'POST' && ['market-preview','import-validate','archive','rename','capital-preview','research-preview','adaptive-preview','context-ranking','quant-import-validate'].includes(action)) return {query:'none',idempotency:false};
     if (method === 'POST' && ['versions','promotions','backtests','capital-backtest','quant-fixture','quant-import','quant-provider-import','research-history'].includes(action)) {
       return {query: 'none', idempotency: action !== 'promotions'};
     }
   }
+  if (segments.length === 5 && segments[2] === 'runs' && UUID.test(segments[3]) && ((method==='GET' && segments[4]==='retention')||(method==='POST' && segments[4]==='disposition'))) return {query:'none',idempotency:false};
   if (segments.length === 5 && method === 'POST' && segments[2] === 'research-history' && UUID.test(segments[3]) && segments[4] === 'disposition') return {query:'none',idempotency:false};
   if (segments.length === 4 && method === 'GET' && ['versions', 'runs','research-history'].includes(segments[2]) && UUID.test(segments[3])) {
     return {query: 'none', idempotency: false};

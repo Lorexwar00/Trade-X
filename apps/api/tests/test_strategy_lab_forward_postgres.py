@@ -134,6 +134,15 @@ class ForwardCheckpointPostgresTests(unittest.TestCase):
             self.assertEqual(created[0:2], ("created", "ready"))
             self.assertFalse(created[3])
 
+        # New logical visibility is strictly backtest-only. Direct runtime
+        # cannot dispose a forward checkpoint or alter its immutable replay.
+        with self.psycopg.connect(API_DSN) as connection:
+            retention=connection.execute('SELECT trade_x.get_my_strategy_run_retention(%s,%s,%s,%s)',(fixture['session'],fixture['owner'],fixture['strategy'],base[2])).fetchone()[0]
+            self.assertEqual(retention,{'revision':0,'state':'visible','expires_at':None,'managed':False,'read_only_reason':'forward_or_checkpoint_read_only','physical_erasure_verified':False})
+            with self.assertRaises(self.psycopg.errors.InvalidParameterValue),connection.transaction():
+                connection.execute('SELECT trade_x.dispose_my_strategy_run(%s,%s,%s,%s,0,%s,NULL,true)',(fixture['session'],fixture['owner'],fixture['strategy'],base[2],'hide')).fetchone()
+            self.assertEqual(self._call(connection,base)[0],'replayed')
+
         # A deferred attempt does not consume the work key. The same key with
         # final data then creates exactly one run/checkpoint pair.
         deferred = self._forward_args(fixture, key_suffix="retry")

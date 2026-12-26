@@ -409,6 +409,35 @@ def list_strategy_runs(
             raise StoreUnavailable from None
         raise
 
+def list_visible_strategy_runs(
+    principal: AuthenticatedPrincipal,
+    strategy_id: UUID,
+    limit: int,
+    cursor: tuple[datetime, UUID] | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    try:
+        cursor_created_at, cursor_id = cursor if cursor is not None else (None, None)
+        with _connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM trade_x.list_my_visible_strategy_runs(%s, %s, %s, %s, %s, %s)",
+                (principal.session_hash, principal.owner_id, strategy_id, cursor_created_at, cursor_id, limit),
+            ).fetchall()
+        has_more = len(rows) > limit
+        return rows[:limit], has_more
+    except StoreUnavailable:
+        raise
+    except Exception as exc:
+        sqlstate = getattr(exc, "sqlstate", None)
+        if sqlstate == "28000":
+            raise StoreUnauthenticated from None
+        if sqlstate == "P0002":
+            raise StoreNotFound from None
+        if sqlstate == "22023":
+            raise StoreInvalidInput from None
+        if sqlstate is not None:
+            raise StoreUnavailable from None
+        raise
+
 def get_strategy_detail(
     principal: AuthenticatedPrincipal,
     strategy_id: UUID,
@@ -479,6 +508,18 @@ def get_strategy_run_detail(
         "SELECT * FROM trade_x.get_my_strategy_run_detail(%s, %s, %s, %s)",
         (principal.session_hash, principal.owner_id, strategy_id, run_id),
     )
+
+def get_strategy_run_retention(principal:AuthenticatedPrincipal,strategy_id:UUID,run_id:UUID)->dict[str,Any]:
+    row=_run_one('SELECT trade_x.get_my_strategy_run_retention(%s,%s,%s,%s) AS retention',(principal.session_hash,principal.owner_id,strategy_id,run_id))
+    if type(row) is not dict or type(row.get('retention')) is not dict:raise StoreUnavailable
+    return row['retention']
+
+
+def dispose_strategy_run(principal:AuthenticatedPrincipal,strategy_id:UUID,run_id:UUID,revision:int,action:str,expiry:datetime|None)->dict[str,Any]:
+    row=_run_one('SELECT trade_x.dispose_my_strategy_run(%s,%s,%s,%s,%s,%s,%s,true) AS retention',(principal.session_hash,principal.owner_id,strategy_id,run_id,revision,action,expiry))
+    if type(row) is not dict or type(row.get('retention')) is not dict:raise StoreUnavailable
+    return row['retention']
+
 
 def resolve_session_owner(session_hash: bytes, expected_issuer: str) -> UUID | None:
     """Resolve an active owner from a server-derived session hash and configured issuer."""

@@ -23,11 +23,15 @@ import {ResearchHistoryPanel} from './research-history-panel';
 import {PortfolioHistoryPanel} from './portfolio-history-panel';
 import {AdjustmentPanel} from './adjustment-panel';
 import {makeArchiveIntent, archiveRequest, type ArchiveIntent} from './archive-intent';
+import {RunDispositionPanel} from './run-disposition-panel';
+import {readRunRetention,runVisible,type RunRetention,type runDispositionRequest} from './run-retention-model';
+import {watchRetentionDeadlines,type RetentionDeadline} from './retention-expiry';
 
 type Obj = Record<string, unknown>;
 type Strategy = {id: string; name: string; revision: number; active_version_id: string | null; archived_at:string|null};
 type Version = {version_id: string; version_number: number; strategy_name: string; content_hash: string; is_active: boolean};
-type Run = {run_id: string; version_id: string; run_kind: string; created_at: string};
+type Run = {run_id: string; version_id: string; run_kind: string; created_at: string; retention?:RunRetention};
+type RunVisibility = {strategyId:string;runId:string;retention:RunRetention};
 type Page<T> = {items: T[]; next: string | null};
 const ROOT = '/api/strategy-lab/strategies';
 const LIMIT = 25;
@@ -72,7 +76,7 @@ function version(value: unknown): Version {
 }
 function run(value: unknown): Run {
   const row = object(value);
-  return {run_id: id(row.run_id), version_id: id(row.version_id), run_kind: string(row.run_kind), created_at: string(row.created_at)};
+  return {run_id: id(row.run_id), version_id: id(row.version_id), run_kind: string(row.run_kind), created_at: string(row.created_at),...(row.retention===undefined?{}:{retention:readRunRetention(row.retention)})};
 }
 function page<T>(raw: unknown, parse: (value: unknown) => T, method: 'cursor' | 'version'): Page<T> {
   const value = object(raw);
@@ -115,6 +119,7 @@ export default function StrategyLabClient() {
   const verifyPrevious = useRef(false);
   const archiveAttempt = useRef<ArchiveIntent|null>(null);
   const renameAttempt=useRef(false);
+  const runAttempt=useRef<RunVisibility|null>(null);
   const [archiveIntent,setArchiveIntent] = useState<ArchiveIntent|null>(null);
   const [sessionVisible, setSessionVisible] = useState(false);
   const [transitionWarning, setTransitionWarning] = useState(false);
@@ -131,6 +136,9 @@ export default function StrategyLabClient() {
   const [versions, setVersions] = useState<Page<Version>>({items: [], next: null});
   const [runs, setRuns] = useState<Page<Run>>({items: [], next: null});
   const [details, setDetails] = useState<{title: string; data: Obj} | null>(null);
+  const runVisibilityEnabled=useRef(false);
+  const [runIntent,setRunIntent]=useState<RunVisibility|null>(null),[viewedRun,setViewedRun]=useState<RunVisibility|null>(null);
+  const [runHistoryNeedsRead,setRunHistoryNeedsRead]=useState(false);
   const [quantStatus, setQuantStatus] = useState<Obj | null>(null);
   const [guidedQuant,setGuidedQuant]=useState<GuidedQuantSource|null>(null);const [quantImportInput,setQuantImportInput]=useState(''); const [quantImportRights,setQuantImportRights]=useState(false);
   const [providerImportInput,setProviderImportInput]=useState('');
@@ -159,7 +167,7 @@ export default function StrategyLabClient() {
 
   function resetPending() { pending.current = null; setHasPending(false); }
   function clearSelection() {
-    setArchiveIntent(null);setRenameName('');
+    setArchiveIntent(null);setRenameName('');setRunIntent(null);setViewedRun(null);setRunHistoryNeedsRead(false);
     setSelected(null); setVersions({items: [], next: null}); setRuns({items: [], next: null});
     setVersionId(''); setSelectedVersionInfo(null); setCloneBase(null); setDetails(null); setQuantStatus(null); setGuidedQuant(null); setQuantImportInput(''); setQuantImportRights(false); setProviderImportInput(''); setPreviewKind('stock_bars'); setPreviewStart(''); setPreviewEnd('');
   }
@@ -172,13 +180,13 @@ export default function StrategyLabClient() {
     if (!gate.isCurrent(ticket)) throw new Error('Operazione interrotta.');
   }
   function clearOwnerData(message: string) {
-    const previousMayHaveWritten = pending.current !== null || uncertainWrite.current || archiveAttempt.current !== null||renameAttempt.current;
-    archiveAttempt.current=null;renameAttempt.current=false;
+    const previousMayHaveWritten = pending.current !== null || uncertainWrite.current || archiveAttempt.current !== null||renameAttempt.current||runAttempt.current!==null;
+    archiveAttempt.current=null;renameAttempt.current=false;runAttempt.current=null;
     gate.interrupt(true); needsExplicitLoad.current = true;
     csrf.current = null; setCanWrite(false); setSessionVisible(false); setBusy(false);
     setLoaded(false); setStrategies({items: [], next: null}); clearSelection(); resetPending();
     setName(''); setRule(PIPELINE_RULE); setParameters('{}'); setEngineVersion('filter-pipeline-v1');
-    setFamilies([]);setPipelineDraft(null);setAdvancedDraft(null);setBuilderPreview(null);setLintFeedback('');setSearch('');setShowArchived(false);setSourceInfo(null);
+    setFamilies([]);setPipelineDraft(null);setAdvancedDraft(null);setBuilderPreview(null);setLintFeedback('');setSearch('');setShowArchived(false);setSourceInfo(null);runVisibilityEnabled.current=false;
     setBacktestInput(''); setReason(''); setPromotionReason(''); setNotice(''); setError(message);
     uncertainWrite.current = false;
     if (previousMayHaveWritten) { verifyPrevious.current = true; setTransitionWarning(true); }
@@ -189,8 +197,16 @@ export default function StrategyLabClient() {
     verifyPrevious.current=true;setTransitionWarning(true);uncertainWrite.current=false;clearSelection();
   }
   function shieldOwnerData() {
-    setArchiveIntent(null);
-    if(archiveAttempt.current||renameAttempt.current){archiveAttempt.current=null;renameAttempt.current=false;requireArchiveVerification();}
+    setArchiveIntent(null);setRunIntent(null);
+    if(archiveAttempt.current||renameAttempt.current||runAttempt.current){
+      archiveAttempt.current=null;renameAttempt.current=false;runAttempt.current=null;requireArchiveVerification();
+    }else if(runVisibilityEnabled.current){
+      // Another same-owner client can shorten/hide visibility while this tab
+      // is away. Session revalidation alone cannot revalidate retained results.
+      // Keep other strategy drafts, but never redisplay cached run rows/payloads.
+      setRuns({items:[],next:null});setViewedRun(null);setRunHistoryNeedsRead(true);
+      setDetails(old=>old&&typeof old.data.run_id==='string'?null:old);
+    }
     // Hide and stop prior operations immediately on visibility/focus changes.
     // Drafts stay in memory ONLY until the old marker is revalidated; a
     // mismatch clears them all, without retrying or leaking them to the new owner.
@@ -274,7 +290,7 @@ export default function StrategyLabClient() {
     const result = page(await api(ROOT + query(null)), strategy, 'cursor');
     assertCurrent(ticket);
     const catalogue=readFamilies(await api(ROOT+'/catalog'));assertCurrent(ticket);setFamilies(catalogue);
-    const source=await api(ROOT+'/data-sources');assertCurrent(ticket);setSourceInfo(source);
+    const source=await api(ROOT+'/data-sources');assertCurrent(ticket);setSourceInfo(source);runVisibilityEnabled.current=object(source.run_disposition??{}).available===true;
     const c=catalogue.find(f=>f.rule===PIPELINE_RULE)?.pipeline_catalog;
     if(c)setPipelineDraft(old=>old??templateDraft(c));
     const advanced=catalogue.find(f=>f.rule===ADVANCED_RULE)?.advanced_catalog;if(advanced)setAdvancedDraft(old=>old??advancedTemplate(advanced));
@@ -289,19 +305,19 @@ export default function StrategyLabClient() {
     if (row.id !== strategyId) throw new Error('Risposta strategia incoerente.');
     const versionPage = page(await api(path + '/versions' + query(null, 'version')), version, 'version');
     assertCurrent(ticket);
-    const runPage = page(await api(path + '/runs' + query(null)), run, 'cursor');
+    const runPage = await loadRunPage(row.id,null);
     assertCurrent(ticket);
     const quantitative = await api(path + '/quant-status');
     assertCurrent(ticket);
     setQuantStatus(quantitative);
     const compatible=object(quantitative.provider).compatible_entitlement_kinds;
     setPreviewKind(Array.isArray(compatible)&&typeof compatible[0]==='string'?compatible[0]:'');
-    setSelected(row); setName(row.name);setRenameName(row.name); setVersions(versionPage); setRuns(runPage);
+    setSelected(row); setName(row.name);setRenameName(row.name); setVersions(versionPage); setRuns({...runPage,items:runPage.items.filter(x=>!x.retention||runVisible(x.retention))});setRunHistoryNeedsRead(false);
     const initial=versionPage.items.find(item => item.is_active) ?? versionPage.items[0];
     if(initial) await chooseVersion(row.id,initial);
   }
   async function chooseVersion(strategyId:string,item:Version) {
-    const ticket=activeTicket();setArchiveIntent(null);setVersionId(item.version_id);setGuidedQuant(null);setSelectedVersionInfo(null);setCloneBase(null);setBuilderPreview(null);setLintFeedback('');setDetails(null);setBacktestInput('');
+    const ticket=activeTicket();setArchiveIntent(null);setRunIntent(null);setViewedRun(null);setVersionId(item.version_id);setGuidedQuant(null);setSelectedVersionInfo(null);setCloneBase(null);setBuilderPreview(null);setLintFeedback('');setDetails(null);setBacktestInput('');
     const raw=(await api(`${ROOT}/${strategyId}/versions/${item.version_id}`)).version;
     assertCurrent(ticket);const v=verifiedVersion(raw,strategyId,item);setSelectedVersionInfo(v);
     // Selecting an immutable version hydrates its fields exactly; appending
@@ -360,12 +376,90 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);
     setVersions({items: unique([...versions.items, ...result.items], row => row.version_id), next: result.next});
   }
+  async function loadRunPage(strategyId:string,next:string|null):Promise<Page<Run>>{
+    const visible=runVisibilityEnabled.current,route=visible?'runs-visible':'runs';
+    const raw=await api(`${ROOT}/${strategyId}/${route}`+query(next));
+    const parsed=page(raw,run,'cursor');
+    if(visible&&Array.isArray(raw.items)&&raw.items.some(x=>object(x).strategy_id!==strategyId))throw Error('Strategia storico non coerente.');
+    if(visible&&parsed.items.some(x=>!x.retention||x.retention.state!=='visible'||x.run_kind!=='backtest'&&x.retention.managed))throw Error('Pagina visibilità test incoerente.');
+    return {items:parsed.items.filter(x=>!x.retention||runVisible(x.retention)),next:parsed.next};
+  }
+  function forgetRuns(ids:readonly string[]){
+    const gone=new Set(ids);
+    setRuns(old=>{const left=old.items.filter(x=>!gone.has(x.run_id));return left.length===old.items.length?old:{...old,items:left};});
+    setDetails(old=>old&&typeof old.data.run_id==='string'&&gone.has(old.data.run_id)?null:old);
+    setRunIntent(old=>old&&gone.has(old.runId)?null:old);setViewedRun(old=>old&&gone.has(old.runId)?null:old);
+  }
+  function updateRunRetention(v:RunVisibility){
+    if(!runVisible(v.retention)){forgetRuns([v.runId]);return;}
+    setRuns(old=>({...old,items:old.items.map(x=>x.run_id===v.runId?{...x,retention:v.retention}:x)}));
+    setViewedRun(old=>old?.runId===v.runId?v:old);
+  }
+  useEffect(()=>{
+    const deadlines:RetentionDeadline[]=runs.items.flatMap(x=>x.retention?.expires_at?[{id:x.run_id,at:Date.parse(x.retention.expires_at)}]:[]);
+    for(const v of [runIntent,viewedRun])if(v?.retention.expires_at)deadlines.push({id:v.runId,at:Date.parse(v.retention.expires_at)});
+    return watchRetentionDeadlines(deadlines,forgetRuns,{now:Date.now,schedule:(cb,d)=>setTimeout(cb,d),cancel:h=>clearTimeout(h)});
+  },[runs.items,runIntent,viewedRun]);
+  async function getRunVisibility(strategyId:string,runId:string):Promise<RunVisibility>{
+    const ticket=activeTicket();
+    try{
+      const data=await api(`${ROOT}/${strategyId}/runs/${runId}/retention`);assertCurrent(ticket);
+      if(data.strategy_id!==strategyId||data.run_id!==runId)throw Error('Identità test non coerente.');
+      const retention=readRunRetention(data.retention);const value={strategyId,runId,retention};updateRunRetention(value);
+      if(!runVisible(retention))throw Error('Test non più visibile.');
+      return value;
+    }catch(e){if(gate.isCurrent(ticket)&&e instanceof ApiFault&&e.status===404)forgetRuns([runId]);throw e;}
+  }
+  async function manageRun(item:Run){
+    if(!selected||!runVisibilityEnabled.current||runHistoryNeedsRead)throw Error('Rileggi lo storico per verificare la visibilità del test.');
+    setRunIntent(null);const v=await getRunVisibility(selected.id,item.run_id);setRunIntent(v);
+  }
+  async function applyRunDisposition(body:ReturnType<typeof runDispositionRequest>){
+    const ticket=activeTicket(),v=runIntent;
+    if(!selected||!v||v.strategyId!==selected.id||!v.retention.managed||body.expected_revision!==v.retention.revision||!runVisible(v.retention)||runHistoryNeedsRead||!sessionVisible||!canWrite||verifyPrevious.current||pending.current!==null||!csrf.current)throw Error('Rileggi la visibilità del test prima di confermare.');
+    runAttempt.current=v;
+    try{
+      const result=await api(`${ROOT}/${v.strategyId}/runs/${v.runId}/disposition`,body);assertCurrent(ticket);
+      if(result.strategy_id!==v.strategyId||result.run_id!==v.runId)throw Error('Identità test non coerente.');
+      const retention=readRunRetention(result.retention);
+      if(!retention.managed||retention.revision!==v.retention.revision+1||retention.state!==(body.action==='hide'?'hidden':'visible')||(body.expires_at===null?retention.expires_at!==null:retention.expires_at===null||Date.parse(retention.expires_at)!==Date.parse(body.expires_at)))throw Error('Esito disposizione non coerente.');
+      setRunIntent(null);updateRunRetention({...v,retention});setNotice(body.action==='hide'?'Test nascosto definitivamente nella cronologia; nessuna cancellazione fisica attestata.':'Scadenza logica del test aggiornata; nessuna cancellazione fisica attestata.');
+    }catch(e){
+      if(gate.isCurrent(ticket)){
+        setRunIntent(null);
+        // A definitive validation/CAS rejection still requires a fresh read of
+        // this run before another intent. A transport/response ambiguity may
+        // have committed: clear selection and block writes until verified.
+        if(e instanceof ApiFault&&[400,412].includes(e.status)&&!uncertainWrite.current){
+          setDetails(old=>old?.data.run_id===v.runId?null:old);setViewedRun(old=>old?.runId===v.runId?null:old);
+        }else requireArchiveVerification();
+      }
+      throw e;
+    }finally{if(runAttempt.current===v)runAttempt.current=null;}
+  }
+  async function presentSavedRun(history:Page<Run>,strategyId:string,savedId:string,saved:Obj,title:string,ticket:AbortController){
+    assertCurrent(ticket);setRuns({...history,items:history.items.filter(x=>!x.retention||runVisible(x.retention))});setRunHistoryNeedsRead(false);
+    if(runVisibilityEnabled.current){
+      const inPage=history.items.find(x=>x.run_id===savedId)?.retention;
+      const v=inPage?{strategyId,runId:savedId,retention:inPage}:await getRunVisibility(strategyId,savedId);
+      assertCurrent(ticket);if(!runVisible(v.retention)){forgetRuns([savedId]);throw Error('Test non più visibile.');}setViewedRun(v);
+    }
+    setDetails({title,data:saved});
+  }
+  async function reloadRunHistory(){
+    const ticket=activeTicket(),sid=selected?.id;
+    if(!sid||!runVisibilityEnabled.current)return;
+    const history=await loadRunPage(sid,null);assertCurrent(ticket);
+    setRuns({...history,items:history.items.filter(x=>!x.retention||runVisible(x.retention))});
+    setRunIntent(null);setViewedRun(null);setRunHistoryNeedsRead(false);
+    setDetails(old=>old&&typeof old.data.run_id==='string'?null:old);
+  }
   async function moreRuns() {
     const ticket = activeTicket();
     if (!selected || !runs.next) return;
-    const result = page(await api(`${ROOT}/${selected.id}/runs` + query(runs.next)), run, 'cursor');
+    const result = await loadRunPage(selected.id,runs.next);
     assertCurrent(ticket);
-    setRuns({items: unique([...runs.items, ...result.items], row => row.run_id), next: result.next});
+    setRuns(old=>({items:unique([...old.items,...result.items],row=>row.run_id).filter(x=>!x.retention||runVisible(x.retention)),next:result.next}));
   }
   const family=families.find(f=>f.rule===rule),pipelineCatalog=family?.pipeline_catalog,advancedCatalog=family?.advanced_catalog;
   function changeDraft(d:PipelineDraft){setPipelineDraft(d);setBuilderPreview(null);setLintFeedback('');}
@@ -447,15 +541,19 @@ export default function StrategyLabClient() {
     const value = object((await api(`${ROOT}/${selected.id}/versions/${item.version_id}`)).version);
     assertCurrent(ticket);
     if (value.version_id !== item.version_id || value.strategy_id !== selected.id) throw new Error('Risposta versione incoerente.');
-    setDetails({title: `Versione ${item.version_number}`, data: value});
+    setViewedRun(null);setDetails({title: `Versione ${item.version_number}`, data: value});
   }
   async function showRun(item: Run) {
     const ticket = activeTicket();
-    if (!selected) return;
-    const value = object((await api(`${ROOT}/${selected.id}/runs/${item.run_id}`)).run);
-    assertCurrent(ticket);
-    if (value.run_id !== item.run_id || value.strategy_id !== selected.id) throw new Error('Risposta test incoerente.');
-    setDetails({title: 'Dettagli del test', data: value});
+    if (!selected||runHistoryNeedsRead) return;
+    setDetails(null);setViewedRun(null);
+    const strategyId=selected.id,visibility=runVisibilityEnabled.current?await getRunVisibility(strategyId,item.run_id):null;
+    try{
+      const value=object((await api(`${ROOT}/${strategyId}/runs/${item.run_id}`)).run);assertCurrent(ticket);
+      if(value.run_id!==item.run_id||value.strategy_id!==strategyId)throw Error('Risposta test incoerente.');
+      if(visibility&&!runVisible(visibility.retention)){forgetRuns([item.run_id]);throw Error('Test non più visibile.');}
+      setViewedRun(visibility);setDetails({title:'Dettagli del test',data:value});
+    }catch(e){if(gate.isCurrent(ticket)&&e instanceof ApiFault&&e.status===404)forgetRuns([item.run_id]);throw e;}
   }
   async function executeBacktest() {
     const ticket = activeTicket();
@@ -470,16 +568,16 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);
     const savedId = id(saved.run_id);
     setNotice('Backtest simulato registrato dal servizio.');
-    const history = page(await api(`${ROOT}/${strategyId}/runs` + query(null)), run, 'cursor');
+    const history = await loadRunPage(strategyId,null);
     assertCurrent(ticket);
-    setRuns(history); setDetails({title: `Esito backtest ${savedId}`, data: saved});
+    await presentSavedRun(history,strategyId,savedId,saved,`Esito backtest ${savedId}`,ticket);
   }
   async function executePipelineBacktest(input:Obj){
     const ticket=activeTicket();if(!selected||selected.archived_at||!selectedVersionInfo||(selectedVersionInfo.rule!==PIPELINE_RULE&&!versionBacktestPolicy(selectedVersionInfo,versionId).allowed)||selectedVersionInfo.version_id!==versionId)throw new Error('Seleziona una versione a candele da collaudare.');
     const strategyId=selected.id;const body={version_id:id(versionId),manifest:object(input.manifest),bars:input.bars,cost_model:object(input.cost_model)};
     if(!Array.isArray(body.bars))throw new Error('Barre validate mancanti.');
     const saved=object((await api(`${ROOT}/${strategyId}/backtests`,body,true)).run);assertCurrent(ticket);const savedId=id(saved.run_id);
-    const history=page(await api(`${ROOT}/${strategyId}/runs`+query(null)),run,'cursor');assertCurrent(ticket);setRuns(history);setDetails({title:`Esito backtest ${selectedVersionInfo.rule===PIPELINE_RULE?'pipeline':'guidato'} ${savedId}`,data:saved});setNotice('Risultato simulato registrato; nessun ordine né conservazione delle barre raw in questo flusso.');
+    const history=await loadRunPage(strategyId,null);assertCurrent(ticket);await presentSavedRun(history,strategyId,savedId,saved,`Esito backtest ${selectedVersionInfo.rule===PIPELINE_RULE?'pipeline':'guidato'} ${savedId}`,ticket);setNotice('Risultato simulato registrato; nessun ordine né conservazione delle barre raw in questo flusso.');
   }
   async function loadCapitalOther(strategyId:string):Promise<VerifiedVersion>{
     const ticket=activeTicket(),candidate=strategies.items.find(s=>s.id===strategyId);
@@ -494,7 +592,7 @@ export default function StrategyLabClient() {
     function verifyCapitalIdentity(data:Obj){const manifest=object(data.manifest),versions=manifest.versions;if(!Array.isArray(versions)||versions.length!==1)throw new Error('Manifest della simulazione incoerente.');const v=object(versions[0]);if(v.strategy_id!==sid||v.version_id!==versionId||v.version_hash!==expectedHash)throw new Error('Versione del manifest non corrispondente.');}
     if(legs.length>1){if(save){const pinned:Obj[]=legs.map(l=>{const current=l.strategy_id===selected.id?selected:strategies.items.find(s=>s.id===l.strategy_id);if(!current||current.archived_at||current.active_version_id!==l.version_id)throw new Error('Seleziona versioni attive e revisioni correnti per ogni strategia.');return {...l,expected_revision:current.revision};});const data=await api(ROOT+'/portfolio-history',{legs:pinned,portfolio_policy:portfolio,rights_to_store_derived:true},true);assertCurrent(ticket);const record=object(data.record),summary=object(record.summary);if(summary.schema!=='derived-portfolio-history-v1'||summary.raw_retained!==false||summary.order_execution!==false||summary.as_observed!==false||summary.promotion_performed!==false||record.retention_assertion!==true)throw new Error('Report compatto non coerente.');verifyPortfolioVersions({versions:summary.bindings},pinned,versionHashes);if(!Array.isArray(summary.bindings)||summary.bindings.some(b=>{const binding=object(b);return !pinned.some(l=>l.strategy_id===binding.strategy_id&&l.expected_revision===binding.revision);}))throw new Error('Revisioni del portfolio non corrispondenti.');setDetails(null);setNotice(`Portfolio derivato compatto registrato: ${id(record.id)}. Carica lo storico portafogli per il dettaglio.`);return;}const result=await api(ROOT+'/portfolio-preview',{legs,portfolio_policy:portfolio});assertCurrent(ticket);if(result.persisted!==false)throw new Error('Risposta incoerente.');verifyPortfolioVersions(result.manifest,legs,versionHashes);if(isCurrentDraft())setDetails(current=>isCurrentDraft()?{title:'Portfolio simulato · non salvato',data:result}:current);return;}
     const {strategy_id:_strategyId,...leg}=legs[0];const body={...leg,portfolio_policy:portfolio};
-    if(save){const saved=object((await api(`${ROOT}/${sid}/capital-backtest`,{...body,rights_to_store_results:true},true)).run);assertCurrent(ticket);if(saved.version_id!==versionId)throw new Error('Versione della simulazione incoerente.');verifyCapitalIdentity(saved);const savedId=id(saved.run_id);const history=page(await api(`${ROOT}/${sid}/runs`+query(null)),run,'cursor');assertCurrent(ticket);setRuns(history);setDetails({title:`Risultato capitale simulato ${savedId}`,data:saved});setNotice('Risultato di capitale simulato registrato; nessun ordine o dato raw conservato.');}
+    if(save){const saved=object((await api(`${ROOT}/${sid}/capital-backtest`,{...body,rights_to_store_results:true},true)).run);assertCurrent(ticket);if(saved.version_id!==versionId)throw new Error('Versione della simulazione incoerente.');verifyCapitalIdentity(saved);const savedId=id(saved.run_id);const history=await loadRunPage(sid,null);assertCurrent(ticket);await presentSavedRun(history,sid,savedId,saved,`Risultato capitale simulato ${savedId}`,ticket);setNotice('Risultato di capitale simulato registrato; nessun ordine o dato raw conservato.');}
     else{const result=await api(`${ROOT}/${sid}/capital-preview`,body);assertCurrent(ticket);if(result.persisted!==false||result.version_id!==versionId)throw new Error('Risposta simulazione incoerente.');verifyCapitalIdentity(result);if(isCurrentDraft())setDetails(current=>isCurrentDraft()?{title:'Simulazione di capitale · non salvata',data:result}:current);}
   }
   async function studyPreview(body:Obj,signal:AbortSignal){const ticket=activeTicket();if(!selected||selected.archived_at||!selectedVersionInfo||selectedVersionInfo.rule!==ADVANCED_RULE||!Array.isArray(body.version_ids)||body.version_ids[0]!==selectedVersionInfo.version_id)throw new Error('Versione di base non valida.');const result=await api(`${ROOT}/${selected.id}/research-preview`,body,false,signal);assertCurrent(ticket);if(signal.aborted)throw new Error('Anteprima interrotta.');const m=object(result.manifest);if(result.persisted!==false||result.as_observed!==false||result.promotion_performed!==false||m.base_version_id!==selectedVersionInfo.version_id||m.base_version_hash!==selectedVersionInfo.content_hash)throw new Error('Risposta studio non coerente.');return result;}
@@ -548,8 +646,8 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);const savedId=id(saved.run_id);
     if(nativeDataset&&(object(saved.manifest).source_snapshot_sha256!==checkedHash||object(saved.manifest).version_id!==versionId||object(saved.manifest).version_hash!==selectedVersionInfo?.content_hash))throw new Error('Impronta del salvataggio quantitativo non corrispondente; verifica lo storico.');
     setNotice('Analisi retrospettiva registrata con fonte dichiarata e snapshot originale. Non dimostra disponibilità as-observed.');
-    const history=page(await api(`${ROOT}/${strategyId}/runs`+query(null)),run,'cursor');
-    assertCurrent(ticket);setRuns(history);setDetails({title:`Analisi retrospettiva ${savedId}`,data:saved});
+    const history=await loadRunPage(strategyId,null);
+    assertCurrent(ticket);await presentSavedRun(history,strategyId,savedId,saved,`Analisi retrospettiva ${savedId}`,ticket);
   }
   async function executeProviderResearchImport(){
     const ticket=activeTicket();
@@ -560,8 +658,8 @@ export default function StrategyLabClient() {
     const saved=object((await api(`${ROOT}/${strategyId}/quant-provider-import`,{...metadata,version_id:id(versionId),start:previewStart.trim(),end:previewEnd.trim()},true)).run);
     assertCurrent(ticket);const savedId=id(saved.run_id);
     setNotice('Analisi su bundle storico provider conservata. Disponibilità ipotizzata, nessuna evidenza live.');
-    const history=page(await api(`${ROOT}/${strategyId}/runs`+query(null)),run,'cursor');
-    assertCurrent(ticket);setRuns(history);setDetails({title:`Analisi storica provider ${savedId}`,data:saved});
+    const history=await loadRunPage(strategyId,null);
+    assertCurrent(ticket);await presentSavedRun(history,strategyId,savedId,saved,`Analisi storica provider ${savedId}`,ticket);
   }
   async function executeQuantFixture() {
     const ticket=activeTicket();
@@ -571,8 +669,8 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);
     const savedId=id(saved.run_id);
     setNotice('Scenario sintetico quantitativo registrato. Non è un risultato di mercato reale.');
-    const history=page(await api(`${ROOT}/${strategyId}/runs`+query(null)),run,'cursor');
-    assertCurrent(ticket);setRuns(history);setDetails({title:`Scenario quantitativo ${savedId}`,data:saved});
+    const history=await loadRunPage(strategyId,null);
+    assertCurrent(ticket);await presentSavedRun(history,strategyId,savedId,saved,`Scenario quantitativo ${savedId}`,ticket);
   }
   async function logout() {
     const ticket=activeTicket();
@@ -746,15 +844,16 @@ export default function StrategyLabClient() {
             </section>
             <section className="sl-panel" aria-labelledby="sl-history-title">
               <h2 id="sl-history-title">Storico dei test</h2>
-              {!runs.items.length && <p>Nessun test registrato.</p>}
+              {runHistoryNeedsRead?<><p role="status">Visibilità dello storico da rileggere: i risultati in memoria sono stati rimossi.</p><button type="button" disabled={busy} onClick={()=>void action(reloadRunHistory)}>Ricarica storico test</button></>:!runs.items.length&&<p>Nessun test registrato.</p>}
               <ul className="sl-list">{runs.items.map(item => <li key={item.run_id}><button type="button" disabled={busy} onClick={() => void action(() => showRun(item))}>
                 {item.run_kind === 'backtest' ? 'Backtest' : item.run_kind === 'forward' ? 'Forward test' : item.run_kind}<small>{item.created_at} · {item.run_id.slice(0, 8)}</small>
-              </button></li>)}</ul>
+              </button>{item.retention&&<><small>{item.retention.expires_at?'Visibile fino a '+item.retention.expires_at:'Nessuna scadenza logica impostata'}{item.retention.managed?'':' · Forward/checkpoint in sola lettura'}</small><button type="button" data-run-disposition={item.run_id} disabled={busy||!canWrite||transitionWarning} onClick={()=>void action(()=>manageRun(item))}>Gestisci visibilità test {item.run_id.slice(0,8)}</button></>}</li>)}</ul>
+              {runIntent&&<RunDispositionPanel key={runIntent.strategyId+':'+runIntent.runId+':'+runIntent.retention.revision} runId={runIntent.runId} retention={runIntent.retention} blocked={!!writeBlock||hasPending} close={()=>setRunIntent(null)} apply={body=>void action(()=>applyRunDisposition(body))}/>}
               {runs.next && <button type="button" disabled={busy} onClick={() => void action(moreRuns)}>Carica altri test</button>}
               <p className="sl-help">I forward test registrati appaiono qui; questa pagina non avvia un processo automatico.</p>
             </section>
           </div>
-          {details && <section className="sl-panel"><div className="sl-toolbar"><h2>{details.title}</h2><button type="button" onClick={() => setDetails(null)}>Chiudi dettagli</button></div><QuantResearchSummary data={details.data}/><PipelineRunSummary data={details.data}/><CapitalSummary data={details.data}/><details><summary>Dati tecnici (facoltativi)</summary><pre className="sl-json">{JSON.stringify(details.data, null, 2)}</pre></details></section>}
+          {details && <section className="sl-panel"><div className="sl-toolbar"><h2>{details.title}</h2><button type="button" onClick={() => {setViewedRun(null);setDetails(null);}}>Chiudi dettagli</button></div><QuantResearchSummary data={details.data}/><PipelineRunSummary data={details.data}/><CapitalSummary data={details.data}/><details><summary>Dati tecnici (facoltativi)</summary><pre className="sl-json">{JSON.stringify(details.data, null, 2)}</pre></details></section>}
         </>}
       </>}
     </main>
