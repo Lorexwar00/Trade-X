@@ -189,25 +189,6 @@
             "available": false,
             "engine": "quant-research-v1",
             "reason": "strictly_prior_completed_labels_and_calibration_required"
-          },
-          "poc_trade_volume": {
-            "available": false,
-            "reason": "granular_trade_price_size_and_tick_bins_not_authorized_in_bar_flow"
-          },
-          "residual_zscore": {
-            "available": false,
-            "engine": "quant-research-v1",
-            "reason": "paired_prior_returns_and_prefit_residual_variance_required"
-          },
-          "roll_spread": {
-            "available": false,
-            "engine": "quant-research-v1",
-            "reason": "transaction_price_sequence_required_negative_covariance_only"
-          },
-          "theil_sen_benchmark_regression": {
-            "available": false,
-            "engine": "quant-research-v1",
-            "reason": "paired_returns_and_prefit_history_required"
           }
         },
         "group_modes": [
@@ -289,6 +270,27 @@
             "period_min": 2,
             "recursive": true,
             "unit": "percent"
+          },
+          "benchmark_residual_zscore": {
+            "available_without_feed": false,
+            "defaults": {
+              "benchmark_stream": "benchmark",
+              "metric": "benchmark_residual_zscore",
+              "period": 20
+            },
+            "formula": "Current paired return residual z-score against N prior residuals, fit only prior returns",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close",
+              "benchmark_close"
+            ],
+            "parameters": [
+              "benchmark_stream"
+            ],
+            "period_max": 64,
+            "period_min": 3,
+            "recursive": false,
+            "unit": "ratio"
           },
           "bollinger_lower": {
             "available_without_feed": true,
@@ -592,6 +594,24 @@
             "recursive": false,
             "unit": "percent"
           },
+          "roll_trade_spread": {
+            "available_without_feed": false,
+            "defaults": {
+              "metric": "roll_trade_spread",
+              "period": 20
+            },
+            "formula": "Roll spread estimate from ordered trade prices over N closed intervals; negative covariance only",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "trade_price",
+              "complete_intervals"
+            ],
+            "parameters": [],
+            "period_max": 64,
+            "period_min": 1,
+            "recursive": false,
+            "unit": "price"
+          },
           "rsi_wilder": {
             "available_without_feed": true,
             "defaults": {
@@ -665,6 +685,27 @@
             "recursive": false,
             "unit": "oscillator_points"
           },
+          "theil_sen_benchmark_beta": {
+            "available_without_feed": false,
+            "defaults": {
+              "benchmark_stream": "benchmark",
+              "metric": "theil_sen_benchmark_beta",
+              "period": 20
+            },
+            "formula": "Theil\u2013Sen slope of N prior paired close returns, excludes current return; same exact closed grid",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close",
+              "benchmark_close"
+            ],
+            "parameters": [
+              "benchmark_stream"
+            ],
+            "period_max": 64,
+            "period_min": 3,
+            "recursive": false,
+            "unit": "ratio"
+          },
           "theil_sen_time_slope": {
             "available_without_feed": true,
             "defaults": {
@@ -681,6 +722,45 @@
             "period_min": 2,
             "recursive": false,
             "unit": "price_per_second"
+          },
+          "trade_poc_price": {
+            "available_without_feed": false,
+            "defaults": {
+              "metric": "trade_poc_price",
+              "period": 20
+            },
+            "formula": "Price with greatest declared transaction quantity at exact tick; ties choose lower price; last N complete closed intervals",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "trade_price",
+              "trade_quantity",
+              "tick",
+              "complete_intervals"
+            ],
+            "parameters": [],
+            "period_max": 64,
+            "period_min": 1,
+            "recursive": false,
+            "unit": "price"
+          },
+          "trade_vwap_price": {
+            "available_without_feed": false,
+            "defaults": {
+              "metric": "trade_vwap_price",
+              "period": 20
+            },
+            "formula": "Sum trade price \u00d7 quantity / quantity, last N declared complete closed intervals; no bar proxy",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "trade_price",
+              "trade_quantity",
+              "complete_intervals"
+            ],
+            "parameters": [],
+            "period_max": 64,
+            "period_min": 1,
+            "recursive": false,
+            "unit": "price"
           },
           "volume": {
             "available_without_feed": true,
