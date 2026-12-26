@@ -323,6 +323,9 @@ def evaluate_backtest_with_source(
         from app.strategy_lab.dataset_coverage import validate_optional_coverage
         proof=validate_optional_coverage(dict(manifest_input),pipeline,bars,version.content_hash)
         if proof is not None:source["dataset_coverage"]=proof
+    if version.rule is not Rule.FILTER_PIPELINE_V1 and ('legacy_import_schema' in manifest_input or 'legacy_scope' in manifest_input):
+        from app.strategy_lab.legacy_import import validate_legacy_source
+        source=validate_legacy_source(version,manifest_input,bars,cost_input)
     gaps_raw = manifest_input.get("calendar_gaps", [])
     next_raw = manifest_input.get("expected_next_opens", [])
     revisions_raw = manifest_input.get("dataset_revisions", [])
@@ -406,14 +409,14 @@ def manifest_payload(manifest: RunManifest) -> dict[str, object]:
     return _jsonable(manifest)  # type: ignore[return-value]
 
 
-def pipeline_manifest_binding(manifest: RunManifest, source: Mapping[str, object]) -> dict[str, str]:
+def pipeline_manifest_binding(manifest: RunManifest, source: Mapping[str, object], *, schema="filter-pipeline-manifest-v1") -> dict[str, str]:
     """Publish a source-bound manifest digest without changing legacy RunManifest.
 
     The core hash covers the existing immutable simulation manifest; the source
     hash covers the complete caller-declared rights/provenance envelope. Both
     are part of the published pipeline manifest digest, not a provider proof.
     """
-    envelope = {"manifest_digest_schema":"filter-pipeline-manifest-v1",
+    envelope = {"manifest_digest_schema":schema,
                 "core_manifest_hash":manifest.manifest_hash,
                 "source_declaration_hash":content_digest(source)}
     return {**envelope,"manifest_hash":content_digest(envelope)}

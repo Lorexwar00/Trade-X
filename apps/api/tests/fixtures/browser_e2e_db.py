@@ -82,6 +82,9 @@ def verify(payload):
         assert conn.execute('SELECT name,archived_at,active_version_id FROM trade_x.strategy WHERE id=%s AND owner_id=%s',(pipeline,a)).fetchone()==('G10 pipeline renamed',None,UUID(payload['pipeline_active']))
         assert conn.execute('SELECT count(*) FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s',(pipeline,a)).fetchone()[0]==2
         assert conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(pipeline,a)).fetchone()[0]==1
+        classic=UUID(payload['classic']);classic_rows=conn.execute('SELECT manifest,result,provenance FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(classic,a)).fetchall()
+        assert len(classic_rows)==1 and classic_rows[0][0]['manifest_digest_schema']=='legacy-guided-manifest-v1' and classic_rows[0][2]['rights_to_use_and_store_results_asserted'] is True
+        assert 'bars' not in classic_rows[0][0] and classic_rows[0][1]['manifest_hash']==classic_rows[0][0]['manifest_hash']
         page_id=UUID(payload['pagination']);assert conn.execute('SELECT name,revision,active_version_id FROM trade_x.strategy WHERE id=%s AND owner_id=%s',(page_id,a)).fetchone()==('Disposable realistic pagination',26,None)
         assert conn.execute('SELECT count(*),count(DISTINCT content_hash) FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s',(page_id,a)).fetchone()==(26,26)
         assert conn.execute('SELECT count(*),count(DISTINCT version_id),count(DISTINCT idempotency_key) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(page_id,a)).fetchone()==(26,26,26)
@@ -89,6 +92,10 @@ def verify(payload):
 
         assert conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id IN (%s,%s,%s,%s) AND owner_id=%s',(advanced1,advanced2,daily,fx,a)).fetchone()[0]==0
         assert conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(quant,a)).fetchone()[0]==2
+        quant_manual=conn.execute("SELECT manifest,result FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s AND manifest->>'source_kind'='caller_supplied_retrospective'",(quant,a)).fetchall()
+        assert len(quant_manual)==1
+        from app.strategy_lab.persistence import content_digest
+        assert content_digest(quant_manual[0][1]['source_snapshot'])==quant_manual[0][0]['source_snapshot_sha256']
         records=conn.execute('SELECT kind,strategy_id,summary,holdout_id FROM trade_x.derived_research_record WHERE owner_id=%s ORDER BY kind',(a,)).fetchall()
         assert len(records)==3 and all(r[0:2]==('chronological_study',advanced2) for r in records[:2]) and records[2][0:2]==('offline_model',quant)
         assert all(r[2]['raw_retained'] is False and r[2]['as_observed'] is False and r[2]['promotion_performed'] is False for r in records)

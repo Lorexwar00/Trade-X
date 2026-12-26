@@ -243,6 +243,19 @@ def parse_retrospective_import(data:dict,config:StrategyConfig,policy:Simulation
         calendar_source_id=calendar_id,availability_delay_ns=delay,retrieved_ns=retrieved)
 
 
+def import_quality(data:RetrospectiveDataset)->dict:
+    """Bounded, non-evaluating validation. Counts are coverage only, not fills."""
+    if type(data) is not RetrospectiveDataset or data.source_kind!='caller_supplied_retrospective':raise ValueError('caller-only quality')
+    asset={b.end_ns:b for b in data.asset_bars};bench={b.end_ns:b for b in data.benchmark_bars};higher={b.end_ns:b for b in data.higher_bars};scored=data.opportunities[data.warmup_count:];total=paired=high_total=high_available=quote_cutoffs=0
+    for opportunity in scored:
+        cut=opportunity.decision_ns;ends=opportunity.base_schedule.expected_ends;total+=len(ends)
+        paired+=sum(1 for end in ends if end in asset and end in bench and asset[end].stamp.available_ns<=cut and bench[end].stamp.available_ns<=cut)
+        if opportunity.higher_schedule is not None:
+            h=opportunity.higher_schedule.expected_ends;high_total+=len(h);high_available+=sum(1 for end in h if end in higher and higher[end].stamp.available_ns<=cut)
+        quote_cutoffs+=int(any(q.stamp.event_ns<=cut and q.stamp.available_ns<=cut and cut-q.stamp.event_ns<=data.config.max_quote_age_seconds*NS for q in data.quotes))
+    return {'normalized_asset_bars':len(asset),'normalized_benchmark_bars':len(bench),'normalized_higher_bars':len(higher),'normalized_quotes':len(data.quotes),'normalized_trades':len(data.trades),'warmup_opportunities':data.warmup_count,'scored_opportunities':len(scored),'decision_close_pairs_expected':total,'decision_close_pairs_available':paired,'higher_expected':high_total,'higher_available':high_available,'scored_cutoffs_with_recent_quote':quote_cutoffs,'calendar_verified':False,'provider_verified':False,'as_observed':False,'execution_verified':False,'interpretation':'Coverage of declared retrospective close schedules and quote receipt at decision only; no independent source verification or guaranteed fill/label.'}
+
+
 def parse_server_crypto_bundle(bundle:tuple[dict,dict],config:StrategyConfig,policy:SimulationPolicy,*,
                                availability_delay_ms:int,calendar_source:str,sessions:list,
                                evaluation_start:str,evaluation_end:str,now_ns:int|None=None)->tuple[RetrospectiveDataset,dict]:

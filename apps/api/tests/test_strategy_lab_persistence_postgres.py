@@ -481,6 +481,26 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         with self.psycopg.connect(API_DSN) as conn:
             with self.assertRaises(self.psycopg.errors.InsufficientPrivilege):conn.execute('SELECT * FROM trade_x.derived_research_record').fetchall()
 
+    def test_native_legacy_and_quant_import_real_postgres(self):
+        from test_strategy_lab_native_import import legacy_setup
+        from test_quant_import import source_fixture
+        from app.strategy_lab.quant_spec import QUANT_RULE,QUANT_ENGINE_VERSION,QUANT_PARAMETERS
+        from app.strategy_lab.persistence import content_digest,canonical_json
+        p=self.principal();root='/api/v1/me/strategies';v,raw=legacy_setup()
+        code,_,body=self.request('POST',root,principal=p,body={'name':'Native legacy fixture','version':{'rule':v.rule.value,'engine_version':v.engine_version,'parameters':dict(v.parameters)}},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,body);row=response_json(body)['strategy'];sid=row['id'];vid=row['versions'][0]['id'];path=root+'/'+sid;body={'version_id':vid,'dataset':raw}
+        self.assertEqual(self.request('POST',path+'/import-validate',principal=self.principal(1),body=body)[0],404)
+        code,_,result=self.request('POST',path+'/import-validate',principal=p,body=body);self.assertEqual(code,200,result);d=response_json(result);self.assertTrue(d['valid']);self.assertFalse(d['persisted']);self.assertEqual(response_json(self.request('GET',path+'/runs',principal=p)[2])['items'],[])
+        key={'Idempotency-Key':str(uuid4())};bt={'version_id':vid,**d['backtest_input']};bad=copy.deepcopy(bt);bad['manifest']['rights_to_use_and_store_results']=False;self.assertEqual(self.request('POST',path+'/backtests',principal=p,body=bad,headers=key)[0],400)
+        code,_,result=self.request('POST',path+'/backtests',principal=p,body=bt,headers=key);self.assertEqual(code,201,result);run=response_json(result)['run'];self.assertEqual(run['manifest']['manifest_digest_schema'],'legacy-guided-manifest-v1');self.assertEqual(run['provenance']['legacy_scope']['symbol'],'TEST');self.assertEqual(run['result']['manifest_hash'],run['manifest']['manifest_hash']);self.assertEqual(run['manifest']['dataset_coverage'],d['dataset_manifest']['dataset_coverage']);self.assertNotIn('"bars":',canonical_json(run));self.assertEqual(self.request('POST',path+'/backtests',principal=p,body=bt,headers=key)[0],200)
+        code,_,body=self.request('POST',root,principal=p,body={'name':'Native quant preflight fixture','version':{'rule':QUANT_RULE,'engine_version':QUANT_ENGINE_VERSION,'parameters':dict(QUANT_PARAMETERS)}},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,body);q=response_json(body)['strategy'];qid=q['id'];qvid=q['versions'][0]['id'];qp=root+'/'+qid
+        _,_,data,_=source_fixture();req={'version_id':qvid,'dataset':data};preflight={**req,'quantity_units_asserted':True,'bar_volume_unit':'quantity'};self.assertEqual(self.request('POST',qp+'/quant-import-validate',principal=p,body=preflight)[0],409)
+        self.assertEqual(self.request('POST',qp+'/promotions',principal=p,body={'expected_revision':1,'version_id':qvid,'reason':'explicit quant fixture activate'})[0],200)
+        self.assertEqual(self.request('POST',qp+'/quant-import-validate',principal=self.principal(1),body=preflight)[0],404);self.assertEqual(self.request('POST',qp+'/quant-import-validate',principal=p,body=preflight,csrf_verified=False)[0],503)
+        for invalid in (req,{**preflight,'quantity_units_asserted':False},{**preflight,'bar_volume_unit':'unknown_or_ticks'}):self.assertEqual(self.request('POST',qp+'/quant-import-validate',principal=p,body=invalid)[0],400)
+        code,_,body=self.request('POST',qp+'/quant-import-validate',principal=p,body=preflight);self.assertEqual(code,200,body);check=response_json(body);self.assertTrue(check['quantity_units_asserted']);self.assertFalse(check['quantity_units_verified']);self.assertFalse(check['persisted']);self.assertEqual(check['source_snapshot_sha256'],content_digest(data));self.assertEqual(response_json(self.request('GET',qp+'/runs',principal=p)[2])['items'],[])
+        code,_,body=self.request('POST',qp+'/quant-import',principal=p,body=req,headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,body);stored=response_json(body)['run'];self.assertEqual(stored['manifest']['source_snapshot_sha256'],check['source_snapshot_sha256']);self.assertEqual(stored['result']['source_snapshot'],data);self.assertFalse(stored['provenance']['provider_verified'])
+        with self.psycopg.connect(ADMIN_DSN) as conn:self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=ANY(%s::uuid[])',([sid,qid],)).fetchone()[0],2)
+
     def test_compact_portfolio_history_real_postgres_owner_cas_replay_disposition(self):
         from test_strategy_lab_portfolio_history import fixture_body
         from app.strategy_lab.portfolio_history import scope_doc

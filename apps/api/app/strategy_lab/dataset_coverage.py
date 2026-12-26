@@ -75,7 +75,7 @@ def calendar_topology(calendar:DeclaredCalendar,bars,symbol:str):
 
 
 def coverage_proof(calendar:DeclaredCalendar,pipeline:PipelineSpec,bars,*,evaluation_start:datetime,evaluation_end:datetime,
-                   as_of:datetime,delay_seconds:int,source_digest:str,normalized_digest:str,version_hash:str)->dict:
+                   as_of:datetime,delay_seconds:int,source_digest:str,normalized_digest:str,version_hash:str,warmup_required:int|None=None,work_per_decision:int|None=None)->dict:
     es,ee,cutoff=map(utc,(evaluation_start,evaluation_end,as_of))
     if not es<ee<=cutoff or calendar.interval_seconds!=pipeline.interval_seconds:raise ValueError('invalid requested coverage interval')
     source_digest,normalized_digest,version_hash=map(_digest,(source_digest,normalized_digest,version_hash))
@@ -88,7 +88,7 @@ def coverage_proof(calendar:DeclaredCalendar,pipeline:PipelineSpec,bars,*,evalua
         by_start[bar.bar_start]=bar
     expected=[a for a in calendar.grid if es<=a+step<ee]
     from app.strategy_lab.filter_pipeline_version import MAX_RUN_DECISIONS,MAX_RUN_WORK
-    per=sum(2 if f.operator in (Operator.CROSS_UP,Operator.CROSS_DOWN) else 1 for stage in pipeline.stages for f in stage.filters)
+    per=work_per_decision if work_per_decision is not None else sum(2 if f.operator in (Operator.CROSS_UP,Operator.CROSS_DOWN) else 1 for stage in pipeline.stages for f in stage.filters)
     if not 1<=len(expected)<=MAX_RUN_DECISIONS or len(bars)*len(expected)*per>MAX_RUN_WORK:raise ValueError('declared evaluation grid exceeds decision or work limit')
     present=[a for a in expected if a in by_start]
     missing=[a for a in expected if a not in by_start]
@@ -99,7 +99,7 @@ def coverage_proof(calendar:DeclaredCalendar,pipeline:PipelineSpec,bars,*,evalua
     else:leading=len(missing);trailing=internal=0
     # Lower bound only: the evaluator may use additional contiguous Wilder
     # history; no claim that minimum available bars guarantee a valid signal.
-    warmup_required=max(f.period-(1 if f.metric is Metric.SMA_GAP else 0)+int(f.operator in (Operator.CROSS_UP,Operator.CROSS_DOWN)) for stage in pipeline.stages for f in stage.filters)
+    if warmup_required is None:warmup_required=max(f.period-(1 if f.metric is Metric.SMA_GAP else 0)+int(f.operator in (Operator.CROSS_UP,Operator.CROSS_DOWN)) for stage in pipeline.stages for f in stage.filters)
     before=[a for a in calendar.grid if a<expected[0]]
     warmup=before[-warmup_required:] if warmup_required else []
     first_cutoff=expected[0]+step
@@ -133,7 +133,7 @@ def coverage_proof(calendar:DeclaredCalendar,pipeline:PipelineSpec,bars,*,evalua
     return {**doc,'coverage_digest':content_digest(doc)}
 
 
-def validate_optional_coverage(manifest:dict,pipeline:PipelineSpec,bars,version_hash:str)->dict|None:
+def validate_optional_coverage(manifest:dict,pipeline:PipelineSpec,bars,version_hash:str,*,warmup_required:int|None=None,work_per_decision:int|None=None)->dict|None:
     """Recompute every claimed count/digest from normalized rows and declared grid.
 
     Old manual manifests without marker/proof keep their historical shape/hash.
@@ -154,7 +154,7 @@ def validate_optional_coverage(manifest:dict,pipeline:PipelineSpec,bars,version_
     if manifest.get('calendar_gaps')!=gaps or manifest.get('expected_next_opens')!=next_opens:raise ValueError('coverage calendar topology mismatch')
     proof=coverage_proof(cal,pipeline,bars,evaluation_start=_instant(manifest['requested_start']),evaluation_end=_instant(manifest['requested_end']),
                          as_of=_instant(manifest['as_of']),delay_seconds=raw.get('availability_delay_seconds'),source_digest=source_digest,
-                         normalized_digest=manifest['dataset_snapshot_hash'],version_hash=version_hash)
+                         normalized_digest=manifest['dataset_snapshot_hash'],version_hash=version_hash,warmup_required=warmup_required,work_per_decision=work_per_decision)
     # Python equality treats bool as int; canonical JSON does not. Verify
     # the submitted digest as well as exact, typed, recomputed proof contents.
     claimed_digest=_digest(raw.get('coverage_digest'))

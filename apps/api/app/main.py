@@ -457,6 +457,13 @@ class QuantImportInput(BaseModel):
     dataset: dict[str,Any]
 
 
+class QuantImportValidationInput(QuantImportInput):
+    # This guided preflight declaration is outside the historical dataset.
+    # No change to legacy import shape, immutable source hashes or run replay.
+    quantity_units_asserted: bool=Field(strict=True)
+    bar_volume_unit: Literal['quantity','unknown_or_ticks']
+
+
 class ProviderCryptoImportInput(BaseModel):
     model_config=ConfigDict(extra='forbid')
     version_id: UUID
@@ -1125,10 +1132,10 @@ def run_strategy_backtest_route(
             "simulation_only": True,
         }
         from app.strategy_lab.core import Rule
-        if version.rule is Rule.FILTER_PIPELINE_V1:
+        if version.rule is Rule.FILTER_PIPELINE_V1 or source is not None:
             from app.strategy_lab.persistence import canonical_json,pipeline_manifest_binding
             if source is None:raise ValueError("missing validated pipeline source")
-            binding=pipeline_manifest_binding(manifest,source)
+            binding=pipeline_manifest_binding(manifest,source,schema="filter-pipeline-manifest-v1" if version.rule is Rule.FILTER_PIPELINE_V1 else "legacy-guided-manifest-v1")
             provenance.update(source)
             provenance.update(binding)
             manifest_doc.update(source)
@@ -1636,6 +1643,29 @@ def market_preview_route(strategy_id:UUID,body:MarketPreviewInput,request:Reques
         return _error(502,'provider_preview_failed','Il provider non ha restituito una risposta utilizzabile.',rid)
     except (KeyError,TypeError,ValueError,OverflowError):return _error(400,'validation_error','Finestra o simboli non supportati dal provider selezionato.',rid)
 
+
+@api.post('/api/v1/me/strategies/{strategy_id}/quant-import-validate',include_in_schema=False)
+def validate_quant_import_route(strategy_id:UUID,body:QuantImportValidationInput,request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.quant_spec import parse_quant_spec
+    from app.strategy_lab.quant_import import parse_retrospective_import,import_quality
+    from app.strategy_lab.persistence import content_digest
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        strategy=_load_strategy_active_only(principal,strategy_id)
+        if strategy is None:return _strategy_not_found(request)
+        version=_active_quant_version(strategy,body.version_id)
+        if version is None:return _error(409,'inactive_quant_version','Seleziona e attiva una versione quantitativa.',rid)
+        config,policy=parse_quant_spec(version.version_id,dict(version.parameters))
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una validazione o simulazione è già in corso.',rid)
+        try:
+            if body.quantity_units_asserted is not True:raise ValueError('explicit compatible trade and quote quantity units required')
+            dataset=parse_retrospective_import(body.dataset,config,policy)
+            if body.bar_volume_unit=='unknown_or_ticks' and any(r['volume'] is not None for r in body.dataset['bars']):raise ValueError('unknown or tick bar volume must be null')
+            quality=import_quality(dataset)
+        finally:_QUANT_FIXTURE_GATE.release()
+        return JSONResponse(content={'valid':True,'persisted':False,'simulation_only':True,'version_id':version.version_id,'version_hash':version.content_hash,'source_snapshot_sha256':content_digest(body.dataset),'quality':quality,'quantity_units_asserted':True,'bar_volume_unit':body.bar_volume_unit,'quantity_units_verified':False,'retention_on_save':'normalized_caller_snapshot_and_simulated_result'},headers={'Cache-Control':'no-store'})
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (KeyError,IndexError,TypeError,ValueError,OverflowError):return _error(400,'validation_error','Dati quantitativi non validi: controlla formato, coppia, tempi, diritti e limiti.',rid)
 
 @api.post('/api/v1/me/strategies/{strategy_id}/quant-import',include_in_schema=False)
 def run_quant_import_route(strategy_id:UUID,body:QuantImportInput,request:Request,

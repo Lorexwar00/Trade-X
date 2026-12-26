@@ -134,8 +134,11 @@ def _rows(payload,budget):
 
 
 def dry_run(owner:UUID,version:StrategyVersion,payload:dict,*,now:datetime|None=None,budget:WorkBudget|None=None)->dict:
-    if type(owner) is not UUID or type(version) is not StrategyVersion or version.rule is not Rule.FILTER_PIPELINE_V1:raise DryRunError('version','pipeline_version_required')
-    if type(payload) is not dict or set(payload)!=_KEYS:raise DryRunError('input','unsupported_or_missing_fields')
+    from app.strategy_lab.legacy_import import LEGACY_RULES,parse_scope,check_session,SCHEMA as LEGACY_SCHEMA
+    from app.strategy_lab.filter_pipeline_version import parse_simulation
+    if type(owner) is not UUID or type(version) is not StrategyVersion or version.rule not in (LEGACY_RULES|{Rule.FILTER_PIPELINE_V1}):raise DryRunError('version','candle_version_required')
+    legacy=version.rule in LEGACY_RULES
+    if type(payload) is not dict or set(payload)!=(_KEYS|({'legacy_scope','simulation'} if legacy else set())):raise DryRunError('input','unsupported_or_missing_fields')
     try:_check_json_input_size(payload,maximum_bytes=MAX_BYTES)
     except ValueError:raise DryRunError('rows','input_too_large') from None
     budget=budget or WorkBudget(150_000,MAX_BYTES,5)
@@ -147,7 +150,11 @@ def dry_run(owner:UUID,version:StrategyVersion,payload:dict,*,now:datetime|None=
     try:zone=ZoneInfo(_safe_text(payload['source_timezone'],'source_timezone',64))
     except (ZoneInfoNotFoundError,ValueError):raise DryRunError('source_timezone','invalid_iana_timezone') from None
     if payload['decimal_separator'] not in ('.',','):raise DryRunError('decimal_separator','invalid_decimal_separator')
-    pipeline,simulation=parse_version_parameters(dict(version.parameters));step=timedelta(seconds=pipeline.interval_seconds)
+    if legacy:
+        try:pipeline=parse_scope(version,payload['legacy_scope']);simulation=parse_simulation(payload['simulation'])
+        except (ValueError,TypeError,KeyError):raise DryRunError('legacy_scope','invalid_instrument_timeframe_volume_or_simulation') from None
+    else:pipeline,simulation=parse_version_parameters(dict(version.parameters))
+    step=timedelta(seconds=pipeline.interval_seconds)
     delay=payload['availability_delay_seconds']
     if type(delay) is not int or not 0<=delay<pipeline.interval_seconds:raise DryRunError('availability_delay_seconds','outside_timeframe')
     retrieved=_instant(payload['retrieved_at'],None,'retrieved_at')
@@ -165,6 +172,9 @@ def dry_run(owner:UUID,version:StrategyVersion,payload:dict,*,now:datetime|None=
     intervals.sort()
     if any(a[1]>b[0] for a,b in zip(intervals,intervals[1:])) or intervals[-1][1]-intervals[0][0]>timedelta(days=366):
         raise DryRunError('sessions','overlapping_or_excessive_range')
+    if legacy:
+        try:check_session(version,intervals,es,ee)
+        except ValueError:raise DryRunError('sessions','legacy_orb_pinned_session') from None
     try:calendar=make_calendar(calendar_source,zone.key,intervals,pipeline.interval_seconds)
     except ValueError:raise DryRunError('sessions','calendar_grid_limit_or_invalid') from None
     grid=calendar.grid;budget.charge(len(grid));grid_set=set(grid)
@@ -184,14 +194,14 @@ def dry_run(owner:UUID,version:StrategyVersion,payload:dict,*,now:datetime|None=
         seen.add(a);available=b+timedelta(seconds=delay)
         if available>retrieved:raise DryRunError('start','bar_not_available_at_retrieval',i)
         try:
-            bars.append(Bar(pipeline.symbol,a,b,available,*(_price(row[k],payload['decimal_separator'],k,i) for k in ('open','high','low','close')),_volume(row.get('volume'),i)))
+            bars.append(Bar(pipeline.symbol,a,b,available,*(_price(row[k],payload['decimal_separator'],k,i) for k in ('open','high','low','close')),None if legacy and pipeline.volume_unit!='quantity' else _volume(row.get('volume'),i)))
         except DryRunError:raise
         except ValueError:raise DryRunError('rows','inconsistent_ohlc',i) from None
     bars.sort(key=lambda x:x.bar_start)
     if not bars:raise DryRunError('rows','no_rows')
     decisions=sum(es<=b.bar_end<ee for b in bars)
     expected_decisions=sum(es<=a+step<ee for a in grid)
-    per=sum(2 if f.operator in (Operator.CROSS_UP,Operator.CROSS_DOWN) else 1 for stage in pipeline.stages for f in stage.filters)
+    per=pipeline.work_per if legacy else sum(2 if f.operator in (Operator.CROSS_UP,Operator.CROSS_DOWN) else 1 for stage in pipeline.stages for f in stage.filters)
     if not 1<=decisions<=expected_decisions<=MAX_RUN_DECISIONS or len(bars)*expected_decisions*per>MAX_RUN_WORK:raise DryRunError('evaluation_end','decision_work_limit')
     budget.charge(len(bars)*expected_decisions*per)
     gaps,next_opens=calendar_topology(calendar,bars,pipeline.symbol)
@@ -201,7 +211,7 @@ def dry_run(owner:UUID,version:StrategyVersion,payload:dict,*,now:datetime|None=
                       'open':str(x.open),'high':str(x.high),'low':str(x.low),'close':str(x.close),'volume':x.volume} for x in bars)
     snap=dataset_snapshot_hash(bars,as_of=retrieved,expected_interval=step)
     coverage=coverage_proof(calendar,pipeline,bars,evaluation_start=es,evaluation_end=ee,as_of=retrieved,
-                            delay_seconds=delay,source_digest=source,normalized_digest=snap,version_hash=version.content_hash)
+                            delay_seconds=delay,source_digest=source,normalized_digest=snap,version_hash=version.content_hash,warmup_required=pipeline.warmup if legacy else None,work_per_decision=pipeline.work_per if legacy else None)
     missing=coverage['missing_decisions']
     sim=simulation.document()
     manifest={'requested_start':es.isoformat(),'requested_end':ee.isoformat(),'as_of':retrieved.isoformat(),'expected_interval_seconds':pipeline.interval_seconds,
@@ -209,9 +219,11 @@ def dry_run(owner:UUID,version:StrategyVersion,payload:dict,*,now:datetime|None=
         'dataset_revisions':[['caller_input',source],list(MARKER)],'dataset_coverage':coverage,'trade_spec':sim['trade_spec'],'execution_policy':sim['execution_policy'],
         'market':simulation.market,'source_kind':payload['source_kind'],'source_description':description,'rights_to_use_and_store_results':True}
     manual_source(manifest,simulation)
+    if legacy:manifest.update(legacy_import_schema=LEGACY_SCHEMA,legacy_scope=pipeline.document())
     dataset=DatasetManifest(owner,version.content_hash,payload['source_kind'],description,source,snap,cal,pipeline.symbol,simulation.market,pipeline.interval_seconds,len(bars),missing,decisions,True,retrieved,coverage)
     budget.charge(0) # check deadline before returning
     warnings=['calendar_and_availability_caller_declared']
+    if legacy and pipeline.volume_unit!='quantity':warnings.append('unknown_volume_masked_not_trade_quantity')
     for key in ('leading_missing_decisions','trailing_missing_decisions','internal_missing_decisions','late_decisions'):
         if coverage[key]:warnings.append(key)
     if missing:warnings.append('missing_bars_not_filled')
