@@ -5,6 +5,8 @@ from unittest.mock import patch
 import release as r
 
 def at(epoch):return dt.datetime.fromtimestamp(epoch,dt.timezone.utc).isoformat()
+def fields():
+    return {"TX_RELEASE_PG_HOST":r.HOST,"TX_RELEASE_PG_PORT":str(r.PORT),"TX_RELEASE_PG_USER":r.ADMIN_USER,"TX_RELEASE_PG_DATABASE":r.APP_DB,"TX_RELEASE_PG_PASSWORD":"fixture-only"}
 def env(now=1800000000):
     rid="11111111-2222-3333-4444-555555555555"; name="tx-stage2-release-test"
     image=r.PACKAGE+"@sha256:"+"a"*64
@@ -13,13 +15,13 @@ def env(now=1800000000):
       "source_image":image,"candidate_sha":r.CANDIDATE,"wrapper_sha256":r.digest(Path(r.__file__).read_bytes()),
       "database_service_id":r.PG_SERVICE,"database_service_name":"Postgres","database_deployment_id":r.PG_DEPLOY,"database_deployment_status":"SUCCESS",
       "database_volume_id":r.PG_VOLUME,"database_volume_name":"postgres-volume","database_volume_attached":True,"database_volume_service_id":r.PG_SERVICE,
-      "database_mount_path":"/var/lib/postgresql/data","database_private_host":r.HOST,"database_public_access":False,
+      "database_mount_path":"/var/lib/postgresql/data","database_private_host":r.HOST,"database_private_port":r.PORT,"database_user":r.ADMIN_USER,"database_name":r.APP_DB,"database_public_access":False,
       "old_api_deployment_id":r.OLD_API,"old_web_deployment_id":r.OLD_WEB,"originals_staged_changes":0,
       "backup_id":"22222222-2222-3333-4444-555555555555","backup_created_at_utc":at(now-60),
       "backup_size_mb":865,"backup_service_id":r.PG_SERVICE,"backup_volume_instance_id":r.PG_VOLUME_INSTANCE,
       "observed_at_utc":at(now),"deadline_utc":now+1200}
     out={"RAILWAY_PROJECT_ID":r.PROJECT,"RAILWAY_ENVIRONMENT_ID":r.ENVIRONMENT,"RAILWAY_SERVICE_ID":rid,"RAILWAY_SERVICE_NAME":name,"RAILWAY_DEPLOYMENT_ID":"44444444-2222-3333-4444-555555555555",
-       r.AUTH:"fixture-only","TX_RELEASE_EXPECTED_RUNNER_ID":rid,"TX_RELEASE_EXPECTED_RUNNER_NAME":name,
+       **fields(),"TX_RELEASE_EXPECTED_RUNNER_ID":rid,"TX_RELEASE_EXPECTED_RUNNER_NAME":name,
        "TX_RELEASE_EXPECTED_IMAGE_REF":image,"TX_RELEASE_DEADLINE_UTC":str(now+1200)}
     return patch_readback(out,read)
 def patch_readback(e,v):
@@ -113,14 +115,40 @@ class ReleaseTests(unittest.TestCase):
         e=env()
         for k,v in (("RAILWAY_SERVICE_ID",r.PG_SERVICE),("RAILWAY_GIT_COMMIT_SHA",r.CANDIDATE),("RAILWAY_PUBLIC_DOMAIN","public"),("TX_RELEASE_OVERRIDE","true"),("TX_GOOGLE_SECRET","fake"),("TX_RELEASE_EXPECTED_IMAGE_REF",r.BASE_IMAGE),("TX_RELEASE_READBACK_SHA256","0"*64)):
             with self.subTest(k=k),self.assertRaises(r.Refused):r.admission({**e,k:v},1800000000)
-        for k,v in (("database_volume_id","wrong"),("database_private_host","wrong"),("database_public_access",True),("originals_staged_changes",1),("backup_volume_instance_id","33333333-2222-3333-4444-555555555555"),("backup_size_mb",2049),("backup_created_at_utc",at(1800000000-901)),("old_api_deployment_id","wrong"),("wrapper_sha256","f"*64)):
+        for k,v in (("database_volume_id","wrong"),("database_private_host","wrong"),("database_private_port",5433),("database_user","other"),("database_name","railway"),("database_public_access",True),("originals_staged_changes",1),("backup_volume_instance_id","33333333-2222-3333-4444-555555555555"),("backup_size_mb",2049),("backup_created_at_utc",at(1800000000-901)),("old_api_deployment_id","wrong"),("wrapper_sha256","f"*64)):
             rd=json.loads(e["TX_RELEASE_READBACK_JSON"]);rd[k]=v
             with self.subTest(k=k),self.assertRaises(r.Refused):r.admission(patch_readback(e,rd),1800000000)
-    def test_strict_dsn(self):
-        u="postgresql://"+ "postgres:"+ "fake-value@"+r.HOST+":5432/railway"
-        self.assertEqual(r.parse_url(u),"fake-value")
-        for v in (u+"?sslmode=disable",u.replace(r.HOST,"other.railway.internal"),u.replace("/railway","/postgres"),u.replace("5432","5433"),u.replace("postgres:","test:")):
-            with self.assertRaises(r.Refused):r.parse_url(v)
+    def test_strict_native_fields(self):
+        e=fields();self.assertEqual(r.parse_fields(e),"fixture-only")
+        for k,v,tag in (("TX_RELEASE_PG_HOST","other.railway.internal","AUTH_HOST"),("TX_RELEASE_PG_PORT","5433","AUTH_PORT"),("TX_RELEASE_PG_USER","test","AUTH_USER"),("TX_RELEASE_PG_DATABASE","railway","AUTH_DATABASE"),("TX_RELEASE_PG_PASSWORD","","AUTH_PASSWORD_SHAPE")):
+            with self.subTest(k=k):
+                with self.assertRaisesRegex(r.Refused,"^"+tag+"$"):r.parse_fields({**e,k:v})
+                absent=dict(e);absent.pop(k)
+                with self.assertRaisesRegex(r.Refused,"^"+tag+"$"):r.parse_fields(absent)
+    def test_password_is_opaque_native_field(self):
+        e=fields()
+        for value in ("percent%?/#@= :", "quote'backslash\\space ","synthetic-with-%2F"):
+            self.assertEqual(r.parse_fields({**e,"TX_RELEASE_PG_PASSWORD":value}),value)
+        for value in ("\x00","\n","\t","x"*513,"${{Postgres.PGPASSWORD}}"):
+            with self.assertRaisesRegex(r.Refused,"^AUTH_PASSWORD_SHAPE$"):r.parse_fields({**e,"TX_RELEASE_PG_PASSWORD":value})
+    def test_wrong_db_ref_stops_before_dns_and_scrubs_fields(self):
+        now=1800000000;e={**env(now),"TX_RELEASE_PG_DATABASE":"railway"}
+        with patch.dict(r.os.environ,e,clear=True),patch.object(r.sys,"argv",["release.py"]),patch.object(r.time,"time",return_value=now),patch.object(r.signal,"signal"),patch.object(r.signal,"alarm"),patch.object(r,"pin_check",return_value={}),patch.object(r,"readiness_sql",return_value=("",[])),patch.object(r,"addresses",side_effect=AssertionError("DNS must never be reached")) as dns:
+            with self.assertRaisesRegex(r.Refused,"^AUTH_DATABASE$"):r.run()
+            self.assertFalse(dns.called)
+            self.assertTrue(all(k not in r.os.environ for k in r.PG_FIELDS))
+    def test_old_admin_url_refused_not_fallback(self):
+        e={**env(),"TX_RELEASE_ADMIN_URL":"legacy-ref"}
+        with self.assertRaisesRegex(r.Refused,"^SCOPE$"):r.admission(e,1800000000)
+    def test_application_database_identity_vs_maintenance(self):
+        ip="10.0.0.2";stamp="boot";sysid="system";dbid="42";pid=123
+        def db(name,user):
+            row=(ip,user,user,name,180007,stamp,dbid,pid,sysid)
+            return types.SimpleNamespace(execute=lambda _q:types.SimpleNamespace(fetchone=lambda:row))
+        self.assertEqual(r.identity(db(r.APP_DB,r.ADMIN_USER),ip,r.ADMIN_USER,r.APP_DB,admin=True)[3],"trade_x_test")
+        self.assertEqual(r.identity(db(r.MAINTENANCE_DB,r.ADMIN_USER),ip,r.ADMIN_USER,r.MAINTENANCE_DB,admin=True)[3],"postgres")
+        for wrong in ("railway","postgres","other"):
+            with self.assertRaisesRegex(r.Refused,"^IDENTITY$"):r.identity(db(wrong,r.ADMIN_USER),ip,r.ADMIN_USER,r.APP_DB,admin=True)
     def test_history_exact_and_source_order(self):
         old=[(k,bytes.fromhex(h),"applied",0,"old",None,None) for k,h in r.OLD.items()]
         self.assertEqual(r.history(FakeDB(old),r.OLD),old)

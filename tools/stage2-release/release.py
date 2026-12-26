@@ -2,7 +2,6 @@
 the original private PostgreSQL endpoint. Secret-free build. Not a general tool."""
 import ast,base64,datetime as dt,hashlib,hmac,ipaddress,json,os,re,secrets,signal,socket,sys,time
 from pathlib import Path
-from urllib.parse import unquote,urlsplit
 
 ROOT=Path("/opt/tx")
 SOURCE=ROOT/"api-new"
@@ -20,6 +19,10 @@ ORIGINALS={PG_SERVICE,"6c4b7967-a7f1-426b-b17b-e586704462c9","11f01b1e-ec65-44fc
 OLD_API="2d3bdd06-7223-4362-8f06-8eaebf6f97be"
 OLD_WEB="5dbac9df-ef16-40f5-86b3-54e7dab85e80"
 HOST="postgres.railway.internal"
+PORT=5432
+ADMIN_USER="postgres"
+APP_DB="trade_x_test"
+MAINTENANCE_DB="postgres"
 UUID=r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 SHA=r"[0-9a-f]{64}"
 LOCK=0x54584445564D4947
@@ -54,11 +57,12 @@ DORMANT_TABLES=["forward_capture_grant","forward_capture_snapshot","forward_sche
 DORMANT_FUNCTIONS=["forward_capture_one_way_purge_guard","lock_active_forward_owner","purge_expired_forward_capture_payloads","forward_payload_scope_ok","guard_forward_capture_insert","enable_my_forward_schedule","disable_my_forward_schedule","require_forward_worker_login","claim_due_forward_job","commit_leased_forward_job","set_my_forward_alert_policy","emit_internal_forward_alert","forward_job_alert_trigger","forward_schedule_alert_trigger","get_my_forward_dashboard","ack_my_forward_alert","purge_expired_forward_alerts"]
 DORMANT_TRIGGERS=["forward_capture_payload_one_way_purge","forward_capture_insert_consent","forward_job_internal_alert","forward_schedule_internal_alert"]
 NEW_TABLES=["user_watchlist_state","user_watchlist_revision","research_holdout_registration","derived_research_record","derived_research_disposition","portfolio_research_record","portfolio_research_disposition","strategy_run_disposition"]
-AUTH="TX_RELEASE_ADMIN_URL"
-ALLOWED={AUTH,"TX_RELEASE_EXPECTED_RUNNER_ID","TX_RELEASE_EXPECTED_RUNNER_NAME","TX_RELEASE_EXPECTED_IMAGE_REF","TX_RELEASE_READBACK_JSON","TX_RELEASE_READBACK_SHA256","TX_RELEASE_DEADLINE_UTC"}
-READBACK_KEYS={"project_id","environment_id","runner_id","runner_name","source_image","candidate_sha","wrapper_sha256","database_service_id","database_service_name","database_deployment_id","database_deployment_status","database_volume_id","database_volume_name","database_volume_attached","database_volume_service_id","database_mount_path","database_private_host","database_public_access","old_api_deployment_id","old_web_deployment_id","originals_staged_changes","backup_id","backup_created_at_utc","backup_size_mb","backup_service_id","backup_volume_instance_id","observed_at_utc","deadline_utc"}
+PG_FIELDS={"TX_RELEASE_PG_HOST","TX_RELEASE_PG_PORT","TX_RELEASE_PG_USER","TX_RELEASE_PG_DATABASE","TX_RELEASE_PG_PASSWORD"}
+CORE={"TX_RELEASE_EXPECTED_RUNNER_ID","TX_RELEASE_EXPECTED_RUNNER_NAME","TX_RELEASE_EXPECTED_IMAGE_REF","TX_RELEASE_READBACK_JSON","TX_RELEASE_READBACK_SHA256","TX_RELEASE_DEADLINE_UTC"}
+ALLOWED=CORE|PG_FIELDS
+READBACK_KEYS={"project_id","environment_id","runner_id","runner_name","source_image","candidate_sha","wrapper_sha256","database_service_id","database_service_name","database_deployment_id","database_deployment_status","database_volume_id","database_volume_name","database_volume_attached","database_volume_service_id","database_mount_path","database_private_host","database_private_port","database_user","database_name","database_public_access","old_api_deployment_id","old_web_deployment_id","originals_staged_changes","backup_id","backup_created_at_utc","backup_size_mb","backup_service_id","backup_volume_instance_id","observed_at_utc","deadline_utc"}
 BAD=re.compile(r"(?:CLONE|DATABASE|(?:^|_)DB(?:_|$)|POSTGRES|PGHOST|PGPASSWORD|MIGRATOR|OAUTH|GOOGLE|ALPACA|MARKET|FEED|STRIPE|REVENUECAT|API[_-]?KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|PRIVATE[_-]?KEY)",re.I)
-SAFE={"SOURCE","SCOPE","READBACK","STALE","DEADLINE","AUTH","DNS","IDENTITY","DB_DORMANT","HISTORY","ROLE","OUTER_LOCK","MIGRATION_LOCK","READINESS","NOOP","CLEANUP","PARTIAL_REFUSED","MIGRATION_SQL","INTERNAL"}
+SAFE={"SOURCE","SCOPE","READBACK","STALE","DEADLINE","AUTH_HOST","AUTH_PORT","AUTH_USER","AUTH_DATABASE","AUTH_PASSWORD_SHAPE","DNS","IDENTITY","DB_DORMANT","HISTORY","ROLE","OUTER_LOCK","MIGRATION_LOCK","READINESS","NOOP","CLEANUP","PARTIAL_REFUSED","MIGRATION_SQL","INTERNAL"}
 class Refused(RuntimeError): pass
 def need(test,tag):
     if not test:raise Refused(tag)
@@ -82,7 +86,8 @@ def pin_check(source=SOURCE,manifest=ROOT/"manifest.json"):
     return found
 def admission(e,now):
     need(e.get("RAILWAY_PROJECT_ID")==PROJECT and e.get("RAILWAY_ENVIRONMENT_ID")==ENVIRONMENT and not e.get("RAILWAY_GIT_COMMIT_SHA") and not e.get("RAILWAY_PUBLIC_DOMAIN"),"SCOPE")
-    need(set(k for k in e if k.startswith("TX_"))==ALLOWED and not any(BAD.search(k) and k not in ALLOWED for k in e) and not any(k.startswith("PG") for k in e),"SCOPE")
+    supplied={k for k in e if k.startswith("TX_")}
+    need(CORE<=supplied<=ALLOWED and not any(BAD.search(k) and k not in ALLOWED for k in e) and not any(k.startswith("PG") for k in e),"SCOPE")
     rid=e["TX_RELEASE_EXPECTED_RUNNER_ID"]; name=e["TX_RELEASE_EXPECTED_RUNNER_NAME"]
     need(re.fullmatch(UUID,rid) is not None and rid not in ORIGINALS and re.fullmatch(r"tx-stage2-release-[a-z0-9-]{1,32}",name) is not None,"SCOPE")
     need(rid==e.get("RAILWAY_SERVICE_ID") and name==e.get("RAILWAY_SERVICE_NAME") and re.fullmatch(UUID,e.get("RAILWAY_DEPLOYMENT_ID","")) is not None,"SCOPE")
@@ -90,7 +95,7 @@ def admission(e,now):
     need(re.fullmatch(re.escape(PACKAGE)+r"@sha256:"+SHA,image) is not None and image!=BASE_IMAGE,"SOURCE")
     raw=e["TX_RELEASE_READBACK_JSON"];r=json.loads(raw)
     need(type(r) is dict and set(r)==READBACK_KEYS and raw==compact(r) and digest(raw.encode())==e["TX_RELEASE_READBACK_SHA256"],"READBACK")
-    expected={"project_id":PROJECT,"environment_id":ENVIRONMENT,"runner_id":rid,"runner_name":name,"source_image":image,"candidate_sha":CANDIDATE,"wrapper_sha256":digest(Path(__file__).read_bytes()),"database_service_id":PG_SERVICE,"database_service_name":"Postgres","database_deployment_id":PG_DEPLOY,"database_deployment_status":"SUCCESS","database_volume_id":PG_VOLUME,"database_volume_name":"postgres-volume","database_volume_attached":True,"database_volume_service_id":PG_SERVICE,"database_mount_path":"/var/lib/postgresql/data","database_private_host":HOST,"database_public_access":False,"old_api_deployment_id":OLD_API,"old_web_deployment_id":OLD_WEB,"originals_staged_changes":0,"backup_service_id":PG_SERVICE}
+    expected={"project_id":PROJECT,"environment_id":ENVIRONMENT,"runner_id":rid,"runner_name":name,"source_image":image,"candidate_sha":CANDIDATE,"wrapper_sha256":digest(Path(__file__).read_bytes()),"database_service_id":PG_SERVICE,"database_service_name":"Postgres","database_deployment_id":PG_DEPLOY,"database_deployment_status":"SUCCESS","database_volume_id":PG_VOLUME,"database_volume_name":"postgres-volume","database_volume_attached":True,"database_volume_service_id":PG_SERVICE,"database_mount_path":"/var/lib/postgresql/data","database_private_host":HOST,"database_private_port":PORT,"database_user":ADMIN_USER,"database_name":APP_DB,"database_public_access":False,"old_api_deployment_id":OLD_API,"old_web_deployment_id":OLD_WEB,"originals_staged_changes":0,"backup_service_id":PG_SERVICE}
     need(all(r[k]==v and type(r[k]) is type(v) for k,v in expected.items()),"READBACK")
     need(re.fullmatch(UUID,r["backup_id"]) is not None and r["backup_volume_instance_id"]==PG_VOLUME_INSTANCE and type(r["backup_size_mb"]) is int and 0<r["backup_size_mb"]<=2048,"READBACK")
     observed=utc(r["observed_at_utc"]); backup=utc(r["backup_created_at_utc"])
@@ -100,15 +105,19 @@ def admission(e,now):
     # provider readback is root-produced from actual service/volume and backup list,
     # never by the container; no timestamps are restamped.
     return r,deadline
-def parse_url(raw):
-    need(isinstance(raw,str) and re.search(r"%(?![0-9A-Fa-f]{2})",raw) is None,"AUTH")
-    u=urlsplit(raw)
-    need(u.scheme in {"postgres","postgresql"} and u.hostname==HOST and u.port==5432 and not u.query and not u.fragment and u.path=="/railway" and u.username=="postgres" and u.password is not None,"AUTH")
-    pw=unquote(u.password,errors="strict")
-    need(1<=len(pw)<=512 and all(33<=ord(x)<=126 for x in pw),"AUTH")
+def parse_fields(e):
+    # Native private Railway references, each checked against the exact observed
+    # original provider identity. Never parse/join an unescaped credential URI.
+    need(e.get("TX_RELEASE_PG_HOST")==HOST,"AUTH_HOST")
+    need(e.get("TX_RELEASE_PG_PORT")==str(PORT),"AUTH_PORT")
+    need(e.get("TX_RELEASE_PG_USER")==ADMIN_USER,"AUTH_USER")
+    need(e.get("TX_RELEASE_PG_DATABASE")==APP_DB,"AUTH_DATABASE")
+    pw=e.get("TX_RELEASE_PG_PASSWORD")
+    need(isinstance(pw,str) and 1<=len(pw)<=512 and all(32<=ord(x)<=126 for x in pw)
+         and re.fullmatch(r"\$\{\{[^{}]+\}\}",pw) is None,"AUTH_PASSWORD_SHAPE")
     return pw
 def addresses():
-    aset={ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(HOST,5432,0,socket.SOCK_STREAM)}
+    aset={ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(HOST,PORT,0,socket.SOCK_STREAM)}
     need(bool(aset) and all(a.is_private and not a.is_loopback and not a.is_unspecified and not a.is_link_local and not a.is_multicast for a in aset),"DNS")
     return aset
 def alarm(_sig,_frame):raise Refused("DEADLINE")
@@ -271,13 +280,15 @@ def run():
     until=time.monotonic()+min(600,deadline-now)
     signal.signal(signal.SIGALRM,alarm);signal.alarm(max(1,int(until-time.monotonic())))
     paths=pin_check(); query,signatures=readiness_sql()
-    pw=parse_url(e[AUTH]);os.environ.pop(AUTH,None);e.pop(AUTH,None)
+    try:pw=parse_fields(e)
+    finally:
+        for k in PG_FIELDS:os.environ.pop(k,None);e.pop(k,None)
     import psycopg
     from psycopg import sql
     from psycopg.conninfo import make_conninfo
     ips=addresses(); ip=str(sorted(ips,key=lambda a:(a.version!=6,int(a)))[0])
-    def info(user,secret,db="railway",statement=5000):
-        return make_conninfo(host=HOST,hostaddr=ip,port=5432,dbname=db,user=user,password=secret,sslmode="require",connect_timeout=5,
+    def info(user,secret,db=APP_DB,statement=5000):
+        return make_conninfo(host=HOST,hostaddr=ip,port=PORT,dbname=db,user=user,password=secret,sslmode="require",connect_timeout=5,
             options=f"-c statement_timeout={statement} -c lock_timeout=5000 -c idle_in_transaction_session_timeout=10000")
     def time_left():return min(deadline-time.time(),until-time.monotonic())
     def within():
@@ -286,17 +297,17 @@ def run():
         need(all(os.environ.get(k)==v for k,v in e.items() if k.startswith("TX_RELEASE_")),"READBACK")
     need(-30<=time.time()-utc(r["observed_at_utc"])<=300,"STALE")
     within()
-    admin=psycopg.connect(info("postgres",pw),autocommit=True)
+    admin=psycopg.connect(info(ADMIN_USER,pw),autocommit=True)
     record=None;mig=None;cleanup_fail=False;before_roles=None;admin_id=None
     try:
-        admin_id=identity(admin,ip,"postgres","railway",admin=True)
+        admin_id=identity(admin,ip,ADMIN_USER,APP_DB,admin=True)
         need(admin.execute("SELECT rolsuper FROM pg_roles WHERE rolname=current_user").fetchone()[0] is True,"ROLE")
         def guard_admin():
-            within();need(identity(admin,ip,"postgres","railway",admin=True)==admin_id,"IDENTITY")
+            within();need(identity(admin,ip,ADMIN_USER,APP_DB,admin=True)==admin_id,"IDENTITY")
         guard_admin()
         need(admin.execute("SELECT pg_try_advisory_lock(%s::bigint)",(OUTER,)).fetchone()[0] is True,"OUTER_LOCK")
-        with psycopg.connect(info("postgres",pw,"postgres"),autocommit=True) as db0:
-            row=identity(db0,ip,"postgres","postgres",admin=True)
+        with psycopg.connect(info(ADMIN_USER,pw,MAINTENANCE_DB),autocommit=True) as db0:
+            row=identity(db0,ip,ADMIN_USER,MAINTENANCE_DB,admin=True)
             need(row[4:6]==admin_id[4:6] and row[-1]==admin_id[-1] and dormant(db0),"DB_DORMANT")
         guard_admin();need(dormant(admin),"DB_DORMANT")
         before=history(admin,OLD);before_roles=role_snapshot(admin);principals=runtime_roles(admin)
@@ -308,7 +319,7 @@ def run():
         name=record.name
         mig=psycopg.connect(info(name,secret,statement=45000),autocommit=True)
         secret=None;pw=None
-        mig_id=identity(mig,ip,name,"railway",admin=False)
+        mig_id=identity(mig,ip,name,APP_DB,admin=False)
         need(mig_id[4:7]==admin_id[4:7],"IDENTITY")
         # Same key as app/migrate.py, held for all seven transactions, on the
         # very session doing migration. Blocks all other normal migrators.
@@ -316,7 +327,7 @@ def run():
         guard_admin();need(history(admin,OLD)==before,"PARTIAL_REFUSED")
         need(role_snapshot(admin,name)==before_roles and runtime_roles(admin)==principals,"ROLE")
         def guard():
-            guard_admin();need(identity(mig,ip,name,"railway",admin=False)==mig_id,"IDENTITY")
+            guard_admin();need(identity(mig,ip,name,APP_DB,admin=False)==mig_id,"IDENTITY")
             need(record.committed and role_oid(admin,record,True)==record.oid,"ROLE")
             need(dormant(admin) and role_snapshot(admin,name)==before_roles and runtime_roles(admin)==principals,"ROLE")
         after=migrate_sequence(admin,mig,psycopg,guard,time_left,paths,before,name)
@@ -330,7 +341,7 @@ def run():
         if record is not None:
             try:
                 def exact_admin_for_cleanup():
-                    need(admin_id is not None and identity(admin,ip,"postgres","railway",admin=True)==admin_id,"CLEANUP")
+                    need(admin_id is not None and identity(admin,ip,ADMIN_USER,APP_DB,admin=True)==admin_id,"CLEANUP")
                 if cleanup_temp_role(admin,sql,record,exact_admin_for_cleanup):
                     need(role_snapshot(admin)==before_roles,"CLEANUP")
                     emit("TEMP_MIGRATION_ROLE_DROPPED")

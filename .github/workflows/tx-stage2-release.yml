@@ -36,7 +36,9 @@ jobs:
           GHCR_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test -z "${TX_RELEASE_ADMIN_URL-}"
+          for key in TX_RELEASE_ADMIN_URL TX_RELEASE_PG_HOST TX_RELEASE_PG_PORT TX_RELEASE_PG_USER TX_RELEASE_PG_DATABASE TX_RELEASE_PG_PASSWORD; do
+            test -z "${!key-}"
+          done
           base="ghcr.io/lorexwar00/trade-x-stage1-20261226@sha256:eaf5edca85b4497615317398ade091e45df024492771952e27abc90eee1f4942"
           tag="ghcr.io/lorexwar00/trade-x-stage1-20261226:release-$GITHUB_SHA"
           mkdir -m 700 "$RUNNER_TEMP/tx-release-docker"
@@ -48,7 +50,7 @@ jobs:
           env -i PATH="$PATH" HOME="$HOME" DOCKER_CONFIG="$DOCKER_CONFIG" docker build --pull=false --platform linux/amd64 --network none --tag "$tag" "$RUNNER_TEMP/tx-release-context"
           test "$(docker image inspect --format '{{.Size}}' "$tag")" -le 2000000000
           test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$tag")" = '["/opt/tx/venv/bin/python","-I","-B","/opt/tx/release.py"]'
-          docker run --rm --network none --entrypoint /opt/tx/venv/bin/python "$tag" -I -B -c "import runpy; m=runpy.run_path('/opt/tx/release.py'); m['pin_check'](); m['readiness_sql'](); print('TX_RELEASE_IMAGE_SOURCE_PASS')"
+          docker run --rm --network none --entrypoint /opt/tx/venv/bin/python "$tag" -I -B -c "import runpy; m=runpy.run_path('/opt/tx/release.py'); m['pin_check'](); m['readiness_sql'](); from psycopg.conninfo import make_conninfo, conninfo_to_dict; synthetic='fixture-%?/#@= :'; info=make_conninfo(host=m['HOST'],port=m['PORT'],dbname=m['APP_DB'],user=m['ADMIN_USER'],password=synthetic,sslmode='require'); assert conninfo_to_dict(info)['password']==synthetic and conninfo_to_dict(info)['dbname']==m['APP_DB']; print('TX_RELEASE_IMAGE_SOURCE_PASS')"
           # No credentials/data in image or context, no image artifacts/cache.
           docker push "$tag" | tee "$RUNNER_TEMP/tx-release-push.txt"
           pushed=$(awk '/digest: sha256:/{for(i=1;i<=NF;i++)if($i=="digest:"){print $(i+1)}}' "$RUNNER_TEMP/tx-release-push.txt" | tail -n 1)
