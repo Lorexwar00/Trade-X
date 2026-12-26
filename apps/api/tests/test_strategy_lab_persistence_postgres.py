@@ -367,9 +367,13 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
         self.assertEqual(self.request('GET',path+'/runs/'+expiring,principal=p)[0],404)
         self.assertEqual(self.request('GET',path+'/runs/'+expiring+'/retention',principal=p)[0],404)
         self.assertEqual(self.request('POST',path+'/backtests',principal=p,body=body,headers={'Idempotency-Key':keys[2]})[0],404)
-        for route in ('/runs','/runs-visible'):
-            code,_,raw=self.request('GET',path+route+'?limit=1',principal=p);self.assertEqual(code,200,raw);page=response_json(raw);self.assertEqual([x['run_id'] for x in page['items']],[newest]);self.assertTrue(page['has_more'])
-            code,_,raw=self.request('GET',path+route+'?limit=1&cursor='+page['next_cursor'],principal=p);self.assertEqual(code,200,raw);last=response_json(raw);self.assertEqual([x['run_id'] for x in last['items']],[oldest]);self.assertFalse(last['has_more'])
+        from unittest.mock import patch
+        # The disposable API CI job has no production cursor signing secret.
+        # Supply a scoped, nonsecret fixture key only for these real page calls.
+        with patch.dict(os.environ,{'TX_CURSOR_HMAC_KEY':hashlib.sha256(b'disposable-run-visibility-cursor-test').hexdigest()}):
+            for route in ('/runs','/runs-visible'):
+                code,_,raw=self.request('GET',path+route+'?limit=1',principal=p);self.assertEqual(code,200,raw);page=response_json(raw);self.assertEqual([x['run_id'] for x in page['items']],[newest]);self.assertTrue(page['has_more'])
+                code,_,raw=self.request('GET',path+route+'?limit=1&cursor='+page['next_cursor'],principal=p);self.assertEqual(code,200,raw);last=response_json(raw);self.assertEqual([x['run_id'] for x in last['items']],[oldest]);self.assertFalse(last['has_more'])
         # Direct runtime rollback cannot resurrect a hidden key even outside HTTP.
         from psycopg.types.json import Jsonb
         source=original[hidden]
