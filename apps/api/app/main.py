@@ -55,7 +55,7 @@ from app.database import (
     record_strategy_run as save_strategy_run,
     runtime_database_ready as probe_runtime_database_ready,
     resolve_session_owner,
-    get_derived_research_record, reserve_research_holdout, record_derived_research, list_derived_research, dispose_derived_research, load_context_records,
+    get_derived_research_record, reserve_research_holdout, record_derived_research, list_derived_research, dispose_derived_research, load_context_records, get_portfolio_research, record_portfolio_research, list_portfolio_research, dispose_portfolio_research,
 )
 from app.cursor import MAX_CURSOR_LENGTH, CursorKeyUnavailable, InvalidCursor, decode_account_cursor, decode_strategy_cursor, decode_strategy_run_cursor, encode_account_cursor, encode_strategy_cursor, encode_strategy_run_cursor
 
@@ -614,7 +614,7 @@ def source_registry_route(principal:AuthenticatedPrincipal=Depends(require_princ
     from app.strategy_lab.markets import MARKETS,INSTRUMENTS
     from app.strategy_lab.source_rights import source_policy_status
     from app.strategy_lab.provider_preview import provider_status
-    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'adaptive_model':True,'adjustment_preview':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'derived_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'max_owner_registrations':128,'raw_retained':False,'provider_verified':False,'real_inference_enabled':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
+    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'adaptive_model':True,'adjustment_preview':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'portfolio_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'raw_retained':False,'provider_verified':False},'derived_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'max_owner_registrations':128,'raw_retained':False,'provider_verified':False,'real_inference_enabled':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
           'instruments':[{'instrument_id':x.instrument_id,'mic':x.mic,'symbol':x.symbol,'currency':x.currency,'tick_size':str(x.tick_size),'lot_size':str(x.lot_size),'synthetic':True} for x in INSTRUMENTS.values()]}
     return JSONResponse(content=data,headers={'Cache-Control':'no-store'})
 
@@ -696,6 +696,76 @@ def calendar_preview_route(body:dict[str,Any],request:Request,principal:Authenti
         result=fixture_calendar(body['mic'],date.fromisoformat(body['first']),date.fromisoformat(body['last']))
     except (ValueError,TypeError,OverflowError):return _error(400,'validation_error','Mercato fixture o intervallo non valido.',getattr(request.state,'request_id','unavailable'))
     return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
+
+
+
+def _verified_portfolio_record(record,record_id,request_hash=None):
+    from app.strategy_lab.portfolio_history import verify_summary
+    from app.strategy_lab.persistence import content_digest
+    try:
+        doc=verify_summary(record['summary'])
+        if record['id']!=str(record_id) or record['request_hash']!=doc['request_hash'] or request_hash is not None and record['request_hash']!=request_hash or record['retention_assertion'] is not True or record['retention']['state']!='visible' or record['summary_digest']!=content_digest(doc):raise ValueError('portfolio record integrity')
+    except (ValueError,TypeError,KeyError,AttributeError,ArithmeticError):raise StoreUnavailable from None
+    return record
+
+@api.get('/api/v1/me/strategies/portfolio-history',include_in_schema=False)
+def portfolio_history_route(request:Request,principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
+    try:result=list_portfolio_research(principal)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
+
+@api.get('/api/v1/me/strategies/portfolio-history/{record_id}',include_in_schema=False)
+def portfolio_history_detail_route(record_id:UUID,request:Request,principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
+    try:
+        result=get_portfolio_research(principal,record_id)
+        if result is None:raise StoreNotFound
+        result=_verified_portfolio_record(result,record_id)
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    return JSONResponse(content={'record':result},headers={'Cache-Control':'no-store'})
+
+@api.post('/api/v1/me/strategies/portfolio-history/{record_id}/disposition',include_in_schema=False)
+def portfolio_history_disposition_route(record_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.advanced_contract import _timestamp
+    try:
+        if set(body)!={'expected_revision','action','expires_at','confirmed'} or type(body['expected_revision']) is not int or not 0<=body['expected_revision']<=33 or body['confirmed'] is not True or body['action'] not in ('hide','expire_at') or (body['action']=='hide')!=(body['expires_at'] is None):raise ValueError('disposition')
+        expires=None if body['expires_at'] is None else _timestamp(body['expires_at'])
+        result=dispose_portfolio_research(principal,record_id,body['expected_revision'],body['action'],expires)
+        return JSONResponse(content={'retention':result},headers={'Cache-Control':'no-store'})
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,OverflowError):return _store_error(request,StoreInvalidInput())
+
+@api.post('/api/v1/me/strategies/portfolio-history',include_in_schema=False)
+def record_portfolio_history_route(body:dict[str,Any],request:Request,idempotency_key:str=Header(...,alias='Idempotency-Key',min_length=16,max_length=128),principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.portfolio_history import selectors,summarize_portfolio
+    from app.strategy_lab.portfolio_contract import capital_documents
+    from app.strategy_lab.persistence import _check_json_input_size,content_digest
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        _check_json_input_size(body)
+        if body.get('rights_to_store_derived') is not True:raise ValueError('explicit compact derived retention authority required')
+        request_hash=content_digest(body);record_id=uuid5(principal.owner_id,'portfolio-derived:'+idempotency_key);key_digest=content_digest({'purpose':'portfolio-derived-history-v1','key':idempotency_key})
+        existing=get_portfolio_research(principal,record_id,request_hash)
+        if existing is not None:return JSONResponse(content={'record':_verified_portfolio_record(existing,record_id,request_hash),'replayed':True},headers={'Cache-Control':'no-store'})
+        chosen=selectors(body,datetime.now(timezone.utc))
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una simulazione è già in corso.',rid)
+        try:
+            items=[];revisions={}
+            for sid,vid,item in chosen:
+                current=load_strategy_detail(principal,sid)
+                if current is None:raise StoreNotFound
+                if str(current.get('id'))!=str(sid) or 'archived_at' not in current or type(current.get('revision')) is not int:raise StoreUnavailable
+                if current['archived_at'] is not None:raise StoreArchived
+                if current['revision']!=item['expected_revision'] or str(current.get('active_version_id'))!=str(vid):raise StoreRevisionConflict
+                version=_capital_version(principal,sid,vid);items.append((version,item['dataset'],item['leg_policy']));revisions[str(sid)]=item['expected_revision']
+            manifest,result,provenance,_=capital_documents(items,body['portfolio_policy'],retain=False,rights_asserted=False)
+            summary=summarize_portfolio([v for v,_,_ in items],revisions,request_hash,manifest,result,provenance)
+            response=record_portfolio_research(principal,record_id,key_digest,request_hash,content_digest(summary),summary)
+        finally:_QUANT_FIXTURE_GATE.release()
+        stored=_verified_portfolio_record(response['record'],record_id,request_hash)
+        if stored['summary_digest']!=content_digest(summary):raise StoreRevisionConflict
+        return JSONResponse(status_code=200 if response['replayed'] else 201,content={'record':stored,'replayed':response['replayed']},headers={'Cache-Control':'no-store'})
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Portfolio compatto, diritti o fonti non validi; nessun dato raw salvato.',rid)
 
 
 @api.get("/api/v1/me/strategies/{strategy_id}", include_in_schema=False)
@@ -1177,6 +1247,7 @@ def portfolio_preview_route(body:dict[str,Any],request:Request,principal:Authent
     except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
     except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Portfolio non valido: controlla versioni, calendari, dati e valuta comune.',rid)
     return JSONResponse(content={'manifest':manifest,'result':result,'provenance':provenance,'persisted':False},headers={'Cache-Control':'no-store'})
+
 
 
 class ResearchBusy(Exception):pass

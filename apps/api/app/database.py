@@ -73,6 +73,10 @@ _RUNTIME_READINESS_FUNCTIONS = (
     "trade_x.list_my_derived_research(bytea,uuid,uuid)",
     "trade_x.dispose_my_derived_research(bytea,uuid,uuid,uuid,bigint,text,timestamptz,boolean)",
     "trade_x.list_my_context_rank_records(bytea,uuid,uuid,text,text,timestamptz)",
+    "trade_x.get_my_portfolio_research(bytea,uuid,uuid,text)",
+    "trade_x.record_my_portfolio_research(bytea,uuid,uuid,text,text,text,jsonb,boolean)",
+    "trade_x.list_my_portfolio_research(bytea,uuid)",
+    "trade_x.dispose_my_portfolio_research(bytea,uuid,uuid,bigint,text,timestamptz,boolean)",
 )
 
 
@@ -708,3 +712,30 @@ def load_context_records(principal,strategy_id,scope,source,cutoff):
     row=_run_one('SELECT trade_x.list_my_context_rank_records(%s,%s,%s,%s,%s,%s) AS records',(principal.session_hash,principal.owner_id,strategy_id,scope,source,cutoff))
     if type(row) is not dict or type(row.get('records')) is not list:raise StoreUnavailable
     return row['records']
+
+
+def get_portfolio_research(principal,record_id,request_hash=None):
+    row=_run_one('SELECT trade_x.get_my_portfolio_research(%s,%s,%s,%s) AS record',(principal.session_hash,principal.owner_id,record_id,request_hash))
+    if type(row) is not dict or 'record' not in row or (row['record'] is not None and type(row['record']) is not dict):raise StoreUnavailable
+    return row['record']
+
+
+def record_portfolio_research(principal,record_id,key_digest,request_hash,summary_digest,summary):
+    from psycopg.types.json import Jsonb
+    row=_run_one('SELECT trade_x.record_my_portfolio_research(%s,%s,%s,%s,%s,%s,%s,true) AS outcome',(principal.session_hash,principal.owner_id,record_id,key_digest,request_hash,summary_digest,Jsonb(summary)))
+    if type(row) is not dict or type(row.get('outcome')) is not dict:raise StoreUnavailable
+    out=row['outcome']
+    if type(out.get('record')) is not dict or type(out.get('replayed')) is not bool:raise StoreUnavailable
+    return out
+
+
+def list_portfolio_research(principal):
+    row=_run_one('SELECT trade_x.list_my_portfolio_research(%s,%s) AS history',(principal.session_hash,principal.owner_id))
+    if type(row) is not dict or type(row.get('history')) is not dict:raise StoreUnavailable
+    return row['history']
+
+
+def dispose_portfolio_research(principal,record_id,revision,action,expiry):
+    row=_run_one('SELECT trade_x.dispose_my_portfolio_research(%s,%s,%s,%s,%s,%s,true) AS retention',(principal.session_hash,principal.owner_id,record_id,revision,action,expiry))
+    if type(row) is not dict or type(row.get('retention')) is not dict:raise StoreUnavailable
+    return row['retention']

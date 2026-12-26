@@ -382,3 +382,10 @@ test('logical retention timer rearms beyond native timer cap and retires each de
  advance(MAX_TIMER_DELAY*2+9);assert.deepEqual(expired,['early']);advance(MAX_TIMER_DELAY*2+10);assert.deepEqual(expired,['early','long']);assert.equal(work.size,1);
  stop();advance(MAX_TIMER_DELAY*2+100);assert.deepEqual(expired,['early','long']);assert.equal(work.size,0);
 });
+
+
+test('compact portfolio history exact owner paths, retention and CAS proxy',async()=>{
+ const paths=[[['strategies','portfolio-history'],'GET',false],[['strategies','portfolio-history'],'POST',true],[['strategies','portfolio-history',uuid],'GET',false],[['strategies','portfolio-history',uuid,'disposition'],'POST',false]];
+ for(const [parts,method,persist] of paths){const options=method==='GET'?{}:{method,headers:csrfHeaders,body:'{}'};const r=await proxyStrategyRequest(request(parts,options),parts,settings,async(url,up)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));assert.equal(up.method,method);assert.equal(up.headers.get('idempotency-key'),persist?idem:null);return json(200);});assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');if(method==='POST')assert.equal((await proxyStrategyRequest(request(parts,{...options,headers:{...csrfHeaders,'x-csrf-token':'wrong'}}),parts,settings,expectNoSend)).status,403);}
+ const bad=['strategies','portfolio-history','not-uuid'];assert.equal((await proxyStrategyRequest(request(bad),bad,settings,expectNoSend)).status,404);const collection=['strategies','portfolio-history'];assert.equal((await proxyStrategyRequest(request(collection,{query:'?owner_id='+uuid}),collection,settings,expectNoSend)).status,400);
+});

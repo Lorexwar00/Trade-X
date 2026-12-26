@@ -81,6 +81,8 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
             with cls.psycopg.connect(ADMIN_DSN) as connection:
                 connection.execute("SET LOCAL session_replication_role = 'replica'")
                 for table in (
+                    "portfolio_research_disposition",
+                    "portfolio_research_record",
                     "derived_research_disposition",
                     "derived_research_record",
                     "research_holdout_registration",
@@ -478,6 +480,80 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
             self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=ANY(%s::uuid[])',([sid,sid2],)).fetchone()[0],0)
         with self.psycopg.connect(API_DSN) as conn:
             with self.assertRaises(self.psycopg.errors.InsufficientPrivilege):conn.execute('SELECT * FROM trade_x.derived_research_record').fetchall()
+
+    def test_compact_portfolio_history_real_postgres_owner_cas_replay_disposition(self):
+        from test_strategy_lab_portfolio_history import fixture_body
+        from app.strategy_lab.portfolio_history import scope_doc
+        from app.strategy_lab.persistence import content_digest,canonical_json
+        from psycopg.types.json import Jsonb
+        from decimal import Decimal as D
+        a,b,versions,body=fixture_body();p=self.principal();root='/api/v1/me/strategies';path=root+'/portfolio-history';h={'Idempotency-Key':str(uuid4())};ids=[]
+        for v,leg in zip(versions,body['legs']):
+            spec={'rule':v.rule.value,'engine_version':v.engine_version,'parameters':dict(v.parameters)}
+            code,_,raw=self.request('POST',root,principal=p,body={'name':'compact portfolio disposable '+v.version_id,'version':spec},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);x=response_json(raw)['strategy'];sid=x['id'];vid=x['versions'][0]['id'];ids.append(sid);leg.update(strategy_id=sid,version_id=vid,expected_revision=2)
+            code,_,raw=self.request('POST',root+'/'+sid+'/promotions',principal=p,body={'expected_revision':1,'version_id':vid,'reason':'compact portfolio fixture'});self.assertEqual(code,200,raw)
+        preview={'legs':[{k:v for k,v in x.items() if k!='expected_revision'} for x in body['legs']],'portfolio_policy':body['portfolio_policy']}
+        self.assertEqual(self.request('POST',root+'/portfolio-preview',principal=p,body=preview)[0],200)
+        self.assertEqual(response_json(self.request('GET',path,principal=p)[2])['records'],[])
+        self.assertEqual(self.request('POST',path,principal=p,body={**body,'rights_to_store_derived':False},headers=h)[0],400);self.assertEqual(self.request('POST',path,principal=p,body=body,headers=h,csrf_verified=False)[0],503);self.assertEqual(self.request('POST',path,principal=self.principal(1),body=body,headers=h)[0],404)
+        stale=copy.deepcopy(body);stale['legs'][0]['expected_revision']=1;self.assertEqual(self.request('POST',path,principal=p,body=stale,headers=h)[0],412)
+        code,headers,raw=self.request('POST',path,principal=p,body=body,headers=h);self.assertEqual(code,201,raw);self.assertEqual(headers['cache-control'],'no-store');r=response_json(raw)['record'];doc=r['summary'];url=path+'/'+r['id'];self.assertEqual(D(doc['metrics']['final_cash']),D(1011));self.assertEqual(D(doc['metrics']['fees']),D('4.6'));self.assertEqual(r['summary_digest'],content_digest(doc));self.assertEqual(doc['scope_digest'],content_digest(scope_doc(doc)));self.assertFalse(doc['raw_retained']);self.assertFalse(doc['order_execution']);self.assertEqual([x['strategy_id'] for x in doc['bindings']],sorted(ids));self.assertEqual(r['retention']['revision'],0)
+        for k in ('rates','ledger','fills','quotes','bars','trades','source_description','open_positions','decision_trace'):self.assertNotIn('"'+k+'":',canonical_json(doc))
+        self.assertEqual(self.request('GET',url,principal=self.principal(1))[0],404);self.assertEqual(response_json(self.request('GET',path,principal=self.principal(1))[2])['records'],[])
+        self.assertEqual(response_json(self.request('GET',url,principal=p)[2])['record'],r)
+        code,_,raw=self.request('POST',path,principal=p,body=body,headers=h);self.assertEqual(code,200,raw);self.assertEqual(response_json(raw)['record'],r);self.assertTrue(response_json(raw)['replayed'])
+        self.assertEqual(self.request('POST',path,principal=p,body=stale,headers=h)[0],412)
+        # Direct runtime EXECUTE cannot retain raw nested fields, unknown
+        # bindings, malformed digests or mismatched immutable scope/revision.
+        def direct(d,rights=True,key='b'*64):
+            with self.psycopg.connect(API_DSN) as conn:return conn.execute('SELECT trade_x.record_my_portfolio_research(%s,%s,%s,%s,%s,%s,%s,%s)',(p.session_hash,p.owner_id,uuid4(),key,d['request_hash'],content_digest(d),Jsonb(d),rights)).fetchone()[0]
+        for mutate,state in ((lambda x:x['extension'].update(rates=[1]),'22023'),(lambda x:x['metrics'].update(fills=['raw']),'22023'),(lambda x:x.update(source_kind='synthetic'),'22023'),(lambda x:x['bindings'][0].update(symbol='WRONG'),'22023'),(lambda x:x['bindings'][0].update(simulation_digest='0'*64),'22023'),(lambda x:x['bindings'][0].update(version_hash='0'*64),'P0002'),(lambda x:x['bindings'][0].update(revision=1),'40001')):
+            bad=copy.deepcopy(doc);mutate(bad);bad['scope_digest']=content_digest(scope_doc(bad))
+            with self.assertRaises(self.psycopg.Error) as denied:direct(bad)
+            self.assertEqual(denied.exception.sqlstate,state)
+        for updates in ({'initial_cash':'0'},{'fees':'-1'},{'short_collateral':'-2'},{'final_gross_exposure':'-5'},{'final_equity':None},{'final_gross_exposure':None},{'final_gross_exposure':'1'},{'short_collateral':'1'},{'final_equity':'1'}):
+            bad=copy.deepcopy(doc);bad['metrics'].update(updates)
+            with self.assertRaises(self.psycopg.Error) as denied:direct(bad)
+            self.assertEqual(denied.exception.sqlstate,'22023')
+        # Two actual, different active strategies on the same instrument are
+        # not a valid shared-capital portfolio, even with resealed compact scope.
+        spec={'rule':a.version.rule.value,'engine_version':a.version.engine_version,'parameters':dict(a.version.parameters)}
+        code,_,raw=self.request('POST',root,principal=p,body={'name':'duplicate actual instrument disposable','version':spec},headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);x=response_json(raw)['strategy'];extra=x['id'];ev=x['versions'][0]
+        code,_,raw=self.request('POST',root+'/'+extra+'/promotions',principal=p,body={'expected_revision':1,'version_id':ev['id'],'reason':'duplicate actual instrument reject'});self.assertEqual(code,200,raw)
+        bad=copy.deepcopy(doc);original=next(b for b in bad['bindings'] if b['strategy_id']==ids[0]);duplicate={**original,'strategy_id':extra,'version_id':ev['id'],'version_hash':ev['content_hash'],'revision':2};bad['bindings']=sorted([original,duplicate],key=lambda b:b['strategy_id']);bad['scope_digest']=content_digest(scope_doc(bad))
+        with self.assertRaises(self.psycopg.Error) as denied:direct(bad)
+        self.assertEqual(denied.exception.sqlstate,'22023');self.assertIn('duplicate portfolio instrument',str(denied.exception))
+        bad=copy.deepcopy(doc);bad['bindings'][0]['leg_policy_digest']='0'*64
+        with self.assertRaises(self.psycopg.Error) as denied:direct(bad)
+        self.assertEqual(denied.exception.sqlstate,'22023')
+        with self.assertRaises(self.psycopg.Error) as denied:direct(doc,False)
+        self.assertEqual(denied.exception.sqlstate,'22023')
+        key_digest=content_digest({'purpose':'portfolio-derived-history-v1','key':h['Idempotency-Key']})
+        with self.assertRaises(self.psycopg.Error) as denied:direct(doc,key=key_digest)
+        self.assertEqual(denied.exception.sqlstate,'40001')
+        # A separate explicit retry is a different immutable record, not a
+        # restoration. Expiry is server-enforced and retains the lifetime cap.
+        h2={'Idempotency-Key':str(uuid4())};code,_,raw=self.request('POST',path,principal=p,body=body,headers=h2);self.assertEqual(code,201,raw);r2=response_json(raw)['record'];url2=path+'/'+r2['id'];self.assertNotEqual(r2['id'],r['id'])
+        soon=(datetime.now(timezone.utc)+timedelta(seconds=1)).isoformat();self.assertEqual(self.request('POST',url2+'/disposition',principal=p,body={'action':'expire_at','expected_revision':0,'expires_at':soon,'confirmed':True})[0],200)
+        with self.psycopg.connect(ADMIN_DSN) as conn:conn.execute('SELECT pg_sleep(1.05)')
+        self.assertEqual(self.request('GET',url2,principal=p)[0],404);self.assertEqual(self.request('POST',path,principal=p,body=body,headers=h2)[0],404)
+        self.assertEqual(self.request('POST',root+'/'+ids[0]+'/archive',principal=p,body={'expected_revision':2,'archived':True})[0],200)
+        with self.assertRaises(self.psycopg.Error) as denied:direct(doc)
+        self.assertEqual(denied.exception.sqlstate,'TX002')
+        code,_,raw=self.request('POST',path,principal=p,body=body,headers=h);self.assertEqual(code,200,raw);self.assertEqual(response_json(raw)['record'],r)
+        self.assertEqual(self.request('POST',path,principal=p,body=body,headers={'Idempotency-Key':str(uuid4())})[0],409)
+        d=url+'/disposition';later=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat();expiry={'action':'expire_at','expected_revision':0,'expires_at':later,'confirmed':True}
+        self.assertEqual(self.request('POST',d,principal=self.principal(1),body=expiry)[0],404);self.assertEqual(self.request('POST',d,principal=p,body={**expiry,'confirmed':False})[0],400)
+        self.assertEqual(self.request('POST',d,principal=p,body=expiry)[0],200);self.assertEqual(self.request('POST',d,principal=p,body=expiry)[0],412);self.assertEqual(self.request('POST',d,principal=p,body={**expiry,'expected_revision':1})[0],400)
+        new=response_json(self.request('GET',url,principal=p)[2])['record'];self.assertEqual(new['summary'],doc);self.assertEqual(new['summary_digest'],r['summary_digest']);self.assertEqual(new['retention']['revision'],1)
+        hide={'action':'hide','expires_at':None,'expected_revision':1,'confirmed':True};self.assertEqual(self.request('POST',d,principal=p,body=hide)[0],200);self.assertEqual(self.request('GET',url,principal=p)[0],404);self.assertEqual(self.request('POST',path,principal=p,body=body,headers=h)[0],404);self.assertEqual(self.request('POST',d,principal=p,body=hide)[0],404)
+        listed=response_json(self.request('GET',path,principal=p)[2]);self.assertEqual(listed['records'],[]);self.assertEqual(listed['hidden_or_expired_count'],2)
+        with self.psycopg.connect(ADMIN_DSN) as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.portfolio_research_record WHERE owner_id=%s',(p.owner_id,)).fetchone()[0],2);self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.portfolio_research_disposition WHERE owner_id=%s',(p.owner_id,)).fetchone()[0],3);self.assertEqual(conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=ANY(%s::uuid[])',(ids,)).fetchone()[0],0)
+        with self.psycopg.connect(API_DSN) as conn:
+            with self.assertRaises(self.psycopg.errors.InsufficientPrivilege):conn.execute('SELECT * FROM trade_x.portfolio_research_record').fetchall()
+        with self.psycopg.connect(API_DSN) as conn:
+            with self.assertRaises(self.psycopg.errors.InsufficientPrivilege):conn.execute('SELECT * FROM trade_x.portfolio_research_disposition').fetchall()
 
     def test_context_prior_history_and_logical_disposition_real_postgres(self):
         from test_strategy_lab_research_study import study_input

@@ -94,6 +94,15 @@ def verify(payload):
         assert all(r[2]['raw_retained'] is False and r[2]['as_observed'] is False and r[2]['promotion_performed'] is False for r in records)
         assert records[2][3] is not None and records[2][2]['model']['model_digest']
         assert conn.execute('SELECT count(*) FROM trade_x.derived_research_record WHERE owner_id=%s',(b,)).fetchone()[0]==0
+        portfolios=conn.execute('SELECT summary,summary_digest FROM trade_x.portfolio_research_record WHERE owner_id=%s',(a,)).fetchall()
+        assert len(portfolios)==1
+        portfolio,digest=portfolios[0];assert portfolio['source_kind']=='mixed_synthetic_caller_declared' and portfolio['raw_retained'] is False and portfolio['as_observed'] is False and portfolio['order_execution'] is False
+        assert sorted(x['strategy_id'] for x in portfolio['bindings'])==sorted([str(fx),str(advanced1)]) and portfolio['extension']['fx_observation_count']==1
+        assert 'rates' not in portfolio['extension'] and 'fills' not in portfolio['metrics'] and 'ledger' not in portfolio
+        from app.strategy_lab.persistence import content_digest
+        assert content_digest(portfolio)==digest
+        assert conn.execute('SELECT revision,action,confirmed FROM trade_x.portfolio_research_disposition WHERE owner_id=%s',(a,)).fetchall()==[(1,'hide',True)]
+        assert conn.execute('SELECT count(*) FROM trade_x.portfolio_research_record WHERE owner_id=%s',(b,)).fetchone()[0]==0
         assert conn.execute('SELECT strategy_id,revision,action,confirmed FROM trade_x.derived_research_disposition WHERE owner_id=%s',(a,)).fetchall()==[(advanced2,1,'hide',True)]
         assert conn.execute('SELECT count(*) FROM trade_x.derived_research_disposition WHERE owner_id=%s',(b,)).fetchone()[0]==0
         assert conn.execute('SELECT count(*) FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s',(advanced2,a)).fetchone()[0]==2
