@@ -43,3 +43,20 @@ class ScreeningBridgeTests(TestCase):
             p={**deepcopy(NEWS),'mode':'caller_declared','as_of':stamp(1).isoformat(),'package':news_pack([news_event()])};status,h,raw=post(path,p);self.assertEqual(status,200,raw);doc=response_json(raw);self.assertEqual(len(doc['events']),1);self.assertFalse(doc['provider_verified']);self.assertFalse(doc['persisted']);self.assertFalse(doc['as_observed'])
             p['package']['sources'][0]['rights_asserted']=False;status,_,raw=post(path,p);self.assertEqual(status,200,raw);self.assertEqual(response_json(raw)['events'],[])
             p['package']['universe']['rights_asserted']=False;self.assertEqual(post(path,p)[0],400);run.assert_not_called();save.assert_not_called()
+
+    def test_guided_classic_and_v1_normalized_fixed_stream_exact_scope(self):
+        from datetime import timedelta
+        from test_strategy_lab_native_import import legacy_setup
+        from test_strategy_lab_filter_pipeline_bridge import version as pipeline_version,bars_fixture
+        rows=bars_fixture();legacy,_=legacy_setup();pipeline=pipeline_version()
+        m=member(instrument_id='fixture:guided-test',mic='TEST',symbol='TEST',currency='USD')
+        source={'id':'asset','symbol':'TEST','mic':'TEST','feed':'caller','currency':'USD','interval_seconds':300,'bar_mode':'fixed'}
+        raw={'source_kind':'caller_declared_retrospective','source_description':'owned normalized fixed stream','rights_asserted':True,'requested_start':rows[0].bar_end.isoformat(),'requested_end':(rows[-1].bar_end+timedelta(microseconds=1)).isoformat(),'streams':[{'stream':source,'sessions':[{'open':rows[0].bar_start.isoformat(),'close':rows[-1].bar_end.isoformat()}],'bars':[{k:result_payload({'x':getattr(b,k)})['x'] for k in ('bar_start','bar_end','available_at','open','high','low','close','volume')} for b in rows],'quotes':[]}]}
+        for v in (legacy,pipeline):
+            p={**deepcopy(SCREEN),'mode':'caller_declared','as_of':rows[2].bar_end.isoformat(),'versions':[{'strategy_id':v.strategy_id,'version_id':v.version_id}],'universe':universe_raw(m),'datasets':[{'instrument_id':m.instrument_id,'version_id':v.version_id,'volume_unit':'quantity','dataset':raw}]}
+            path=PATH+'/screen-preview'
+            with patch('app.main.load_strategy_detail',return_value=summary(v)),patch('app.main.load_strategy_version_detail',return_value=detail(v)),patch('app.main.save_strategy_run') as save:
+                code,h,out=post(path,p);self.assertEqual(code,200,out);r=response_json(out);self.assertFalse(r['persisted']);self.assertFalse(r['risk_eligible']);self.assertEqual(r['rows'][0]['version_id'],v.version_id);self.assertEqual(r['rows'][0]['instrument_id'],m.instrument_id);self.assertEqual(r['rows'][0]['outcome'],'candidate');self.assertEqual(h['cache-control'],'no-store')
+                bad=deepcopy(p);bad['datasets'][0]['dataset']['streams'][0]['stream']['symbol']='WRONG';self.assertEqual(post(path,bad)[0],400)
+                bad=deepcopy(p);bad['datasets'][0]['version_id']='00000000-0000-0000-0000-000000000000';self.assertEqual(post(path,bad)[0],400)
+                save.assert_not_called()

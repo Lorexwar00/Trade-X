@@ -10,11 +10,13 @@ import {PIPELINE_RULE,readFamilies,templateDraft,hydratePipeline,compileDraft,va
 import {BuilderEditor,BuilderPreview,PipelineRunSummary} from './builder';
 import {HistoricalWizard} from './historical-wizard';
 import {QuantImportWizard} from './quant-import-wizard';
+import type {GuidedQuantSource} from './guided-quant-source';
 import {ADVANCED_RULE,advancedTemplate,hydrateAdvanced,validateAdvanced,compileAdvanced,type AdvancedDraft} from './advanced-builder-model';
 import {AdvancedBuilder,AdvancedPreview} from './advanced-builder';
 import {CapitalPanel,CapitalSummary} from './capital-panel';
 import {isTransientCapitalDetails} from './capital-preview-state';
 import {ResearchPanel} from './research-panel';
+import type {MemberDoc} from './research-csv';
 import {WatchlistPanel,MonitoringPanel,type MonitoringPath} from './monitoring-panel';
 import {AdaptivePanel} from './adaptive-panel';
 import {ResearchHistoryPanel} from './research-history-panel';
@@ -130,7 +132,7 @@ export default function StrategyLabClient() {
   const [runs, setRuns] = useState<Page<Run>>({items: [], next: null});
   const [details, setDetails] = useState<{title: string; data: Obj} | null>(null);
   const [quantStatus, setQuantStatus] = useState<Obj | null>(null);
-  const [quantImportInput,setQuantImportInput]=useState(''); const [quantImportRights,setQuantImportRights]=useState(false);
+  const [guidedQuant,setGuidedQuant]=useState<GuidedQuantSource|null>(null);const [quantImportInput,setQuantImportInput]=useState(''); const [quantImportRights,setQuantImportRights]=useState(false);
   const [providerImportInput,setProviderImportInput]=useState('');
   const [previewKind,setPreviewKind]=useState('stock_bars');
   const [previewStart,setPreviewStart]=useState('');
@@ -159,7 +161,7 @@ export default function StrategyLabClient() {
   function clearSelection() {
     setArchiveIntent(null);setRenameName('');
     setSelected(null); setVersions({items: [], next: null}); setRuns({items: [], next: null});
-    setVersionId(''); setSelectedVersionInfo(null); setCloneBase(null); setDetails(null); setQuantStatus(null); setQuantImportInput(''); setQuantImportRights(false); setProviderImportInput(''); setPreviewKind('stock_bars'); setPreviewStart(''); setPreviewEnd('');
+    setVersionId(''); setSelectedVersionInfo(null); setCloneBase(null); setDetails(null); setQuantStatus(null); setGuidedQuant(null); setQuantImportInput(''); setQuantImportRights(false); setProviderImportInput(''); setPreviewKind('stock_bars'); setPreviewStart(''); setPreviewEnd('');
   }
   function activeTicket(): AbortController {
     const ticket = gate.current;
@@ -299,7 +301,7 @@ export default function StrategyLabClient() {
     if(initial) await chooseVersion(row.id,initial);
   }
   async function chooseVersion(strategyId:string,item:Version) {
-    const ticket=activeTicket();setArchiveIntent(null);setVersionId(item.version_id);setSelectedVersionInfo(null);setCloneBase(null);setBuilderPreview(null);setLintFeedback('');setDetails(null);setBacktestInput('');
+    const ticket=activeTicket();setArchiveIntent(null);setVersionId(item.version_id);setGuidedQuant(null);setSelectedVersionInfo(null);setCloneBase(null);setBuilderPreview(null);setLintFeedback('');setDetails(null);setBacktestInput('');
     const raw=(await api(`${ROOT}/${strategyId}/versions/${item.version_id}`)).version;
     assertCurrent(ticket);const v=verifiedVersion(raw,strategyId,item);setSelectedVersionInfo(v);
     // Selecting an immutable version hydrates its fields exactly; appending
@@ -496,6 +498,19 @@ export default function StrategyLabClient() {
     else{const result=await api(`${ROOT}/${sid}/capital-preview`,body);assertCurrent(ticket);if(result.persisted!==false||result.version_id!==versionId)throw new Error('Risposta simulazione incoerente.');verifyCapitalIdentity(result);if(isCurrentDraft())setDetails(current=>isCurrentDraft()?{title:'Simulazione di capitale · non salvata',data:result}:current);}
   }
   async function studyPreview(body:Obj,signal:AbortSignal){const ticket=activeTicket();if(!selected||selected.archived_at||!selectedVersionInfo||selectedVersionInfo.rule!==ADVANCED_RULE||!Array.isArray(body.version_ids)||body.version_ids[0]!==selectedVersionInfo.version_id)throw new Error('Versione di base non valida.');const result=await api(`${ROOT}/${selected.id}/research-preview`,body,false,signal);assertCurrent(ticket);if(signal.aborted)throw new Error('Anteprima interrotta.');const m=object(result.manifest);if(result.persisted!==false||result.as_observed!==false||result.promotion_performed!==false||m.base_version_id!==selectedVersionInfo.version_id||m.base_version_hash!==selectedVersionInfo.content_hash)throw new Error('Risposta studio non coerente.');return result;}
+  async function loadResearchVersion(sid:string,vid:string):Promise<VerifiedVersion>{
+    const ticket=activeTicket(),candidate=strategies.items.find(s=>s.id===sid),current=selectedVersionInfo?.strategy_id===sid&&selectedVersionInfo.version_id===vid?selectedVersionInfo:null;
+    if(!candidate||candidate.archived_at||candidate.active_version_id!==vid&&!current)throw new Error('Versione scanner non selezionabile.');
+    const raw=object((await api(`${ROOT}/${sid}/versions/${vid}`)).version);assertCurrent(ticket);
+    const v=verifiedVersion(raw,sid,current??{version_id:vid,version_number:integer(raw.version_number),content_hash:string(raw.content_hash)});
+    if(!current&&raw.is_active!==true)throw new Error('Versione attiva cambiata.');return v;
+  }
+  async function loadResearchWatchlist():Promise<MemberDoc[]>{
+    const ticket=activeTicket(),data=await api(ROOT+'/watchlist');assertCurrent(ticket);
+    if(data.schema!=='owner-watchlist-v1'||data.provider_verified!==false||data.source_scope!=='owner_declared_membership_only'||!Array.isArray(data.history)||data.history.length>256)throw new Error('Revisioni watchlist non coerenti.');
+    const history=data.history.map(x=>object(x));if(history.some(r=>typeof r.instrument_id!=='string'||typeof r.mic!=='string'||typeof r.symbol!=='string'||typeof r.currency!=='string'||typeof r.available_at!=='string'||!Number.isInteger(r.revision)))throw new Error('Identità watchlist non valida.');
+    return history as unknown as MemberDoc[];
+  }
   async function researchPreview(kind:'screen-preview'|'news-preview',body:Obj){const ticket=activeTicket();const result=await api(`${ROOT}/${kind}`,body);assertCurrent(ticket);return result;}
   async function monitoringRequest(kind:MonitoringPath,body?:Obj){const ticket=activeTicket();const result=await api(`${ROOT}/${kind}`,body);assertCurrent(ticket);return result;}
   async function saveResearch(kind:'chronological_study'|'offline_model',input:Obj):Promise<Obj>{
@@ -641,7 +656,7 @@ export default function StrategyLabClient() {
         {sourceInfo&&object(sourceInfo.research_preview??{}).adjustment_preview===true&&<AdjustmentPanel blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} request={async body=>{const ticket=activeTicket();const out=await api(ROOT+'/adjustment-preview',body);assertCurrent(ticket);return out;}}/>}
         {sourceInfo&&object(sourceInfo.research_preview??{}).watchlist_manager===true&&<WatchlistPanel selected={selectedVersionInfo} activeVersion={selected?.active_version_id??null} archived={!!selected?.archived_at} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} request={monitoringRequest}/>}
         {sourceInfo&&object(sourceInfo.research_preview??{}).monitoring_dashboard===true&&<MonitoringPanel selected={selectedVersionInfo} activeVersion={selected?.active_version_id??null} archived={!!selected?.archived_at} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} request={monitoringRequest}/>}
-        {sourceInfo&&object(sourceInfo.research_preview??{}).screening===true&&<ResearchPanel savedWatchlistEnabled={object(sourceInfo.research_preview??{}).watchlist_manager===true} strategies={strategies.items} selected={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} readFile={readLocalFile} request={researchPreview}/>}
+        {sourceInfo&&object(sourceInfo.research_preview??{}).screening===true&&<ResearchPanel savedWatchlistEnabled={object(sourceInfo.research_preview??{}).watchlist_manager===true} strategies={strategies.items} selected={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} readFile={readLocalFile} request={researchPreview} loadVersion={loadResearchVersion} loadSaved={loadResearchWatchlist}/>}
         {selected && <>
           <section className="sl-panel">
             <h2>{selected.name}</h2><p>Revisione {selected.revision} · {selected.archived_at?'Archiviata · ultima versione attiva conservata:':'Versione attiva:'} {selected.active_version_id ?? 'nessuna'}</p>
@@ -674,7 +689,7 @@ export default function StrategyLabClient() {
           </section>
           {selectedVersionInfo?.rule===ADVANCED_RULE&&selectedVersionInfo.version_id===versionId&&families.find(f=>f.rule===ADVANCED_RULE)?.advanced_catalog?.capital_simulation_available===true&&<CapitalPanel key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} others={strategies.items.map(s=>s.id===selected.id?selected:s)} run={work=>void action(work)} readFile={readLocalFile} loadOther={loadCapitalOther} submit={executeCapital} onPreviewInvalidated={()=>setDetails(current=>isTransientCapitalDetails(current)?null:current)} portfolioHistoryAvailable={!!sourceInfo&&object(sourceInfo.portfolio_research_history??{}).available===true} research={sourceInfo&&object(sourceInfo.research_preview??{}).chronological_study===true?studyPreview:undefined} researchSave={sourceInfo&&object(sourceInfo.derived_research_history??{}).available===true?input=>saveResearch('chronological_study',input):undefined} compareVersions={versions.items.map(v=>({id:v.version_id,label:`v${v.version_number} · ${v.content_hash.slice(0,12)}`}))}/>}
           {selectedVersionInfo&&(selectedVersionInfo.rule===PIPELINE_RULE||versionBacktestPolicy(selectedVersionInfo,versionId).allowed)&&selectedVersionInfo.version_id===versionId&&<HistoricalWizard key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} run={work=>void action(work)} readFile={readLocalFile} validate={dataset=>api(`${ROOT}/${selected.id}/import-validate`,{version_id:versionId,dataset})} save={executePipelineBacktest}/>}
-          {sourceInfo&&object(sourceInfo.research_preview??{}).adaptive_model===true&&selectedVersionInfo?.rule==='quant_l1_residual_v1'&&selectedVersionInfo.version_id===versionId&&<AdaptivePanel key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':selected.archived_at?'Strategia archiviata: ripristina prima di studiare.':selected.active_version_id!==versionId?'Attiva prima la versione quantitativa selezionata.':'')} run={work=>void action(work)} readFile={readLocalFile} request={adaptivePreview} save={sourceInfo&&object(sourceInfo.derived_research_history??{}).available===true?input=>saveResearch('offline_model',input):undefined}/> }
+          {sourceInfo&&object(sourceInfo.research_preview??{}).adaptive_model===true&&selectedVersionInfo?.rule==='quant_l1_residual_v1'&&selectedVersionInfo.version_id===versionId&&<AdaptivePanel key={selectedVersionInfo.version_id} version={selectedVersionInfo} guided={guidedQuant} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':selected.archived_at?'Strategia archiviata: ripristina prima di studiare.':selected.active_version_id!==versionId?'Attiva prima la versione quantitativa selezionata.':'')} run={work=>void action(work)} readFile={readLocalFile} request={adaptivePreview} save={sourceInfo&&object(sourceInfo.derived_research_history??{}).available===true?input=>saveResearch('offline_model',input):undefined}/> }
           {sourceInfo&&object(sourceInfo.derived_research_history??{}).available===true&&<ResearchHistoryPanel key={selected.id} busy={busy||!sessionVisible} run={work=>void action(work)} list={loadResearchHistory} detail={loadResearchRecord} rank={rankResearch} dispose={disposeResearch} versions={versions.items.map(v=>({id:v.version_id,label:`v${v.version_number}`}))}/> }
           <section className="sl-panel" aria-labelledby="sl-quant-title">
             <h2 id="sl-quant-title">Motore quantitativo · L1 + residuo</h2>
@@ -695,7 +710,7 @@ export default function StrategyLabClient() {
                 <label>Fine eclusiva ISO con fuso/UTC<input value={previewEnd} onChange={event=>setPreviewEnd(event.target.value)} placeholder="2026-06-01T11:00:00Z" maxLength={64}/></label>
                 <button type="button" disabled={!previewStart.trim()||!previewEnd.trim()||!Array.isArray(object(quantStatus.provider).compatible_entitlement_kinds)||!(object(quantStatus.provider).compatible_entitlement_kinds as unknown[]).includes(previewKind)} onClick={()=>void action(downloadHistoricalPreview)}>Visualizza anteprima</button>
               </fieldset>
-              {selectedVersionInfo?.rule===QUANT_RULE&&selectedVersionInfo.version_id===versionId&&<QuantImportWizard key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':quantStatus.fixture_available!==true||selected.active_version_id!==versionId?'Attiva la versione quantitativa.':'')} run={work=>void action(work)} readFile={readLocalFile} validate={validateQuantManual} save={(dataset,hash)=>executeQuantImport(dataset,hash)}/>}
+              {selectedVersionInfo?.rule===QUANT_RULE&&selectedVersionInfo.version_id===versionId&&<QuantImportWizard key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':quantStatus.fixture_available!==true||selected.active_version_id!==versionId?'Attiva la versione quantitativa.':'')} run={work=>void action(work)} readFile={readLocalFile} validate={validateQuantManual} save={(dataset,hash)=>executeQuantImport(dataset,hash)} onGuidedSource={setGuidedQuant} onInvalidate={()=>setGuidedQuant(null)}/>}
               <fieldset disabled={busy||!canWrite||transitionWarning||quantStatus.fixture_available!==true||selected.active_version_id!==versionId}>
                 <legend>Importa dati storici tuoi · analisi retrospettiva (compatibilità JSON)</legend><p>Attenzione: il salvataggio di questo flusso conserva lo snapshot normalizzato personale nello storico immutabile insieme al risultato; non è il flusso solo derivato. Non procedere senza diritti specifici di conservazione.</p>
                 <p className="sl-help">JSON: source_description, rights_to_store, availability_delay_ms, retrieved_at, market, timezone, calendar_source, sessions (open, close), evaluation_start, evaluation_end, bars (symbol, start, end, open, high, low, close, volume), quotes (symbol, t, bid, bid_size, ask, ask_size), trades (symbol, t, price, size, trade_id). Decimali come stringhe, timestamp ISO con fuso, quantità mancanti esplicite. Per 20s inserisci trade, non OHLC. Nessuna etichetta, score, previsione o available_at in input. Il periodo valutato va suddiviso in blocchi con massimo 8 decisioni non sovrapposte. Il budget di elaborazione può ridurre i campioni iniziali e richiedere periodi più brevi.</p>
