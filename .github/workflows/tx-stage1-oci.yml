@@ -1,0 +1,104 @@
+name: TX Stage1 OCI private review build
+on:
+  push:
+    branches:
+      - codex/tx-stage1-oci-20261226
+    paths:
+      - '.github/workflows/tx-stage1-oci.yml'
+      - 'tools/stage1-oci/**'
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: tx-stage1-oci-private-single
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.repository == 'Lorexwar00/Trade-X' && github.event_name == 'push' && github.ref == 'refs/heads/codex/tx-stage1-oci-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout reviewed packaging files
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          path: packaging
+      - name: Checkout exact old API
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2d78cf64fc5fffe7659577611a0402bd875a3427
+          persist-credentials: false
+          path: api-old
+      - name: Checkout exact old web
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 7bc0f7f7876464c9bc8d8e68c4c58b00452a1f63
+          persist-credentials: false
+          path: web-old
+      - name: Checkout exact immutable candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 874c690184dcc3c904c4626611a4f08705949b7b
+          persist-credentials: false
+          path: candidate
+      - name: Resolve official base manifests, pin immutable amd64 digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          resolve() {
+            local repo="$1" tag="$2" manifest="$3" index amd
+            index=$(docker buildx imagetools inspect "$repo:$tag" | awk '/^Digest:/{print $2; exit}')
+            [[ "$index" =~ ^sha256:[0-9a-f]{64}$ ]]
+            docker buildx imagetools inspect --raw "$repo@$index" > "$manifest"
+            amd=$(python3 - "$manifest" <<'PY'
+          import json,re,sys
+          d=json.load(open(sys.argv[1]))
+          a=[x["digest"] for x in d["manifests"] if x.get("platform",{}).get("os")=="linux" and x.get("platform",{}).get("architecture")=="amd64"]
+          assert len(a)==1 and re.fullmatch(r"sha256:[0-9a-f]{64}",a[0])
+          print(a[0])
+          PY
+            )
+            printf 'TX_STAGE1_BASE_INDEX %s:%s@%s AMD64=%s\n' "$repo" "$tag" "$index" "$amd" >&2
+            printf '%s@%s' "$repo" "$amd"
+          }
+          py=$(resolve docker.io/library/python 3.12-slim-bookworm "$RUNNER_TEMP/tx-python-index.json")
+          node=$(resolve docker.io/library/node 24.24.0-bookworm-slim "$RUNNER_TEMP/tx-node-index.json")
+          printf 'TX_PIN_PY=%s\nTX_PIN_NODE=%s\n' "$py" "$node" >> "$GITHUB_ENV"
+      - name: Build locked context from immutable Git trees
+        shell: bash
+        run: |
+          set -euo pipefail
+          review="$GITHUB_WORKSPACE/packaging/tools/stage1-oci"
+          python3 "$review/prepare_context.py" "$GITHUB_WORKSPACE/api-old" "$GITHUB_WORKSPACE/web-old" "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/tx-stage1-context" "$review"
+          python3 "$review/entrypoint.py" --selftest
+          python3 -c "import ast,pathlib;ast.parse(pathlib.Path('$review/api_oci.py').read_text())"
+          node --check "$review/web_oci.cjs"
+      - name: Build secret-free immutable image and test without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="ghcr.io/lorexwar00/trade-x-stage1-20261226:review-$GITHUB_SHA"
+          test -z "${TX_STAGE1_CLONE_DATABASE_URL-}"
+          mkdir -m 700 "$RUNNER_TEMP/tx-docker-empty"
+          env -i PATH="$PATH" HOME="$HOME" DOCKER_CONFIG="$RUNNER_TEMP/tx-docker-empty" docker build --platform linux/amd64 --build-arg "PY_BASE=$TX_PIN_PY" --build-arg "NODE_BASE=$TX_PIN_NODE" --tag "$tag" "$RUNNER_TEMP/tx-stage1-context"
+          test "$(docker image inspect --format '{{.Size}}' "$tag")" -le 2000000000
+          docker run --rm --network none "$tag" --selftest
+          docker run --rm --network none --entrypoint python "$tag" -c "import hashlib,json,pathlib; p=pathlib.Path('/opt/tx'); m=json.loads((p/'manifest.json').read_bytes()); assert hashlib.sha256((p/'api_oci.py').read_bytes()).hexdigest()==m['api_harness_sha256'] and hashlib.sha256((p/'web_oci.cjs').read_bytes()).hexdigest()==m['web_harness_sha256']; assert all((p/x).is_dir() for x in ['api-old/app','api-new/app','web-old/.next','web-new/.next']); print('TX_STAGE1_IMAGE_LOCAL_VERIFY_PASS')"
+          printf 'TX_IMAGE_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
+      - name: Push only pre-reviewed private GHCR image, attest immutable digest
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -n "$GHCR_TOKEN"
+          # The owner must independently verify package namespace is unused/private before this job.
+          # New GHCR packages default private; never change visibility here.
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker push "$TX_IMAGE_TAG" | tee "$RUNNER_TEMP/tx-stage1-push.txt"
+          pushed=$(awk '/digest: sha256:/{for(i=1;i<=NF;i++)if($i=="digest:"){print $(i+1)}}' "$RUNNER_TEMP/tx-stage1-push.txt" | tail -n 1)
+          [[ "$pushed" =~ ^sha256:[0-9a-f]{64}$ ]]
+          actual=$(docker buildx imagetools inspect "$TX_IMAGE_TAG" | awk '/^Digest:/{print $2; exit}')
+          test "$pushed" = "$actual"
+          printf 'TX_STAGE1_OCI_IMAGE=ghcr.io/lorexwar00/trade-x-stage1-20261226@%s\n' "$actual"

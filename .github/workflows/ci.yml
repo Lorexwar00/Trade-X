@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    branches-ignore:
+      - codex/tx-stage1-oci-20261226
   pull_request:
   workflow_dispatch:
 
