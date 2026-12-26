@@ -16,6 +16,7 @@ from app.strategy_lab.core import Bar,_utc
 from app.strategy_lab.filter_pipeline import Verdict,_shape,_array,_parse_decimal,_decimal_text,_unique_pairs,_bad_constant
 from app.strategy_lab.advanced_indicators import Indicator,Reading,parse_indicator,read_bars,read_quote,catalog as indicator_catalog
 from app.strategy_lab.trade_evidence import Tape,TRADE_METRICS,metric as tape_metric
+from app.strategy_lab.depth_evidence import Depth,DEPTH_METRIC,metric as depth_metric
 from app.strategy_lab.quantitative import theil_sen_regression,residual_zscore
 from decimal import localcontext,DecimalException
 from app.strategy_lab.core import _decimal_context
@@ -175,9 +176,10 @@ class Quote:
 
 @dataclass(frozen=True,slots=True)
 class StreamEvidence:
-    stream:Stream;sessions:tuple[Session,...];bars:tuple[Bar,...];quotes:tuple[Quote,...]=();tape:Tape|None=None
+    stream:Stream;sessions:tuple[Session,...];bars:tuple[Bar,...];quotes:tuple[Quote,...]=();tape:Tape|None=None;depth:Depth|None=None
     def __post_init__(self):
         if type(self.stream) is not Stream or type(self.sessions) is not tuple or not 1<=len(self.sessions)<=MAX_SESSIONS or any(type(s) is not Session for s in self.sessions) or type(self.bars) is not tuple or type(self.quotes) is not tuple or len(self.bars)+len(self.quotes)>MAX_INPUT_ROWS or any(type(b) is not Bar for b in self.bars) or any(type(q) is not Quote for q in self.quotes):raise ValueError('bounded stream evidence required')
+        if self.depth is not None and (type(self.depth) is not Depth or self.row_count>MAX_INPUT_ROWS):raise ValueError('invalid depth or aggregate row budget')
         if self.tape is not None and (type(self.tape) is not Tape or self.row_count>MAX_INPUT_ROWS):raise ValueError('invalid trade tape or aggregate row budget')
         if any(a.closes>b.opens for a,b in zip(self.sessions,self.sessions[1:])):raise ValueError('calendar sessions overlapping or unordered')
         spans=_spans(self.sessions,self.stream.interval_seconds,self.stream.bar_mode);starts={end:start for start,end in spans}
@@ -188,6 +190,10 @@ class StreamEvidence:
         for q in self.quotes:
             j=bisect_right(starts,q.event_at)-1
             if j<0 or not self.sessions[j].opens<=q.event_at<=self.sessions[j].closes:raise ValueError('quote outside explicit calendar')
+        if self.depth is not None:
+            for snap in self.depth.snapshots:
+                j=bisect_right(starts,snap.event_at)-1
+                if j<0 or not self.sessions[j].opens<=snap.event_at<=self.sessions[j].closes:raise ValueError('depth outside explicit calendar')
         if self.tape is not None:
             coverage_grid={end:start for start,end in spans}
             if any(coverage_grid.get(c.end)!=c.start for c in self.tape.complete):raise ValueError('trade coverage must match exact closed grid')
@@ -196,7 +202,7 @@ class StreamEvidence:
                 j=bisect_right(opens,t.event_at)-1
                 if j<0 or not self.sessions[j].opens<=t.event_at<self.sessions[j].closes:raise ValueError('trade outside declared session')
     @property
-    def row_count(self):return len(self.bars)+len(self.quotes)+(0 if self.tape is None else self.tape.row_count)
+    def row_count(self):return len(self.bars)+len(self.quotes)+(0 if self.tape is None else self.tape.row_count)+(0 if self.depth is None else self.depth.row_count)
 
 
 def _session_days(sessions):
@@ -237,7 +243,7 @@ def effective_evidence(e:Evidence,*,volume_unit:str,quote_size_unit:str|None=Non
     """
     if type(e) is not Evidence or volume_unit not in ('quantity','unknown_or_ticks') or quote_size_unit not in (None,'quantity','unknown'):raise ValueError('explicit effective evidence unit declarations')
     if volume_unit=='quantity' and quote_size_unit in (None,'quantity'):return e
-    return replace(e,streams=tuple(replace(s,bars=s.bars if volume_unit=='quantity' else tuple(replace(b,volume=None) for b in s.bars),tape=s.tape if volume_unit=='quantity' else None,quotes=s.quotes if quote_size_unit in (None,'quantity') else tuple(replace(q,bid_size=None,ask_size=None) for q in s.quotes)) for s in e.streams))
+    return replace(e,streams=tuple(replace(s,bars=s.bars if volume_unit=='quantity' else tuple(replace(b,volume=None) for b in s.bars),tape=s.tape if volume_unit=='quantity' else None,depth=s.depth if volume_unit=='quantity' and quote_size_unit in (None,'quantity') else None,quotes=s.quotes if quote_size_unit in (None,'quantity') else tuple(replace(q,bid_size=None,ask_size=None) for q in s.quotes)) for s in e.streams))
 
 def resample_closed(source:StreamEvidence,target:Stream,*,as_of:datetime)->StreamEvidence:
     """Explicit session-anchored aggregation: only all complete lower bars.
@@ -286,7 +292,7 @@ class _Reader:
     def __init__(self,spec:AdvancedSpec,evidence:Evidence):
         self.evidence_kind=evidence.kind;allowed={s.id:s for s in spec.streams};self.data={s.stream.id:s for s in evidence.streams}
         if any(allowed.get(k)!=v.stream for k,v in self.data.items()) or spec.primary not in self.data:raise ValueError('evidence stream scope differs from immutable spec or primary calendar absent')
-        self.spans={k:_spans(v.sessions,v.stream.interval_seconds,v.stream.bar_mode) for k,v in self.data.items()};self.grids={k:tuple(end for _,end in spans) for k,spans in self.spans.items()};self.rows={k:{b.bar_end:b for b in v.bars} for k,v in self.data.items()};self.starts={k:tuple(s.opens for s in v.sessions) for k,v in self.data.items()};self.quote_events={k:tuple(q.event_at for q in v.quotes) for k,v in self.data.items()};self.cache={};self.work=0;self.cache_enabled=True
+        self.spans={k:_spans(v.sessions,v.stream.interval_seconds,v.stream.bar_mode) for k,v in self.data.items()};self.grids={k:tuple(end for _,end in spans) for k,spans in self.spans.items()};self.rows={k:{b.bar_end:b for b in v.bars} for k,v in self.data.items()};self.starts={k:tuple(s.opens for s in v.sessions) for k,v in self.data.items()};self.quote_events={k:tuple(q.event_at for q in v.quotes) for k,v in self.data.items()};self.depth_events={k:tuple(x.event_at for x in v.depth.snapshots) if v.depth is not None else () for k,v in self.data.items()};self.cache={};self.work=0;self.cache_enabled=True
     def charge(self,n):
         self.work+=n
         if self.work>MAX_WORK:raise ValueError('advanced pipeline work budget exceeded; partition window')
@@ -302,6 +308,12 @@ class _Reader:
         else:
             data=self.data[k];session=self.session(k,cutoff);step=timedelta(seconds=data.stream.interval_seconds)
             if session is None:obs=ret('outside_declared_session')
+            elif i.metric==DEPTH_METRIC:
+                events=self.depth_events[k];lo=bisect_left(events,session.opens);hi=bisect_right(events,cutoff)
+                # Only scan eligible event-time prefix and fixed bounded top N.
+                self.charge(hi-lo+2*i.period+32)
+                value,count,reason,event,known=depth_metric(() if data.depth is None else data.depth.snapshots[lo:hi],data.quotes,self.quote_events[k],cutoff,i.period,i.max_age_seconds)
+                obs=Observation(ref,cutoff,None,Reading(value,i.unit,count,reason,warning='caller_declared_top_depth_not_verified_no_execution_inference'),event,known)
             elif i.metric in ('quote_spread_bps','l1_size_imbalance'):
                 events=self.quote_events[k];lo=bisect_left(events,session.opens);hi=bisect_right(events,cutoff);self.charge(hi-lo+1);eligible=[q for q in data.quotes[lo:hi] if q.available_at<=cutoff]
                 if not eligible:obs=ret('quote_unavailable')

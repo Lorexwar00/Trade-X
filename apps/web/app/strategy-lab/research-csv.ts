@@ -76,14 +76,28 @@ export function prepareScreenEntry(version:VerifiedVersion,member:MemberDoc,stre
  const volume_unit=choice(unit,['quantity','unknown_or_ticks'] as const);
  if(dataset.rights_asserted!==true||dataset.source_kind!=='caller_declared_retrospective'||!Array.isArray(dataset.streams)||!streams.length)throw Error('Dataset personale normalizzato con diritti richiesti.');
  if(dataset.streams.some(raw=>{const x=obj(raw),s=streams.find(o=>o.id===obj(x.stream).id);return !s||Object.keys(obj(x.stream)).length!==Object.keys(s).length||Object.entries(s).some(([k,v])=>obj(x.stream)[k]!==v);}))throw Error('Stream non corrispondente alla versione e strumento scelto.');
- if(volume_unit==='unknown_or_ticks'&&dataset.streams.some(raw=>{const x=obj(raw);return x.trade_tape!==undefined||!Array.isArray(x.bars)||x.bars.some(b=>obj(b).volume!==null);}))throw Error('Unità scanner ignota/tick: nessun volume numerico o tape quantità.');
+ if(volume_unit==='unknown_or_ticks'&&dataset.streams.some(raw=>{const x=obj(raw);return x.trade_tape!==undefined||x.depth_book!==undefined||!Array.isArray(x.bars)||x.bars.some(b=>obj(b).volume!==null);}))throw Error('Unità scanner ignota/tick: nessun volume numerico, tape o profondità quantità.');
  if(!Number.isSafeInteger(member.revision)||member.revision<1||!/^[a-f0-9]{64}$/.test(version.content_hash))throw Error('Revisione o impronta versione non valida.');
  const binding={instrument_id:member.instrument_id,strategy_id:version.strategy_id,version_id:version.version_id,version_hash:version.content_hash,membership_revision:member.revision,mic:member.mic,symbol:member.symbol,currency:member.currency};
  return {instrument_id:member.instrument_id,version_id:version.version_id,volume_unit,dataset,binding};
 }
 export function prepareScannerPackage(universe:UniverseDoc|null,useSaved:boolean,entries:ScreenEntry[],selectedIds:string[],rights:boolean):ScannerPackage{
  if(rights!==true||(!useSaved&&(!universe||universe.rights_asserted!==true))||useSaved&&universe!==null||!selectedIds.length||selectedIds.length>8||entries.length>64||new Set(entries.map(e=>e.instrument_id+'\0'+e.version_id)).size!==entries.length||entries.some(e=>!selectedIds.includes(e.version_id)||e.binding.instrument_id!==e.instrument_id||e.binding.version_id!==e.version_id||!useSaved&&!universe!.observations.some(m=>m.instrument_id===e.instrument_id&&m.revision===e.binding.membership_revision&&m.mic===e.binding.mic&&m.symbol===e.binding.symbol&&m.currency===e.binding.currency)))throw Error('Pacchetto scanner con scope, diritti e selezioni coerenti richiesto.');
- let count=0;for(const entry of entries){if(!Array.isArray(entry.dataset.streams))throw Error('Stream scanner mancante.');for(const raw of entry.dataset.streams){const x=obj(raw);if(!Array.isArray(x.bars)||!Array.isArray(x.quotes))throw Error('Barre e quote scanner richieste.');count+=x.bars.length+x.quotes.length;if(x.trade_tape!==undefined){const t=obj(x.trade_tape);if(!Array.isArray(t.trades)||!Array.isArray(t.complete_intervals))throw Error('Tape scanner non valido.');count+=t.trades.length+t.complete_intervals.length;}}}if(count>5000)throw Error('Massimo 5000 righe evidenza complessive prima delle derivazioni.');
+ let count=0;
+ const add=(n:number)=>{count+=n;if(count>5000)throw Error('Massimo 5000 righe evidenza complessive prima delle derivazioni.');};
+ for(const entry of entries){
+  if(!Array.isArray(entry.dataset.streams))throw Error('Stream scanner mancante.');
+  for(const raw of entry.dataset.streams){
+   const x=obj(raw);if(!Array.isArray(x.bars)||!Array.isArray(x.quotes))throw Error('Barre e quote scanner richieste.');
+   add(x.bars.length+x.quotes.length);
+   if(x.trade_tape!==undefined){const t=obj(x.trade_tape);if(!Array.isArray(t.trades)||!Array.isArray(t.complete_intervals))throw Error('Tape scanner non valido.');add(t.trades.length+t.complete_intervals.length);}
+   if(x.depth_book!==undefined){
+    const d=obj(x.depth_book);if(!Array.isArray(d.snapshots))throw Error('Snapshot profondità scanner non validi.');
+    add(d.snapshots.length);
+    for(const snap of d.snapshots){const b=obj(snap);if(!Array.isArray(b.bids)||!Array.isArray(b.asks))throw Error('Livelli profondità scanner non validi.');add(b.bids.length+b.asks.length);}
+   }
+  }
+ }
  const data={...(useSaved?{}:{universe}),datasets:entries.map(({binding,...wire})=>wire)};boundResearchPackage(data);
  return {data,bindings:entries.map(e=>e.binding)};
 }

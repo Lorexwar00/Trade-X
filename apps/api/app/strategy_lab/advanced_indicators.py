@@ -13,6 +13,7 @@ from app.strategy_lab.core import Bar, _decimal_context, _wilder_rsi
 from app.strategy_lab.filter_pipeline import _decimal_text, _parse_decimal, _shape
 from app.strategy_lab.quantitative import parkinson_variance, theil_sen_slope, l1_quote_imbalance
 from app.strategy_lab.trade_evidence import TRADE_METRICS
+from app.strategy_lab.depth_evidence import DEPTH_METRIC,MAX_LEVELS
 
 FORMULA='advanced-indicators-v1'
 P_MIN=2; P_MAX=200
@@ -48,6 +49,7 @@ DEF:Mapping[str,Definition]={
  'parkinson_volatility_pct':Definition('percent','100*sqrt(mean ln(H/L)^2/(4 ln 2)); not annualized',('high','low')),
  'theil_sen_time_slope':Definition('price_per_second','Median pairwise time slope of N contiguous closes',('close',),2,128),
  'l1_size_imbalance':Definition('ratio','(bid size-ask size)/(bid size+ask size); requires uncrossed two-sided quote with both sizes>0',('bid','ask','bid_size','ask_size'),1,1,extra=('max_age_seconds',)),
+ DEPTH_METRIC:Definition('ratio','(sum bid quantity - sum ask quantity)/(sum both) at first N complete declared L2 levels per side; matching same-event BBO and max age required',('depth_snapshot','depth_levels','depth_tick','bid','ask','bid_size','ask_size'),1,MAX_LEVELS,extra=('max_age_seconds',)),
  'trade_poc_price':Definition('price','Price with greatest declared transaction quantity at exact tick; ties choose lower price; last N complete closed intervals',('trade_price','trade_quantity','tick','complete_intervals'),1,64),
  'trade_vwap_price':Definition('price','Sum trade price × quantity / quantity, last N declared complete closed intervals; no bar proxy',('trade_price','trade_quantity','complete_intervals'),1,64),
  'roll_trade_spread':Definition('price','Roll spread estimate from ordered trade prices over N closed intervals; negative covariance only',('trade_price','complete_intervals'),1,64),
@@ -56,7 +58,7 @@ DEF:Mapping[str,Definition]={
  'quote_spread_bps':Definition('bps','10000*(ask-bid)/mid; uncrossed two-sided quote, no inferred sizes',('bid','ask'),1,1,extra=('max_age_seconds',)),
 }
 RESEARCH_GATES={
- 'footprint_l2_l3':{'available':False,'reason':'depth_orderbook_aggressor_evidence_required_no_synthetic_book'},
+ 'footprint_l2_l3':{'available':False,'reason':'aggressor_and_order_level_event_evidence_required_no_synthetic_footprint'},
  'platt_probability':{'available':False,'engine':'quant-research-v1','reason':'strictly_prior_completed_labels_and_calibration_required'},
  'expected_value_net':{'available':False,'engine':'quant-research-v1','reason':'calibrated_probability_realistic_costs_and_prior_outcomes_required'},
  'adaptive_threshold':{'available':False,'engine':'quant-research-v1','reason':'versioned_prior_acceptance_history_required'},
@@ -114,8 +116,9 @@ def catalog()->dict:
         if 'signal_period' in d.extra:defaults['signal_period']=9
         if 'multiplier' in d.extra:defaults['multiplier']='2'
         if 'max_age_seconds' in d.extra:defaults['max_age_seconds']=10
+        if key==DEPTH_METRIC:defaults['period']=5
         if 'benchmark_stream' in d.extra:defaults['benchmark_stream']='benchmark'
-        metrics[key]={'unit':d.unit,'formula':d.formula,'formula_version':FORMULA,'input_fields':list(d.fields),'period_min':d.period_min,'period_max':d.period_max,'recursive':d.recursive,'parameters':list(d.extra),'defaults':defaults,'available_without_feed':not key.startswith('quote_') and not key.startswith('l1_') and key not in TRADE_METRICS and 'benchmark_stream' not in d.extra}
+        metrics[key]={'unit':d.unit,'formula':d.formula,'formula_version':FORMULA,'input_fields':list(d.fields),'period_min':d.period_min,'period_max':d.period_max,'recursive':d.recursive,'parameters':list(d.extra),'defaults':defaults,'available_without_feed':not key.startswith('quote_') and not key.startswith('l1_') and key not in TRADE_METRICS and key!=DEPTH_METRIC and 'benchmark_stream' not in d.extra}
     return {'metrics':metrics,'gated_research':{k:dict(v) for k,v in RESEARCH_GATES.items()},'recursive_history':'up_to_4x_minimum; SMA/Wilder seeds; sensitivity at 2x minimum; no automatic performance claim'}
 
 @dataclass(frozen=True,slots=True)
@@ -195,6 +198,7 @@ def _compute(i:Indicator,rows:Sequence[Bar])->tuple[D|None,str|None]:
 
 def read_bars(i:Indicator,rows:Sequence[Bar],*,complete_session:bool=False)->Reading:
     if type(i) is not Indicator or not isinstance(rows,(list,tuple)) or len(rows)>5000 or any(type(r) is not Bar for r in rows):raise ValueError('bounded indicator rows required')
+    if i.metric==DEPTH_METRIC:return Reading(None,i.unit,0,'explicit_depth_evidence_required')
     if i.metric in TRADE_METRICS or i.benchmark_stream is not None:return Reading(None,i.unit,0,'explicit_trade_or_paired_evidence_required')
     if i.metric.startswith('quote_') or i.metric.startswith('l1_'):return Reading(None,i.unit,0,'quote_evidence_required')
     if len(rows)<i.minimum_bars:return Reading(None,i.unit,len(rows),'insufficient_warmup')

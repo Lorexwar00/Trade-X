@@ -44,7 +44,7 @@ class AdvancedIndicatorTests(unittest.TestCase):
         self.assertAlmostEqual(read_bars(Indicator('session_bar_vwap_proxy',1),rows,complete_session=True).value,D(680)/D(60),places=20)
         q=Indicator('l1_size_imbalance',1,max_age_seconds=10);self.assertEqual(read_quote(q,D(99),D(101),D(15),D(4)).value,D('0.5789473684210526315789473684210526'));self.assertEqual(read_quote(q,D(99),D(101),None,D(4)).reason,'quote_size_unavailable');self.assertEqual(read_quote(Indicator('quote_spread_bps',1,max_age_seconds=10),D(99),D(101),None,None).value,D(200))
     def test_catalog_gated_not_fake_inputs(self):
-        c=catalog();self.assertEqual(len(c['metrics']),31);self.assertFalse(c['metrics']['trade_poc_price']['available_without_feed']);self.assertIn('complete_intervals',c['metrics']['trade_poc_price']['input_fields']);self.assertFalse(c['gated_research']['platt_probability']['available']);self.assertFalse(c['gated_research']['footprint_l2_l3']['available'])
+        c=catalog();self.assertEqual(len(c['metrics']),32);self.assertFalse(c['metrics']['trade_poc_price']['available_without_feed']);self.assertIn('complete_intervals',c['metrics']['trade_poc_price']['input_fields']);self.assertFalse(c['gated_research']['platt_probability']['available']);self.assertFalse(c['gated_research']['footprint_l2_l3']['available'])
         for key in DEF:self.assertEqual(parse_indicator(c['metrics'][key]['defaults']).metric,key)
         with self.assertRaises(ValueError):parse_indicator({'metric':'macd_line','period':12,'slow_period':26,'signal_period':9})
 

@@ -52,7 +52,7 @@ def clipped(e,w):
     # the last decision and late availability cannot enter this fold. No
     # OHLC next-open proxy can pull an unclosed post-cutoff row across split.
     cutoff=w.decisions[-1]
-    return replace(e,streams=tuple(replace(s,bars=tuple(b for b in s.bars if b.bar_end<=cutoff and b.available_at<=cutoff),quotes=tuple(q for q in s.quotes if q.event_at<=cutoff and q.available_at<=cutoff),tape=None if s.tape is None else s.tape.clipped(cutoff)) for s in e.streams))
+    return replace(e,streams=tuple(replace(s,bars=tuple(b for b in s.bars if b.bar_end<=cutoff and b.available_at<=cutoff),quotes=tuple(q for q in s.quotes if q.event_at<=cutoff and q.available_at<=cutoff),tape=None if s.tape is None else s.tape.clipped(cutoff),depth=None if s.depth is None else s.depth.clipped(cutoff)) for s in e.streams))
 
 def normalize_candidate(v,pipeline,tag):
     params={'pipeline':pipeline.canonical_json(),'simulation':dict(v.parameters)['simulation']};seed=content_digest({'base':v.content_hash,'parameters':params,'tag':tag})

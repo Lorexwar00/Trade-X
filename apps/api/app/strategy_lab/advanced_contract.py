@@ -12,6 +12,7 @@ from app.strategy_lab.core import Bar,_utc
 from app.strategy_lab.advanced_pipeline import (SCHEMA,RULE,ENGINE,MAX_STREAMS,MAX_SESSIONS,MAX_INPUT_ROWS,MAX_DECISIONS,AdvancedSpec,Stream,Session,Quote,StreamEvidence,Evidence,parse_json,evaluate,_grid,catalog,resample_closed)
 from app.strategy_lab.advanced_indicators import Indicator
 from app.strategy_lab.trade_evidence import parse_tape,TRADE_METRICS,Tape,Trade,CompleteInterval
+from app.strategy_lab.depth_evidence import parse_depth
 from app.strategy_lab.filter_pipeline import _shape,_parse_decimal,_decimal_text
 from app.strategy_lab.filter_pipeline_version import parse_simulation_json
 
@@ -48,7 +49,7 @@ def parse_preview_dataset(spec:AdvancedSpec,raw:object):
     if d['source_kind']!='caller_declared_retrospective' or d['rights_asserted'] is not True or type(d['source_description']) is not str or not 1<=len(d['source_description'].strip())<=256 or len(d['source_description'])>256 or any(ord(x)<32 for x in d['source_description']):raise ValueError('explicit caller-held rights and source description required')
     streams=[];count=0
     for item in _rows(d['streams'],MAX_STREAMS):
-        item=_shape(item,{'stream','sessions','bars','quotes'}|({'trade_tape'} if type(item) is dict and 'trade_tape' in item else set()),'stream evidence')
+        item=_shape(item,{'stream','sessions','bars','quotes'}|({k for k in ('trade_tape','depth_book') if k in item} if type(item) is dict else set()),'stream evidence')
         # Stream identity is exact, never inferred from names or provider labels.
         declared=Stream(**_shape(item['stream'],set(spec.streams[0].document()),'stream scope'))
         scope=next((x for x in spec.streams if declared==x),None)
@@ -69,9 +70,11 @@ def parse_preview_dataset(spec:AdvancedSpec,raw:object):
         for row in quotes:
             r=_shape(row,{'event_at','available_at','bid','ask','bid_size','ask_size'},'quote');qrows.append(Quote(_timestamp(r['event_at']),_timestamp(r['available_at']),_parse_decimal(r['bid']),_parse_decimal(r['ask']),_optional_decimal(r['bid_size']),_optional_decimal(r['ask_size'])))
         tape=parse_tape(item['trade_tape'],_timestamp) if 'trade_tape' in item else None
+        depth=parse_depth(item['depth_book'],_timestamp) if 'depth_book' in item else None
         if tape is not None:count+=tape.row_count
+        if depth is not None:count+=depth.row_count
         if count>MAX_INPUT_ROWS:raise ValueError('aggregate input row limit exceeded')
-        streams.append(StreamEvidence(scope,tuple(sessions),tuple(bars),tuple(qrows),tape))
+        streams.append(StreamEvidence(scope,tuple(sessions),tuple(bars),tuple(qrows),tape,depth))
     start,end=_timestamp(d['requested_start']),_timestamp(d['requested_end'])
     if start>=end:raise ValueError('invalid requested retrospective window')
     derivations=[];supplied={s.stream.id:s for s in streams};expected={s.id:s for s in spec.streams}
@@ -101,7 +104,7 @@ def _group(g,config):
 
 
 def _evidence_document(e:Evidence):
-    out={'kind':e.kind,'rights_asserted':e.rights_asserted,'streams':[{'stream':s.stream.document(),'sessions':[{'open':x.opens.isoformat(),'close':x.closes.isoformat(),'trading_day':None if getattr(x,'trading_day',None) is None else x.trading_day.isoformat()} for x in s.sessions],'bars':s.bars,'quotes':s.quotes,**({'trade_tape':s.tape.document()} if s.tape is not None else {})} for s in e.streams]}
+    out={'kind':e.kind,'rights_asserted':e.rights_asserted,'streams':[{'stream':s.stream.document(),'sessions':[{'open':x.opens.isoformat(),'close':x.closes.isoformat(),'trading_day':None if getattr(x,'trading_day',None) is None else x.trading_day.isoformat()} for x in s.sessions],'bars':s.bars,'quotes':s.quotes,**({'trade_tape':s.tape.document()} if s.tape is not None else {}),**({'depth_book':s.depth.document()} if s.depth is not None else {})} for s in e.streams]}
     if e.derivations:out['derive_streams']=[{'target':t,'source':s} for t,s in e.derivations]
     return out
 
