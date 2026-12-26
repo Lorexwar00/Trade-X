@@ -24,10 +24,11 @@ export function versionBacktestPolicy(version:VerifiedVersion|null,selectedId:st
   if(version.rule==='quant_l1_residual_v1')return {allowed:false,reason:'Per la versione quantitativa usa il pannello L1 + residuo, non il backtest a candele.'};
   if(version.rule==='filter_pipeline_v2')return {allowed:false,reason:'Pipeline avanzata: usa il pannello dedicato Simulazione avanzata di capitale oppure la prova segnali; niente backtest generico o forward.'};
   if(version.rule==='filter_pipeline_v1')return {allowed:false,reason:'Per questa pipeline usa il pannello Test pipeline con i tuoi dati storici; non il backtest generico.'};
+  if(version.rule==='session_orb_v1')return {allowed:false,reason:'ORB ricorrente: usa la simulazione retrospettiva dedicata, non il backtest generico o forward.'};
   return {allowed:false,reason:'La famiglia di questa versione non è supportata da questo modulo.'};
 }
 export function cloneVersionDraft(version:VerifiedVersion) {
-  const engine=LEGACY_RULES.has(version.rule)?'engine-v1':version.rule==='quant_l1_residual_v1'?'quant-research-v1':version.rule==='filter_pipeline_v1'?'filter-pipeline-v1':version.rule==='filter_pipeline_v2'?'filter-pipeline-v2':null;
+  const engine=LEGACY_RULES.has(version.rule)?'engine-v1':version.rule==='quant_l1_residual_v1'?'quant-research-v1':version.rule==='filter_pipeline_v1'?'filter-pipeline-v1':version.rule==='filter_pipeline_v2'?'filter-pipeline-v2':version.rule==='session_orb_v1'?'session-orb-v1':null;
   if(engine===null)throw new Error('Famiglia versione non supportata.');
   return {rule:version.rule,engineVersion:engine,parameters:JSON.stringify(version.parameters,null,2),reason:'',
     base:{strategy_id:version.strategy_id,version_id:version.version_id,version_number:version.version_number,content_hash:version.content_hash,engine_version:version.engine_version}};

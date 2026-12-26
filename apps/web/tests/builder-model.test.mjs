@@ -61,3 +61,16 @@ test('new paired and trade metrics are typed and require exact declared benchmar
  d.streams[0].interval_seconds=d.streams[1].interval_seconds;f.right={kind:'threshold',value:'0'};assert.deepEqual(validateAdvanced(d,next),{});const p=compileAdvanced(d,next);assert.deepEqual(compileAdvanced(hydrateAdvanced(p,next),next),p);
  f.left.indicator.benchmark_stream=f.left.stream;assert.ok(validateAdvanced(d,next)[f.id+'-left']);
 });
+
+import {SESSION_ORB_RULE,SESSION_ORB_ENGINE,SESSION_ORB_DEFAULTS,SESSION_ORB_KEYS,validateSessionOrb} from '../app/strategy-lab/builder-model.ts';
+import {cloneVersionDraft,versionBacktestPolicy} from '../app/strategy-lab/version-policy.ts';
+test('recurring ORB typed defaults and canonical spec-only roundtrip, legacy export intact',()=>{
+ const f=readFamilies(catalog).find(f=>f.rule===SESSION_ORB_RULE);
+ assert.equal(f.engine_version,SESSION_ORB_ENGINE);assert.deepEqual(f.defaults,SESSION_ORB_DEFAULTS);assert.deepEqual(f.required_parameters,SESSION_ORB_KEYS);
+ assert.equal(validateSessionOrb(SESSION_ORB_DEFAULTS),'');
+ for(const change of [{bar_minutes:'7'},{timeZone:'UTC'},{timezone:'invalid/zone'},{range_end:'08:34'},{max_entries_per_day:'5'},{exit_after_bars:'0'},{direction:'short'}])assert.ok(validateSessionOrb({...SESSION_ORB_DEFAULTS,...change}));
+ const p={...SESSION_ORB_DEFAULTS,exit_after_bars:'6',max_entries_per_day:'2'};
+ const e=makeExport(p,'a'.repeat(64),null,SESSION_ORB_RULE);assert.deepEqual(readExport(JSON.stringify(e)),e);assert.throws(()=>readExport(JSON.stringify({...e,engine_version:'engine-v1'})));assert.throws(()=>readExport(JSON.stringify({...e,parameters:{...p,stop:'10'}})));
+ const version={rule:SESSION_ORB_RULE,engine_version:SESSION_ORB_ENGINE,version_id:'x',version_number:1,strategy_id:'s',content_hash:'a'.repeat(64),parameters:p};
+ assert.deepEqual(JSON.parse(cloneVersionDraft(version).parameters),p);assert.equal(versionBacktestPolicy(version,'x').allowed,false);
+});

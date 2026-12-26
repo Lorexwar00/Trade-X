@@ -147,7 +147,7 @@ def _scope_rule(version,member):
         return (s.symbol,s.mic,s.currency)==(member.symbol,member.mic,member.currency)
     if version.rule is Rule.FILTER_PIPELINE_V1:
         sp,sim=v1_parameters(dict(version.parameters));return (sp.symbol,sim.market)==(member.symbol,member.mic)
-    return version.rule is not Rule.QUANT_L1_RESIDUAL
+    return version.rule not in (Rule.QUANT_L1_RESIDUAL,Rule.SESSION_ORB)
 
 def parse_screen_data(raw,version,member):
     d=_shape(raw,{'instrument_id','version_id','volume_unit','dataset'},'screen dataset')
@@ -211,6 +211,7 @@ def _evaluate(v,data,s,bar,work_left):
         if work>work_left:raise ValueError('aggregate scanner work budget exceeded')
         trace=evaluate_pipeline(spec,visible,as_of=cutoff,expected_bar_end=cutoff,scheduled_gap=_gap(s))
         return trace.verdict.value,'typed_pipeline',result_payload(trace),work
+    if v.rule is Rule.SESSION_ORB:return 'unknown','dedicated_session_orb_preview_not_scanner',None,0
     if v.rule is Rule.QUANT_L1_RESIDUAL:return 'unknown','dedicated_quant_research_not_scanner',None,0
     if s.stream.bar_mode!='fixed':return 'unknown','legacy_requires_fixed_bar_interval',None,0
     params=_typed_parameters(v);required=_required_bars(v,params);visible=tuple(b for b in s.bars if b.bar_end<=cutoff and b.available_at<=cutoff);work=len(visible)
@@ -248,6 +249,7 @@ def screen(universe:Universe,versions:Sequence[StrategyVersion],datasets:Sequenc
                 def emit(outcome,reason,**kw):rows.append({**row,'outcome':outcome,'reason':reason,**kw})
                 reason=membership_filter(m,filters,cut)
                 if reason:emit(*reason);continue
+                if v.rule is Rule.SESSION_ORB:emit('excluded','dedicated_session_orb_preview_not_scanner');continue
                 if not _scope_rule(v,m):emit('excluded','immutable_strategy_scope_mismatch_or_quant_family');continue
                 data=evidence.get((identity,v.version_id))
                 if data is None:emit('unknown','dataset_missing');continue
@@ -297,7 +299,7 @@ def synthetic_screen(versions,filters,*,as_of):
                 a=begin+j*step;b=a+step;price=D(100)+D(j)/D(10);bars.append(Bar(scope.symbol,a,b,b,price,price+D('0.2'),price-D('0.2'),price,100+j))
             e=Evidence((StreamEvidence(scope,(Session(begin,cut),),tuple(bars)),),'synthetic',True);datasets.append(ScreenData(m.instrument_id,v.version_id,scope.id,e,begin+step,cut+timedelta(microseconds=1),'server synthetic v1 fixture','quantity'))
     for v in ordered:
-        if v.rule not in (Rule.FILTER_PIPELINE_V1,Rule.FILTER_PIPELINE_V2,Rule.QUANT_L1_RESIDUAL):
+        if v.rule not in (Rule.FILTER_PIPELINE_V1,Rule.FILTER_PIPELINE_V2,Rule.QUANT_L1_RESIDUAL,Rule.SESSION_ORB):
             if v.rule is Rule.ORB:continue # absolute session pin cannot be fabricated
             params=_typed_parameters(v);count=max(3,(_required_bars(v,params) or 20)+2);step=timedelta(minutes=5)
             for m in sorted(members.values(),key=lambda m:m.instrument_id):

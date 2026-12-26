@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {readFileSync} from 'node:fs';
 const catalog=JSON.parse(readFileSync(new URL('./fixtures/builder-catalog.json',import.meta.url),'utf8'));
 const preview=JSON.parse(readFileSync(new URL('./fixtures/builder-preview.json',import.meta.url),'utf8'));
+const orbFixture=JSON.parse(readFileSync(new URL('./fixtures/session-orb-fixtures.json',import.meta.url),'utf8'));
 const advancedFixtures=JSON.parse(readFileSync(new URL('./fixtures/advanced-fixtures.json',import.meta.url),'utf8'));
 const capitalFixtures=JSON.parse(readFileSync(new URL('./fixtures/capital-fixtures.json',import.meta.url),'utf8'));
 const researchFixtures=JSON.parse(readFileSync(new URL('./fixtures/research-fixtures.json',import.meta.url),'utf8'));
@@ -54,9 +55,9 @@ try{
   if(path===root+'/watchlist'){if(method==='GET')return watchlist??monitoringFixtures.empty;assert.equal(method,'POST');if(watchlist===null){assert.deepEqual(payload,monitoringFixtures.member);watchlist=monitoringFixtures.created;}else{assert.deepEqual(payload,{...monitoringFixtures.member,listed_at:monitoringFixtures.created.current[0].listed_at,expected_revision:1,member:false,watchlisted:false,blacklisted:false});watchlist=monitoringFixtures.removed;}return watchlist;}
   if(path===root+'/screen-preview'){assert.deepEqual(payload.versions,[{strategy_id:sid,version_id:vid2}]);assert.equal(payload.mode,'synthetic');assert.equal(payload.universe,null);assert.deepEqual(payload.datasets,[]);return researchFixtures.screen;}
   if(path===root+'/news-preview'){if(payload.mode==='caller_declared'){assert.deepEqual(payload.package,researchFixtures.news_manual_package);assert.equal(payload.as_of,researchFixtures.news_manual_cutoff);return researchFixtures.news_manual;}assert.equal(payload.package,null);return researchFixtures.news;}
-  if(path===root+'/builder-preview')return payload.rule==='filter_pipeline_v2'?advancedFixtures.synthetic:preview;
+  if(path===root+'/builder-preview')return payload.rule==='session_orb_v1'?orbFixture.synthetic:payload.rule==='filter_pipeline_v2'?advancedFixtures.synthetic:preview;
   if(path===root+'/advanced-preview'){assert.equal(payload.version.rule,'filter_pipeline_v2');assert.equal(payload.dataset.rights_asserted,true);return advancedFixtures.manual;}
-  if(path===root+'/validate')return {valid:true,rule:payload.rule,engine_version:payload.engine_version,normalized_parameters:payload.parameters,semantic_hash:payload.rule==='filter_pipeline_v2'?advancedFixtures.synthetic.semantic_hash:preview.semantic_hash,data_readiness:'not_evaluated'};
+  if(path===root+'/validate')return {valid:true,rule:payload.rule,engine_version:payload.engine_version,normalized_parameters:payload.parameters,semantic_hash:payload.rule==='session_orb_v1'?orbFixture.synthetic.semantic_hash:payload.rule==='filter_pipeline_v2'?advancedFixtures.synthetic.semantic_hash:preview.semantic_hash,data_readiness:'not_evaluated'};
   if(path===root&&method==='POST'){saved={id:sid,name:payload.name,revision:1,active_version_id:null,archived_at:null};const versionHash=payload.version.rule==='quant_l1_residual_v1'?adaptiveFixtures.version_hash:hash;version={strategy_id:sid,version_id:vid,version_number:1,strategy_name:saved.name,content_hash:versionHash,is_active:false,spec:{strategy_id:sid,version_id:vid,version_number:1,content_hash:versionHash,...payload.version}};versions=[version];return {strategy:saved};}
   if(path===root+'/'+sid)return {strategy:saved};
   if(path===root+'/'+sid+'/versions'&&method==='POST'){assert.equal(payload.expected_revision,saved.revision);saved={...saved,revision:saved.revision+1};version={strategy_id:sid,version_id:vid2,version_number:2,strategy_name:saved.name,content_hash:payload.version.rule==='filter_pipeline_v2'?capitalFixtures.version_hash:'b'.repeat(64),is_active:false,spec:{strategy_id:sid,version_id:vid2,version_number:2,content_hash:payload.version.rule==='filter_pipeline_v2'?capitalFixtures.version_hash:'b'.repeat(64),...payload.version}};versions=[version,...versions];return {strategy:saved};}
@@ -64,6 +65,7 @@ try{
   if(path.startsWith(root+'/'+sid+'/versions/'))return {version:versions.find(v=>path.endsWith('/'+v.version_id))};
   if(path===root+'/'+sid+'/promotions'){assert.equal(payload.expected_revision,saved.revision);saved={...saved,revision:saved.revision+1,active_version_id:payload.version_id};versions=versions.map(v=>({...v,is_active:v.version_id===payload.version_id}));return {active_version_id:payload.version_id,revision:saved.revision};}
   if(path===root+'/'+sid+'/runs')return {items:run?[run]:[],has_more:false,next_cursor:null};
+  if(path===root+'/'+sid+'/session-orb-preview'){assert.equal(method,'POST');assert.equal(payload.version_id,vid);assert.deepEqual(payload.dataset,orbFixture.dataset);return {...orbFixture.manual,version_id:vid,version_hash:versions.find(v=>v.version_id===vid).content_hash};}
   if(path===root+'/'+sid+'/adaptive-preview'){assert.equal(method,'POST');assert.equal(payload.version_id,vid);assert.equal(saved.active_version_id,vid);assert.deepEqual(payload.settings,adaptiveFixtures.settings);if(payload.dataset!==null){assert.deepEqual(payload.dataset,adaptiveFixtures.manual_data);return adaptiveFixtures.manual;}return adaptiveFixtures.synthetic;}
   if(path===root+'/'+sid+'/quant-status')return {fixture_available:saved?.active_version_id===vid&&version?.spec.rule==='quant_l1_residual_v1',active_quant_version:saved?.active_version_id===vid&&version?.spec.rule==='quant_l1_residual_v1'?{version_id:vid,content_hash:adaptiveFixtures.version_hash}:null,provider:{compatible_entitlement_kinds:[],live_read_enabled:false,crypto_research_import_enabled:false,credentials_configured:false}};
   if(path===root+'/'+sid+'/archive'){assert.equal(method,'POST');assert.equal(payload.expected_revision,saved.revision,'archive CAS');assert.equal(payload.archived,saved.archived_at===null,'archive transition must toggle existing state');saved={...saved,revision:saved.revision+1,archived_at:payload.archived?now:null};return {strategy:saved};}
@@ -228,6 +230,37 @@ try{
  await field('Modello opportunità OOS','1');assert.equal(await click('Esegui studio modello offline (senza salvare)'),false);await field('Modello opportunità OOS','8');await field('Seleziona un contesto esatto prima dello studio',true);await field('Seleziona un contesto esatto prima dello studio',false);await clickReady('Esegui studio modello offline (senza salvare)');await until(()=>visible('Risultato modello offline · INCONCLUDENTE'),'G09 actual synthetic report');assert.equal(await visible('OOS unica (modello congelato)'),true);assert.equal(await visible('Brier non migliore del benchmark costante calcolato sul train'),true);assert.equal(await visible('Nessuna promozione modello consentita.'),true);assert.equal(run,null);
  await field('Modello fonte','caller_declared');const modelFile=join(temp,'model-declared-fixture.json');await writeFile(modelFile,JSON.stringify(adaptiveFixtures.manual_data));await putFile('section[aria-label="Studio modello offline"] input[type=file]',modelFile);assert.equal(await click('Esegui studio modello offline (senza salvare)'),false);await field('Dichiaro i diritti sull’uso dei dati personali per questo studio offline (non salvato)',true);await clickReady('Esegui studio modello offline (senza salvare)');await until(()=>visible('Fonte personale retrospettiva dichiarata'),'G09 actual manual report');assert.equal(await visible('Nessuna promozione modello consentita.'),true);assert.equal(run,null);assert.equal(calls.filter(x=>x.path===root+'/'+sid+'/adaptive-preview').length,2);
  console.log('G09 Chromium actual DOM PASS: explicit active immutable quant version, native chronological settings, invalid OOS count blocked, synthetic result and sealed OOS, personal data rights gate, no model promotion or save. Mocked API; real ASGI and PG separately tested.');
+ // Recurring ORB: a fresh isolated fixture strategy, typed config and CSV evidence.
+ saved=null;version=null;versions=[];run=null;await clickReady('Aggiorna elenco e sessione');await until(()=>visible('Nessuna strategia registrata.'),'ORB fixture reset');
+ await clickReady('Imposta tesi NQ ORB 5m');await until(()=>visible('Massimo ingressi al giorno/seduta'),'ORB typed editor');
+ assert.equal(await evaluate(`document.querySelector('[aria-labelledby=sl-create-title]').querySelectorAll('textarea').length`),0);
+ assert.equal(await evaluate(`(${fieldQuery('Fuso orario IANA')}).value`),'America/Chicago');
+ assert.equal(await evaluate(`(${fieldQuery('Inizio range locale')}).value`),'08:30');
+ assert.equal(await evaluate(`(${fieldQuery('Fine range locale')}).value`),'09:00');
+ await field('Uscita dopo N barre complete','0');assert.equal(await click('Crea nuova strategia'),false);await field('Uscita dopo N barre complete','5');
+ await clickReady('Prova ORB su esempio sintetico');await until(()=>visible('Esempio didattico sintetico'),'ORB fixture result');assert.equal(saved,null);
+ await clickReady('Esporta configurazione ORB');const orbExport=join(temp,'Trade-X-configurazione-ORB.json');
+ const orbSpec=await until(async()=>JSON.parse(await readFile(orbExport,'utf8')),'ORB export');assert.deepEqual(orbSpec.parameters,orbFixture.parameters);
+ await putFile(configInput,orbExport);await until(()=>visible('Specifica importata in bozza'),'ORB import');
+ await field('Nome della strategia','Synthetic NQ ORB');await clickReady('Crea nuova strategia');await until(()=>visible('Simulazione ORB con dati storici tuoi'),'ORB saved version');
+ assert.equal(version.spec.rule,'session_orb_v1');assert.deepEqual(version.spec.parameters,orbFixture.parameters);assert.equal(saved.active_version_id,null);assert.equal(await click('Esegui backtest'),false);
+ const orbBefore=structuredClone(versions[0]),od=orbFixture.dataset;
+ await field('Contratto specifico',od.instrument.contract_symbol);await field('Valuta (ISO 3 lettere)',od.instrument.currency);await field('Tick minimo dichiarato',od.instrument.tick_size);await field('Quantità simulata',od.instrument.quantity);await field('Valore del punto dichiarato',od.instrument.point_value);await field('Cutoff ISO con fuso/UTC',od.as_of);await field('Fonte e descrizione dei dati',od.source_description);
+ const sessionCsv=join(temp,'orb-sessions.csv'),barCsv=join(temp,'orb-bars.csv');
+ const csvText=(rows,columns)=>[columns.join(','),...rows.map(r=>columns.map(k=>r[k]).join(','))].join('\n')+'\n';
+ await writeFile(sessionCsv,csvText(od.sessions,['trading_date','open','close']));await writeFile(barCsv,csvText(od.bars,['symbol','start','end','available_at','open','high','low','close']));
+ await putFile('section[aria-label="Simulazione ORB con dati storici tuoi"] input[data-orb-file="sessions"]',sessionCsv);
+ // The second file input lives in another label, therefore use the specific
+ // DOM selector rather than CSS sibling position.
+ await until(()=>visible('1 righe.'),'ORB sessions CSV parsed');
+ await putFile('section[aria-label="Simulazione ORB con dati storici tuoi"] input[data-orb-file="bars"]',barCsv);
+ await until(()=>visible(`${od.bars.length} righe.`),'ORB bars CSV parsed');
+ assert.equal(await click('Esegui simulazione ORB non salvata'),false);await field('Confermo di poter usare temporaneamente questi dati. Nessuna conservazione prevista.',true);await clickReady('Esegui simulazione ORB non salvata');
+ await until(()=>visible('Simulazione retrospettiva · dati dichiarati'),'ORB no-save historical result');assert.equal(run,null);assert.equal(calls.filter(x=>x.path.endsWith('/session-orb-preview')).length,1);
+ await clickReady('Duplica questa versione e modifica');await until(()=>visible('Base verificata v1'),'ORB exact clone');await field('Uscita dopo N barre complete','6');await clickReady('Aggiungi versione alla selezionata');await until(()=>visible('Specifica selezionata v2'),'ORB exact append');
+ assert.deepEqual(versions.find(v=>v.version_id===vid),orbBefore);assert.equal(version.spec.parameters.exit_after_bars,'6');assert.equal(run,null);
+ console.log('Recurring ORB Chromium DOM PASS: typed preset, validation, synthetic and actual CSV no-save flow, rights, immutable create/clone/append, legacy backtest denied. Mocked API.');
+
 
 
 

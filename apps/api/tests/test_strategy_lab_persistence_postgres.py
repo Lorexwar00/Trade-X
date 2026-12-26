@@ -398,6 +398,40 @@ class StrategyLabPersistencePostgresTests(unittest.TestCase):
 
         code,_,raw=self.request('POST',path+'/backtests',principal=p,body=body,headers={'Idempotency-Key':str(uuid4())});self.assertEqual(code,201,raw);self.assertNotIn(response_json(raw)['run']['run_id'],ids)
  
+    def test_recurring_session_orb_immutable_versions_owner_no_preview_run_real_postgres(self):
+        # Same disposable PG DSNs/tenant fixture as the neighbouring tests,
+        # exact summary route used by the browser, no provider or live data.
+        from test_session_orb import SPEC,fixture
+        root='/api/v1/me/strategies';principal=self.principal();name='Synthetic NQ ORB PG'
+        create={'name':name,'version':SPEC,'response_mode':'summary'}
+        status,_,raw=self.request('POST',root,principal=principal,body=create,headers={'Idempotency-Key':str(uuid4())})
+        self.assertEqual(status,201,raw);summary=response_json(raw)['strategy'];sid=summary['id'];path=root+'/'+sid
+        status,_,raw=self.request('GET',path+'/versions',principal=principal);self.assertEqual(status,200,raw)
+        entry=response_json(raw)['items'][0];vid=entry['version_id'];old_hash=entry['content_hash']
+        status,_,raw=self.request('GET',path+'/versions/'+vid,principal=principal);self.assertEqual(status,200,raw)
+        old=response_json(raw)['version'];self.assertEqual(old['content_hash'],old_hash);self.assertEqual(old['spec']['parameters'],SPEC['parameters'])
+        def run_count():
+            with self.psycopg.connect(ADMIN_DSN) as conn:
+                return conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(sid,self.owners[0])).fetchone()[0]
+        self.assertEqual(run_count(),0)
+        data={'version_id':vid,'dataset':fixture()}
+        status,headers,raw=self.request('POST',path+'/session-orb-preview',principal=principal,body=data)
+        self.assertEqual(status,200,raw);self.assertEqual(headers['cache-control'],'no-store')
+        out=response_json(raw);self.assertEqual(out['version_hash'],old_hash);self.assertEqual(out['version_id'],vid);self.assertFalse(out['persisted']);self.assertNotIn('bars',out);self.assertEqual(run_count(),0)
+        self.assertEqual(self.request('POST',path+'/session-orb-preview',principal=self.principal(1),body=data)[0],404)
+        self.assertEqual(self.request('GET',path+'/versions/'+vid,principal=self.principal(1))[0],404)
+        updated=copy.deepcopy(SPEC);updated['parameters']['exit_after_bars']='6'
+        edit={'name':name,'version':updated,'response_mode':'summary','expected_revision':1}
+        status,_,raw=self.request('POST',path+'/versions',principal=principal,body=edit,headers={'Idempotency-Key':str(uuid4())});self.assertEqual(status,201,raw)
+        status,_,raw=self.request('GET',path+'/versions',principal=principal);self.assertEqual(status,200,raw)
+        newest=next(x for x in response_json(raw)['items'] if x['version_number']==2);self.assertNotEqual(newest['content_hash'],old_hash)
+        status,_,raw=self.request('GET',path+'/versions/'+vid,principal=principal);self.assertEqual(status,200,raw);self.assertEqual(response_json(raw)['version'],old)
+        self.assertEqual(run_count(),0)
+        with self.psycopg.connect(ADMIN_DSN) as conn:
+            rows=conn.execute('SELECT content_hash,spec FROM trade_x.strategy_version WHERE strategy_id=%s AND owner_id=%s ORDER BY version_number',(sid,self.owners[0])).fetchall()
+        self.assertEqual(len(rows),2);self.assertEqual(rows[0],(old_hash,old['spec']));self.assertEqual(rows[1][1]['parameters']['exit_after_bars'],'6')
+        self.assertNotIn('bars',rows[1][1])
+
     def test_advanced_v2_immutable_versions_and_no_preview_run_real_postgres(self):
         from test_strategy_lab_advanced_bridge import simple_spec,manual_dataset
         spec=simple_spec();status,_,raw=self.request('POST','/api/v1/me/strategies',principal=self.principal(),body={'name':'Advanced PG fixture','version':spec},headers={'Idempotency-Key':str(uuid4())})

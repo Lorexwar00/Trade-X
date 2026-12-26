@@ -1240,6 +1240,28 @@ def _capital_preview_strategy(principal,strategy_id):
     if row['archived_at'] is not None:raise StoreArchived
 
 
+@api.post('/api/v1/me/strategies/{strategy_id}/session-orb-preview',include_in_schema=False)
+def session_orb_preview_route(strategy_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.session_orb import preview_manual
+    from app.strategy_lab.persistence import _check_json_input_size
+    from app.strategy_lab.core import Rule
+    rid=getattr(request.state,'request_id','unavailable')
+    try:
+        _check_json_input_size(body)
+        if set(body)!={'version_id','dataset'} or type(body['version_id']) is not str:raise ValueError('exact recurring ORB request required')
+        v_id=UUID(body['version_id'])
+        if not _QUANT_FIXTURE_GATE.acquire(blocking=False):return _error(429,'research_busy','Una simulazione è già in corso.',rid)
+        try:
+            _capital_preview_strategy(principal,strategy_id)
+            version=_capital_version(principal,strategy_id,v_id)
+            if version.rule is not Rule.SESSION_ORB:raise ValueError('dedicated recurring ORB version required')
+            result=preview_manual(dict(version.parameters),body['dataset'])
+        finally:_QUANT_FIXTURE_GATE.release()
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError,IndexError,OverflowError,ArithmeticError):return _error(400,'validation_error','Simulazione ORB non valida: controlla contratto, fonte, diritti, sessioni e barre.',rid)
+    return JSONResponse(content={**result,'version_id':str(v_id),'version_hash':version.content_hash},headers={'Cache-Control':'no-store'})
+
+
 def _capital_request(principal,strategy_id,body,*,retain):
     from app.strategy_lab.portfolio_contract import capital_documents
     from app.strategy_lab.persistence import _check_json_input_size

@@ -141,6 +141,9 @@ def canonical_new_engine(rule: Rule) -> str:
     if rule is Rule.FILTER_PIPELINE_V1:
         from app.strategy_lab.filter_pipeline_version import ENGINE
         return ENGINE
+    if rule is Rule.SESSION_ORB:
+        from app.strategy_lab.session_orb import ENGINE
+        return ENGINE
     raise ValueError("unsupported strategy engine")
 
 
@@ -171,6 +174,9 @@ def build_version(
         parameters = canonical_parameters(parameters)
     if rule is Rule.FILTER_PIPELINE_V1:
         from app.strategy_lab.filter_pipeline_version import canonical_parameters
+        parameters = canonical_parameters(parameters)
+    if rule is Rule.SESSION_ORB:
+        from app.strategy_lab.session_orb import canonical_parameters
         parameters = canonical_parameters(parameters)
     return StrategyVersion(
         version_id=version_id or str(uuid4()),
@@ -221,7 +227,7 @@ def version_from_record(record: Mapping[str, Any]) -> StrategyVersion:
         version_id=str(record.get("version_id", raw.get("version_id"))),
         created_at=created_at,
     )
-    if version.rule in (Rule.FILTER_PIPELINE_V1,Rule.FILTER_PIPELINE_V2):
+    if version.rule in (Rule.FILTER_PIPELINE_V1,Rule.FILTER_PIPELINE_V2,Rule.SESSION_ORB):
         if (raw.get("parameters") != dict(version.parameters) or raw.get("content_hash") != version.content_hash
                 or raw.get("version_id") != version.version_id or raw.get("strategy_id") != version.strategy_id
                 or raw.get("version_number") != version.version_number):
@@ -264,6 +270,7 @@ def evaluate_backtest_with_source(
 ) -> tuple[RunManifest, CostModel, object, dict|None]:
     """Return evaluator-validated provenance for pipeline runs, never raw proof."""
     source=None
+    if version.rule is Rule.SESSION_ORB: raise ValueError("use dedicated recurring session ORB preview; no generic backtest or forward")
     if version.rule is Rule.QUANT_L1_RESIDUAL: raise ValueError("use dedicated quantitative fixture/research endpoint")
     if version.rule is Rule.FILTER_PIPELINE_V2: raise ValueError("advanced pipeline supports signal preview only; no capital backtest or forward")
     _check_json_input_size({"manifest": manifest_input, "bars": bars_input, "cost_model": cost_input})

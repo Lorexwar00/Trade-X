@@ -28,6 +28,7 @@ def _family(rule: Rule) -> str:
     if rule is Rule.QUANT_L1_RESIDUAL:return 'quantitative_research'
     if rule is Rule.FILTER_PIPELINE_V1:return 'filter_pipeline'
     if rule is Rule.FILTER_PIPELINE_V2:return 'advanced_filter_pipeline'
+    if rule is Rule.SESSION_ORB:return 'recurring_session_orb'
     raise ValueError('unsupported family')
 
 
@@ -46,6 +47,12 @@ def catalog_document() -> dict:
                 'engine_version':canonical_new_engine(rule),'engine_field_editable':False,'defaults':dict(QUANT_PARAMETERS),
                 'required_parameters':list(QUANT_PARAMETERS),'optional_parameters':[],
                 'test_kind':'quantitative_research','availability':'separate_quote_trade_or_synthetic_fixture'})
+        elif f=='recurring_session_orb':
+            from app.strategy_lab.session_orb import DEFAULTS,KEYS
+            families.append({'rule':rule.value,'family':f,'label':'ORB ricorrente · range locale (simulazione)',
+                'engine_version':canonical_new_engine(rule),'engine_field_editable':False,'defaults':dict(DEFAULTS),
+                'required_parameters':list(KEYS),'optional_parameters':[],'test_kind':'session_orb_preview',
+                'availability':'synthetic_or_caller_declared_single_contract'})
         elif f=='advanced_filter_pipeline':
             families.append({'rule':rule.value,'family':f,'label':'Pipeline avanzata · filtri e sequenze (analisi)',
                 'engine_version':canonical_new_engine(rule),'engine_field_editable':False,'required_parameters':['pipeline','simulation'],

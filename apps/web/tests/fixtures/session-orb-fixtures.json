@@ -1,0 +1,484 @@
+{
+  "parameters": {
+    "symbol": "NQ",
+    "bar_minutes": "5",
+    "timezone": "America/Chicago",
+    "range_start": "08:30",
+    "range_end": "09:00",
+    "max_entries_per_day": "1",
+    "exit_after_bars": "5",
+    "direction": "long"
+  },
+  "dataset": {
+    "source_kind": "caller_declared_retrospective",
+    "source_description": "SYNTHETIC TEST FIXTURE ONLY",
+    "rights_asserted": true,
+    "as_of": "2026-01-06T17:10:00+00:00",
+    "instrument": {
+      "root_symbol": "NQ",
+      "contract_symbol": "NQ-TEST-CONTRACT",
+      "currency": "USD",
+      "tick_size": "0.25",
+      "quantity": "1",
+      "point_value": "20",
+      "rollover": "single_contract_no_roll"
+    },
+    "sessions": [
+      {
+        "trading_date": "2026-01-06",
+        "open": "2026-01-06T14:30:00+00:00",
+        "close": "2026-01-06T17:10:00+00:00"
+      }
+    ],
+    "bars": [
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T14:30:00+00:00",
+        "end": "2026-01-06T14:35:00+00:00",
+        "available_at": "2026-01-06T14:35:00+00:00",
+        "open": "100",
+        "high": "101",
+        "low": "99",
+        "close": "100"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T14:35:00+00:00",
+        "end": "2026-01-06T14:40:00+00:00",
+        "available_at": "2026-01-06T14:40:00+00:00",
+        "open": "100",
+        "high": "101",
+        "low": "99",
+        "close": "100"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T14:40:00+00:00",
+        "end": "2026-01-06T14:45:00+00:00",
+        "available_at": "2026-01-06T14:45:00+00:00",
+        "open": "100",
+        "high": "101",
+        "low": "99",
+        "close": "100"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T14:45:00+00:00",
+        "end": "2026-01-06T14:50:00+00:00",
+        "available_at": "2026-01-06T14:50:00+00:00",
+        "open": "100",
+        "high": "101",
+        "low": "99",
+        "close": "100"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T14:50:00+00:00",
+        "end": "2026-01-06T14:55:00+00:00",
+        "available_at": "2026-01-06T14:55:00+00:00",
+        "open": "100",
+        "high": "101",
+        "low": "99",
+        "close": "100"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T14:55:00+00:00",
+        "end": "2026-01-06T15:00:00+00:00",
+        "available_at": "2026-01-06T15:00:00+00:00",
+        "open": "100",
+        "high": "101",
+        "low": "99",
+        "close": "100"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:00:00+00:00",
+        "end": "2026-01-06T15:05:00+00:00",
+        "available_at": "2026-01-06T15:05:00+00:00",
+        "open": "100",
+        "high": "102",
+        "low": "99",
+        "close": "101"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:05:00+00:00",
+        "end": "2026-01-06T15:10:00+00:00",
+        "available_at": "2026-01-06T15:10:00+00:00",
+        "open": "101",
+        "high": "103",
+        "low": "100",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:10:00+00:00",
+        "end": "2026-01-06T15:15:00+00:00",
+        "available_at": "2026-01-06T15:15:00+00:00",
+        "open": "104",
+        "high": "105",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:15:00+00:00",
+        "end": "2026-01-06T15:20:00+00:00",
+        "available_at": "2026-01-06T15:20:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:20:00+00:00",
+        "end": "2026-01-06T15:25:00+00:00",
+        "available_at": "2026-01-06T15:25:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:25:00+00:00",
+        "end": "2026-01-06T15:30:00+00:00",
+        "available_at": "2026-01-06T15:30:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:30:00+00:00",
+        "end": "2026-01-06T15:35:00+00:00",
+        "available_at": "2026-01-06T15:35:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:35:00+00:00",
+        "end": "2026-01-06T15:40:00+00:00",
+        "available_at": "2026-01-06T15:40:00+00:00",
+        "open": "106",
+        "high": "107",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:40:00+00:00",
+        "end": "2026-01-06T15:45:00+00:00",
+        "available_at": "2026-01-06T15:45:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:45:00+00:00",
+        "end": "2026-01-06T15:50:00+00:00",
+        "available_at": "2026-01-06T15:50:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:50:00+00:00",
+        "end": "2026-01-06T15:55:00+00:00",
+        "available_at": "2026-01-06T15:55:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T15:55:00+00:00",
+        "end": "2026-01-06T16:00:00+00:00",
+        "available_at": "2026-01-06T16:00:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:00:00+00:00",
+        "end": "2026-01-06T16:05:00+00:00",
+        "available_at": "2026-01-06T16:05:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:05:00+00:00",
+        "end": "2026-01-06T16:10:00+00:00",
+        "available_at": "2026-01-06T16:10:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:10:00+00:00",
+        "end": "2026-01-06T16:15:00+00:00",
+        "available_at": "2026-01-06T16:15:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:15:00+00:00",
+        "end": "2026-01-06T16:20:00+00:00",
+        "available_at": "2026-01-06T16:20:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:20:00+00:00",
+        "end": "2026-01-06T16:25:00+00:00",
+        "available_at": "2026-01-06T16:25:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:25:00+00:00",
+        "end": "2026-01-06T16:30:00+00:00",
+        "available_at": "2026-01-06T16:30:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:30:00+00:00",
+        "end": "2026-01-06T16:35:00+00:00",
+        "available_at": "2026-01-06T16:35:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:35:00+00:00",
+        "end": "2026-01-06T16:40:00+00:00",
+        "available_at": "2026-01-06T16:40:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:40:00+00:00",
+        "end": "2026-01-06T16:45:00+00:00",
+        "available_at": "2026-01-06T16:45:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:45:00+00:00",
+        "end": "2026-01-06T16:50:00+00:00",
+        "available_at": "2026-01-06T16:50:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:50:00+00:00",
+        "end": "2026-01-06T16:55:00+00:00",
+        "available_at": "2026-01-06T16:55:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T16:55:00+00:00",
+        "end": "2026-01-06T17:00:00+00:00",
+        "available_at": "2026-01-06T17:00:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T17:00:00+00:00",
+        "end": "2026-01-06T17:05:00+00:00",
+        "available_at": "2026-01-06T17:05:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      },
+      {
+        "symbol": "NQ-TEST-CONTRACT",
+        "start": "2026-01-06T17:05:00+00:00",
+        "end": "2026-01-06T17:10:00+00:00",
+        "available_at": "2026-01-06T17:10:00+00:00",
+        "open": "102",
+        "high": "103",
+        "low": "101",
+        "close": "102"
+      }
+    ]
+  },
+  "synthetic": {
+    "sessions": [
+      {
+        "trading_date": "2026-03-10",
+        "status": "complete",
+        "reason": "daily_entry_limit_reached",
+        "range_start": "2026-03-10T13:30:00+00:00",
+        "range_end": "2026-03-10T14:00:00+00:00",
+        "range_high": "100.25",
+        "range_low": "99.75",
+        "trades": [
+          {
+            "signal_close_at": "2026-03-10T14:05:00+00:00",
+            "signal_available_at": "2026-03-10T14:05:00+00:00",
+            "signal_close": "102",
+            "entry": {
+              "at": "2026-03-10T14:05:00+00:00",
+              "price": "102",
+              "evidence_available_at": "2026-03-10T14:10:00+00:00",
+              "timing": "hypothetical_next_open"
+            },
+            "exit": {
+              "at": "2026-03-10T14:30:00+00:00",
+              "price": "102",
+              "evidence_available_at": "2026-03-10T14:35:00+00:00",
+              "timing": "hypothetical_next_open"
+            },
+            "held_complete_bars": 5,
+            "status": "closed",
+            "reason": "timed_exit",
+            "exit_decision_at": "2026-03-10T14:30:00+00:00",
+            "gross_price_points": "0"
+          }
+        ],
+        "entries": 1
+      }
+    ],
+    "simulation_only": true,
+    "order_execution": false,
+    "persisted": false,
+    "provider_verified": false,
+    "calendar_verified": false,
+    "costs_modeled": false,
+    "stop_targets_modeled": false,
+    "net_pnl_available": false,
+    "rollover_performed": false,
+    "entry_timing": "next_observable_open_after_closed_signal",
+    "exit_timing": "next_observable_open_after_N_consecutive_complete_bars",
+    "contract": {
+      "root_symbol": "NQ",
+      "contract_symbol": "DEMO-ONLY",
+      "currency": "USD",
+      "tick_size": "0.25",
+      "quantity": "1",
+      "point_value": "1",
+      "rollover": "single_contract_no_roll"
+    },
+    "as_of": "2026-03-10T14:40:00+00:00",
+    "valid": true,
+    "synthetic": true,
+    "data_readiness": "synthetic_only",
+    "source_description": "Fixture esplicitamente inventata, non dati NQ/CME.",
+    "semantic_hash": "ae1417c2bf38380b282b4350dd202458aaff8c6bc0d96e2d4d9967bf9d9d4f49"
+  },
+  "manual": {
+    "sessions": [
+      {
+        "trading_date": "2026-01-06",
+        "status": "complete",
+        "reason": "daily_entry_limit_reached",
+        "range_start": "2026-01-06T14:30:00+00:00",
+        "range_end": "2026-01-06T15:00:00+00:00",
+        "range_high": "101",
+        "range_low": "99",
+        "trades": [
+          {
+            "signal_close_at": "2026-01-06T15:10:00+00:00",
+            "signal_available_at": "2026-01-06T15:10:00+00:00",
+            "signal_close": "102",
+            "entry": {
+              "at": "2026-01-06T15:10:00+00:00",
+              "price": "104",
+              "evidence_available_at": "2026-01-06T15:15:00+00:00",
+              "timing": "hypothetical_next_open"
+            },
+            "exit": {
+              "at": "2026-01-06T15:35:00+00:00",
+              "price": "106",
+              "evidence_available_at": "2026-01-06T15:40:00+00:00",
+              "timing": "hypothetical_next_open"
+            },
+            "held_complete_bars": 5,
+            "status": "closed",
+            "reason": "timed_exit",
+            "exit_decision_at": "2026-01-06T15:35:00+00:00",
+            "gross_price_points": "2"
+          }
+        ],
+        "entries": 1
+      }
+    ],
+    "simulation_only": true,
+    "order_execution": false,
+    "persisted": false,
+    "provider_verified": false,
+    "calendar_verified": false,
+    "costs_modeled": false,
+    "stop_targets_modeled": false,
+    "net_pnl_available": false,
+    "rollover_performed": false,
+    "entry_timing": "next_observable_open_after_closed_signal",
+    "exit_timing": "next_observable_open_after_N_consecutive_complete_bars",
+    "contract": {
+      "root_symbol": "NQ",
+      "contract_symbol": "NQ-TEST-CONTRACT",
+      "currency": "USD",
+      "tick_size": "0.25",
+      "quantity": "1",
+      "point_value": "20",
+      "rollover": "single_contract_no_roll"
+    },
+    "as_of": "2026-01-06T17:10:00+00:00",
+    "valid": true,
+    "synthetic": false,
+    "data_readiness": "retrospective_caller_declared_not_verified",
+    "source_description": "SYNTHETIC TEST FIXTURE ONLY",
+    "rights_asserted": true
+  }
+}

@@ -2,6 +2,24 @@
 import type {AdvancedCatalog} from './advanced-builder-model';
 const ADVANCED_RULE='filter_pipeline_v2',ADVANCED_ENGINE='filter-pipeline-v2';
 export const PIPELINE_RULE='filter_pipeline_v1';
+export const SESSION_ORB_RULE='session_orb_v1',SESSION_ORB_ENGINE='session-orb-v1';
+export const SESSION_ORB_KEYS=['symbol','bar_minutes','timezone','range_start','range_end','max_entries_per_day','exit_after_bars','direction'];
+export const SESSION_ORB_DEFAULTS={symbol:'NQ',bar_minutes:'5',timezone:'America/Chicago',range_start:'08:30',range_end:'09:00',max_entries_per_day:'1',exit_after_bars:'5',direction:'long'};
+export const SESSION_COLUMNS=['trading_date','open','close'] as const;
+export const SESSION_ORB_BAR_COLUMNS=['symbol','start','end','available_at','open','high','low','close'] as const;
+export function validateSessionOrb(p:Record<string,unknown>):string {
+ if(!exact(p,SESSION_ORB_KEYS)||Object.values(p).some(x=>typeof x!=='string'))return 'Parametri ORB incompleti.';
+ const v=p as Record<string,string>;
+ if(!SYMBOL.test(v.symbol)||v.direction!=='long')return 'Indica un simbolo e mantieni la direzione long.';
+ if(!/^[A-Za-z0-9_+/-]{1,64}$/.test(v.timezone))return 'Indica un fuso IANA valido.';
+ try{new Intl.DateTimeFormat('it-IT',{timeZone:v.timezone});}catch{return 'Fuso IANA non riconosciuto.';}
+ const time=/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/,minute=(s:string)=>Number(s.slice(0,2))*60+Number(s.slice(3)),m=Number(v.bar_minutes);
+ const a=minute(v.range_start),b=minute(v.range_end);
+ if(!['1','5','15','30','60'].includes(v.bar_minutes)||!time.test(v.range_start)||!time.test(v.range_end)||b<=a||b-a>480||a%m||b%m)return 'Il range locale deve essere crescente, allineato al timeframe e di massimo 8 ore.';
+ if(!/^[1-4]$/.test(v.max_entries_per_day)||! /^(?:[1-9]|[1-5][0-9]|6[0-4])$/.test(v.exit_after_bars))return 'Imposta 1–4 ingressi per giornata e 1–64 barre di uscita.';
+ return '';
+}
+
 export type Obj=Record<string,unknown>;
 export type Metric={unit:string;threshold_min:string;threshold_max:string;requires_volume:boolean;minimum_closed_bars:string};
 export type SimulationField={group:string;key:string;label:string;unit:string;min:string;max:string;exclusive_min:boolean};
@@ -31,6 +49,7 @@ export function readFamilies(raw:unknown):Family[]{
   const c=families.find(x=>x.rule===PIPELINE_RULE)?.pipeline_catalog;
   if(c){if(c.schema!=='filter-pipeline-v1'||c.execution_mode!=='same_closed_decision'||c.simulation_schema!=='filter-simulation-v1'||!Array.isArray(c.interval_seconds)||!c.interval_seconds.every(n=>[60,300,900,3600].includes(n))||!Number.isInteger(c.max_stages)||c.max_stages<1||c.max_stages>6||!Number.isInteger(c.max_filters_per_stage)||c.max_filters_per_stage<1||c.max_filters_per_stage>4||!Number.isInteger(c.period_min)||!Number.isInteger(c.period_max)||c.period_min<2||c.period_max>200||c.period_min>c.period_max||!texts(c.operators)||!texts(c.group_modes)||!Array.isArray(c.templates)||!Array.isArray(c.simulation_fields)||!c.metrics||!c.simulation_defaults)return fail('Catalogo pipeline incoerente.');}
   const advanced=families.find(x=>x.rule===ADVANCED_RULE);if(advanced){if(advanced.engine_version!==ADVANCED_ENGINE||advanced.advanced_catalog?.schema!==ADVANCED_ENGINE)return fail('Catalogo avanzato incoerente.');}
+  const orb=families.find(x=>x.rule===SESSION_ORB_RULE);if(orb&&(orb.engine_version!==SESSION_ORB_ENGINE||!orb.defaults||validateSessionOrb(orb.defaults)||orb.required_parameters.length!==SESSION_ORB_KEYS.length||SESSION_ORB_KEYS.some(k=>!orb.required_parameters.includes(k))||orb.optional_parameters.length))return fail('Catalogo ORB incoerente.');
   return families;
 }
 export function newFilter(c:PipelineCatalog,seed:string=crypto.randomUUID()):DraftFilter{const metric=Object.keys(c.metrics)[0];if(!metric)return fail('Catalogo indicatori vuoto.');return {id:seed,enabled:true,metric,period:String(Math.min(20,c.period_max)),operator:c.operators.includes('gt')?'gt':c.operators[0],threshold:'0',upper:''};}
@@ -70,7 +89,7 @@ export function compileDraft(d:PipelineDraft,c:PipelineCatalog):Record<string,st
 export function move<T>(items:readonly T[],from:number,to:number):T[]{if(from<0||to<0||from>=items.length||to>=items.length||from===to)return [...items];const a=[...items];const [v]=a.splice(from,1);a.splice(to,0,v);return a;}
 export function updateSimulation(d:PipelineDraft,group:string,key:string,value:string):PipelineDraft{const simulation=copy(d.simulation);const fields=record(simulation[group as keyof Simulation]);if(!Object.hasOwn(fields,key))return fail('Campo non supportato.');fields[key]=value;return {...d,simulation};}
 export type ExportSpec={schema:'tradex-strategy-spec-v1';rule:string;engine_version:string;parameters:Record<string,string>;semantic_hash:string;origin_content_hash:string|null;licence:'caller-owned-configuration-only';};
-export function readExport(textValue:string):ExportSpec{if(new TextEncoder().encode(textValue).length>65536)return fail('File configurazione troppo grande.');const raw=record(JSON.parse(textValue));if(!exact(raw,['schema','rule','engine_version','parameters','semantic_hash','origin_content_hash','licence'])||raw.schema!=='tradex-strategy-spec-v1'||typeof raw.rule!=='string'||![PIPELINE_RULE,ADVANCED_RULE].includes(raw.rule)||raw.engine_version!==(raw.rule===ADVANCED_RULE?ADVANCED_ENGINE:'filter-pipeline-v1')||raw.licence!=='caller-owned-configuration-only'||typeof raw.semantic_hash!=='string'||!HASH.test(raw.semantic_hash)||(raw.origin_content_hash!==null&&(typeof raw.origin_content_hash!=='string'||!HASH.test(raw.origin_content_hash))))return fail('File configurazione incompatibile.');const params=record(raw.parameters);if(!exact(params,['pipeline','simulation'])||Object.values(params).some(x=>typeof x!=='string'))return fail('Parametri configurazione non validi.');return raw as unknown as ExportSpec;}
+export function readExport(textValue:string):ExportSpec{if(new TextEncoder().encode(textValue).length>65536)return fail('File configurazione troppo grande.');const raw=record(JSON.parse(textValue));if(!exact(raw,['schema','rule','engine_version','parameters','semantic_hash','origin_content_hash','licence'])||raw.schema!=='tradex-strategy-spec-v1'||typeof raw.rule!=='string'||![PIPELINE_RULE,ADVANCED_RULE,SESSION_ORB_RULE].includes(raw.rule)||raw.engine_version!==(raw.rule===SESSION_ORB_RULE?SESSION_ORB_ENGINE:raw.rule===ADVANCED_RULE?ADVANCED_ENGINE:'filter-pipeline-v1')||raw.licence!=='caller-owned-configuration-only'||typeof raw.semantic_hash!=='string'||!HASH.test(raw.semantic_hash)||(raw.origin_content_hash!==null&&(typeof raw.origin_content_hash!=='string'||!HASH.test(raw.origin_content_hash))))return fail('File configurazione incompatibile.');const params=record(raw.parameters);if((raw.rule===SESSION_ORB_RULE?Boolean(validateSessionOrb(params)):!exact(params,['pipeline','simulation']))||Object.values(params).some(x=>typeof x!=='string'))return fail('Parametri configurazione non validi.');return raw as unknown as ExportSpec;}
 export function makeExport(parameters:Record<string,string>,semantic_hash:string,origin_content_hash:string|null,rule:string=PIPELINE_RULE):ExportSpec{
-  if(!HASH.test(semantic_hash)||origin_content_hash!==null&&!HASH.test(origin_content_hash)||![PIPELINE_RULE,ADVANCED_RULE].includes(rule))return fail('Impronta o famiglia non valida.');return {schema:'tradex-strategy-spec-v1',rule,engine_version:rule===ADVANCED_RULE?ADVANCED_ENGINE:'filter-pipeline-v1',parameters:copy(parameters),semantic_hash,origin_content_hash,licence:'caller-owned-configuration-only'};
+  if(!HASH.test(semantic_hash)||origin_content_hash!==null&&!HASH.test(origin_content_hash)||![PIPELINE_RULE,ADVANCED_RULE,SESSION_ORB_RULE].includes(rule)||(rule===SESSION_ORB_RULE&&validateSessionOrb(parameters)))return fail('Impronta o famiglia non valida.');return {schema:'tradex-strategy-spec-v1',rule,engine_version:rule===SESSION_ORB_RULE?SESSION_ORB_ENGINE:rule===ADVANCED_RULE?ADVANCED_ENGINE:'filter-pipeline-v1',parameters:copy(parameters),semantic_hash,origin_content_hash,licence:'caller-owned-configuration-only'};
 }

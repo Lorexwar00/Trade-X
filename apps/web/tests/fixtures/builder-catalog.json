@@ -1464,6 +1464,36 @@
         ],
         "unknown_is_not_false": true
       }
+    },
+    {
+      "rule": "session_orb_v1",
+      "family": "recurring_session_orb",
+      "label": "ORB ricorrente · range locale (simulazione)",
+      "engine_version": "session-orb-v1",
+      "engine_field_editable": false,
+      "defaults": {
+        "symbol": "NQ",
+        "bar_minutes": "5",
+        "timezone": "America/Chicago",
+        "range_start": "08:30",
+        "range_end": "09:00",
+        "max_entries_per_day": "1",
+        "exit_after_bars": "5",
+        "direction": "long"
+      },
+      "required_parameters": [
+        "symbol",
+        "bar_minutes",
+        "timezone",
+        "range_start",
+        "range_end",
+        "max_entries_per_day",
+        "exit_after_bars",
+        "direction"
+      ],
+      "optional_parameters": [],
+      "test_kind": "session_orb_preview",
+      "availability": "synthetic_or_caller_declared_single_contract"
     }
   ],
   "simulation_only": true,

@@ -620,6 +620,7 @@ def evaluate_run(
     if manifest.cost_model_hash != cost_model_hash(cost_model):
         raise ValueError("manifest/cost hash mismatch")
 
+    if version.rule is Rule.SESSION_ORB: raise ValueError("use dedicated recurring session ORB preview; no generic backtest or forward")
     if version.rule is Rule.FILTER_PIPELINE_V2:
         raise ValueError("advanced pipeline signal preview only; no capital backtest or forward")
     pipeline = None

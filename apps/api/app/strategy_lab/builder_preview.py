@@ -11,6 +11,9 @@ from app.strategy_lab.strategy_catalog import lint_version_document
 def preview_document(spec: dict) -> dict:
     lint=lint_version_document(spec)
     if not lint['valid']:return {**lint,'persisted':False}
+    if lint['rule']==Rule.SESSION_ORB.value:
+        from app.strategy_lab.session_orb import preview_synthetic
+        return {**preview_synthetic(lint['normalized_parameters']),'semantic_hash':lint['semantic_hash']}
     if lint['rule']==Rule.FILTER_PIPELINE_V2.value:
         from app.strategy_lab.advanced_contract import preview_synthetic
         return {**preview_synthetic(lint['normalized_parameters']),'semantic_hash':lint['semantic_hash']}

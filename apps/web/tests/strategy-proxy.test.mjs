@@ -501,3 +501,15 @@ test('owner run retention proxy is exact write-gated and logical TTL remains mon
  const forwarded=readRunRetention({...initial,managed:false,read_only_reason:'forward_or_checkpoint_read_only'});assert.throws(()=>runDispositionRequest(forwarded,'hide','',true,now));
  assert.throws(()=>readRunRetention({...initial,physical_erasure_verified:true}));assert.throws(()=>readRunRetention({...initial,managed:false}));assert.throws(()=>readRunRetention({...initial,state:'expired'}));
 });
+
+test('recurring ORB preview only exact owner-scoped transient POST route, no idempotence',async()=>{
+ const parts=['strategies',uuid,'session-orb-preview'],body=JSON.stringify({version_id:uuid,dataset:{}});
+ const headers={...csrfHeaders};delete headers['idempotency-key'];
+ const result=await proxyStrategyRequest(request(parts,{method:'POST',headers,body}),parts,settings,async(url,init)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));assert.equal(init.headers.has('idempotency-key'),false);return json();});
+ assert.equal(result.status,200);assert.equal(result.headers.get('cache-control'),'no-store');
+ assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...headers,'x-csrf-token':'bad'},body}),parts,settings,expectNoSend)).status,403);
+ assert.equal((await proxyStrategyRequest(request(parts),parts,settings,expectNoSend)).status,404);
+ assert.equal((await proxyStrategyRequest(request([...parts,'orders'],{method:'POST',headers,body}),[...parts,'orders'],settings,expectNoSend)).status,404);
+ const {isTemporaryPreviewPath}=await import('../app/strategy-lab/session-gate.ts');
+ assert.equal(isTemporaryPreviewPath('/api/strategy-lab/'+parts.join('/'),'/api/strategy-lab/strategies'),true);
+});

@@ -61,6 +61,7 @@ class ScanReason(StrEnum):
     AMBIGUOUS_ACTIVE_VERSION = "ambiguous_active_version"
     INVALID_VERSION_PARAMETERS = "invalid_version_parameters"
     FILTER_PIPELINE_NOT_SUPPORTED = "filter_pipeline_not_supported"
+    SESSION_ORB_NOT_SUPPORTED = "session_orb_preview_not_scanner"
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,6 +399,9 @@ def scan_universe(
                     instrument, version, cutoff, ScanOutcome.EXCLUDED,
                     ScanReason.AMBIGUOUS_ACTIVE_VERSION,
                 ))
+                continue
+            if version.rule is Rule.SESSION_ORB:
+                results.append(_result(instrument,version,cutoff,ScanOutcome.EXCLUDED,ScanReason.SESSION_ORB_NOT_SUPPORTED))
                 continue
             if version.rule in (Rule.FILTER_PIPELINE_V1,Rule.FILTER_PIPELINE_V2):
                 results.append(_result(instrument,version,cutoff,ScanOutcome.EXCLUDED,

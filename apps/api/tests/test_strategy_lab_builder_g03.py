@@ -14,7 +14,7 @@ from test_strategy_lab_filter_pipeline_bridge import post,PATH,PRINCIPAL,STRATEG
 
 
 def template(index=0):
-    cat=catalog_document()['families'][-1]['pipeline_catalog']
+    cat=next(f['pipeline_catalog'] for f in catalog_document()['families'] if f['rule']=='filter_pipeline_v1')
     return {'rule':'filter_pipeline_v1','engine_version':'filter-pipeline-v1','parameters':{'pipeline':json.dumps(cat['templates'][index]['pipeline']),'simulation':json.dumps(cat['simulation_defaults'])}}
 
 

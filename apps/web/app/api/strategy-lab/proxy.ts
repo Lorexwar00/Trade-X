@@ -138,7 +138,7 @@ function routePolicy(method: string, segments: readonly string[]): RoutePolicy |
     if (method === 'GET' && action === 'versions') return {query: 'version', idempotency: false};
     if (method === 'GET' && ['runs','runs-visible'].includes(action)) return {query: 'cursor', idempotency: false};
     if (method === 'GET' && ['quant-status','research-history'].includes(action)) return {query:'none',idempotency:false};
-    if (method === 'POST' && ['market-preview','import-validate','archive','rename','capital-preview','research-preview','adaptive-preview','context-ranking','quant-import-validate'].includes(action)) return {query:'none',idempotency:false};
+    if (method === 'POST' && ['market-preview','import-validate','archive','rename','capital-preview','research-preview','adaptive-preview','context-ranking','quant-import-validate','session-orb-preview'].includes(action)) return {query:'none',idempotency:false};
     if (method === 'POST' && ['versions','promotions','backtests','capital-backtest','quant-fixture','quant-import','quant-provider-import','research-history'].includes(action)) {
       return {query: 'none', idempotency: action !== 'promotions'};
     }
