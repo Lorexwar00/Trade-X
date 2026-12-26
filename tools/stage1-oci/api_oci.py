@@ -3,8 +3,14 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
+import entrypoint as launcher
 
 phase=None; deadline=0; host=None; selected=None; admin=None; baseenv={}
+ROOT=Path("/opt/tx")
+PHASES=("baseline","candidate","rollback")
+PHASE_DIR={"baseline":"api-old","candidate":"api-new","rollback":"api-old"}
+# Admission is initialized only by setup(), never by an environment flag.
+admitted=None; admitted_at=0.0; admitted_until=0.0; pinned_dns=None; held_identity=None; held_session=None
 phase_map={"baseline":"2d78cf64fc5fffe7659577611a0402bd875a3427","candidate":"874c690184dcc3c904c4626611a4f08705949b7b","rollback":"2d78cf64fc5fffe7659577611a0402bd875a3427"}
 versions_old=["0001_foundation","0002_strategy_lab","0003_strategy_summary_paging","0004_strategy_run_history","0005_strategy_read_pages","0006_strategy_read_details","0007_resolve_active_session_owner","0008_forward_checkpoints","0009_google_oidc_sessions"]
 versions_new=["0011_strategy_archive","0012_user_watchlist","0014_strategy_rename","0015_derived_research_history","0016_derived_research_disposition","0017_derived_portfolio_history","0018_strategy_run_disposition"]
@@ -28,7 +34,7 @@ def emit(tag): print("TX_STAGE1 "+tag,flush=True)
 def require(ok,tag):
     if not ok: raise RuntimeError(tag)
 def seconds(limit):
-    remaining=int(deadline-time.time())
+    remaining=min(int(deadline-time.time()),int(admitted_until-time.monotonic()))
     require(remaining>15,"DEADLINE")
     return min(limit,remaining-10)
 def timeout(_signum,_frame): raise TimeoutError("DEADLINE")
@@ -36,61 +42,109 @@ def dsn(user,password,statement_ms=5000,dbname=None):
     return make_conninfo(host=host,hostaddr=selected,port=5432,dbname=dbname or os.environ["CLONE_DB"],user=user,password=password,
       sslmode="require",connect_timeout=5,options=f"-c statement_timeout={statement_ms} -c lock_timeout=5000 -c idle_in_transaction_session_timeout=10000")
 
+EXTRA_CREDENTIALS={"CLONE_HOST","CLONE_DB","CLONE_USER","CLONE_PASSWORD"}
+BINDING_KEYS=(launcher.COMMON|launcher.API_KEYS)-{"TX_STAGE1_CLONE_DATABASE_URL"} | EXTRA_CREDENTIALS | {"RAILWAY_PROJECT_ID","RAILWAY_ENVIRONMENT_ID","RAILWAY_SERVICE_ID","RAILWAY_SERVICE_NAME","RAILWAY_DEPLOYMENT_ID"}
+def scope_binding(e):
+    require(e.get("TX_STAGE1_PHASE")=="api-sequence","IDENTITY")
+    require(e.get("RAILWAY_PROJECT_ID")==launcher.PROJ and e.get("RAILWAY_ENVIRONMENT_ID")==launcher.ENV,"IDENTITY")
+    require(not e.get("RAILWAY_GIT_COMMIT_SHA"),"IDENTITY")
+    require(all(k in BINDING_KEYS for k in e if k.startswith("TX_STAGE1_")),"EXTRA_SECRET_ENV")
+    require(not any(launcher.BAD.search(k) and k not in (launcher.CLONE_ALLOWED|EXTRA_CREDENTIALS) for k in e),"EXTRA_SECRET_ENV")
+    require("TX_STAGE1_CLONE_DATABASE_URL" not in e,"EXTRA_SECRET_ENV")
+    runner_id=e.get("TX_STAGE1_EXPECTED_RUNNER_ID"); runner_name=e.get("TX_STAGE1_EXPECTED_RUNNER_NAME")
+    require(bool(runner_id and runner_name) and e.get("RAILWAY_SERVICE_ID")==runner_id and e.get("RAILWAY_SERVICE_NAME")==runner_name,"RUNNER_IDENTITY")
+    require(runner_id not in ORIGINAL_SERVICE_IDS and runner_name not in ORIGINAL_SERVICE_NAMES,"ORIGINAL_RUNNER_REFUSED")
+    require(re.fullmatch(launcher.UUID,runner_id) is not None and re.fullmatch(launcher.UUID,e.get("RAILWAY_DEPLOYMENT_ID","")) is not None,"RUNNER_IDENTITY")
+    expected_host=e.get("TX_STAGE1_EXPECTED_HOST")
+    require(e.get("CLONE_HOST")==expected_host and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}\.railway\.internal",expected_host or "") is not None and expected_host!="postgres.railway.internal","CLONE_HOST")
+    require(all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}",e.get(k,"")) is not None for k in ("CLONE_USER","CLONE_DB")),"CLONE_CREDENTIALS")
+    pw=e.get("CLONE_PASSWORD","")
+    require(1<=len(pw)<=512 and all(33<=ord(x)<=126 for x in pw),"CLONE_CREDENTIALS")
+    return tuple((k,e.get(k)) for k in sorted(BINDING_KEYS))
+def clone_readback(e):
+    raw=e["TX_STAGE1_CLONE_READBACK_JSON"]; expected_digest=e["TX_STAGE1_EXPECTED_CLONE_READBACK_SHA256"]
+    require(re.fullmatch(r"[0-9a-f]{64}",expected_digest or "") is not None and hashlib.sha256(raw.encode()).hexdigest()==expected_digest,"READBACK_DIGEST")
+    r=json.loads(raw)
+    keys={"project_id","environment_id","runner_service_id","runner_service_name","database_service_id","database_service_name","database_deployment_status","volume_id","volume_name","volume_attached","volume_service_id","mount_path","private_host","observed_at_utc"}
+    require(isinstance(r,dict) and set(r)==keys and raw==json.dumps(r,sort_keys=True,separators=(",",":")),"READBACK_SCHEMA")
+    dbid=e.get("TX_STAGE1_EXPECTED_CLONE_DB_SERVICE_ID"); dbname=e.get("TX_STAGE1_EXPECTED_CLONE_DB_SERVICE_NAME")
+    volid=e.get("TX_STAGE1_EXPECTED_CLONE_VOLUME_ID"); volname=e.get("TX_STAGE1_EXPECTED_CLONE_VOLUME_NAME")
+    require(all((dbid,dbname,volid,volname)) and re.fullmatch(launcher.UUID,dbid) is not None and re.fullmatch(launcher.UUID,volid) is not None,"READBACK_EXPECTED_IDS")
+    runner_id=e["TX_STAGE1_EXPECTED_RUNNER_ID"];runner_name=e["TX_STAGE1_EXPECTED_RUNNER_NAME"]
+    require(dbid != runner_id and dbname != runner_name,"READBACK_DATABASE")
+    require(r["project_id"]==e["RAILWAY_PROJECT_ID"] and r["environment_id"]==e["RAILWAY_ENVIRONMENT_ID"],"READBACK_SCOPE")
+    require(r["runner_service_id"]==runner_id and r["runner_service_name"]==runner_name,"READBACK_RUNNER")
+    require(r["database_service_id"]==dbid and r["database_service_name"]==dbname and dbid not in ORIGINAL_SERVICE_IDS and dbname not in ORIGINAL_SERVICE_NAMES,"READBACK_DATABASE")
+    require(r["database_deployment_status"] in {"SUCCESS","ACTIVE","RUNNING"},"READBACK_DATABASE_NOT_READY")
+    require(r["volume_id"]==volid and r["volume_name"]==volname and volid not in ORIGINAL_VOLUME_IDS and r["volume_attached"] is True and r["volume_service_id"]==dbid and r["mount_path"]=="/var/lib/postgresql/data","READBACK_VOLUME")
+    require(r["private_host"]==e["CLONE_HOST"],"READBACK_HOST")
+    return r
+def resolve_private(host):
+    addrs={ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(host,5432,0,socket.SOCK_STREAM)}
+    require(bool(addrs) and all(a.is_private and not a.is_loopback and not a.is_unspecified and not a.is_link_local and not a.is_multicast for a in addrs),"CLONE_DNS")
+    return frozenset(addrs)
 def setup():
-    global phase,deadline,host,selected,admin,baseenv
-    try:
-        e=os.environ
-        phase=e.get("TX_STAGE1_PHASE")
-        require(phase in phase_map and e.get("TX_STAGE1_ATTESTED_SOURCE_SHA")==phase_map[phase],"IDENTITY")
-        require(e.get("RAILWAY_PROJECT_ID")=="434527d0-f951-4c77-b9f8-42c4b16b8143" and e.get("RAILWAY_ENVIRONMENT_ID")=="90352698-be0d-41c9-b0a8-d59016540a60","IDENTITY")
-        runner_id=e.get("TX_STAGE1_EXPECTED_RUNNER_ID"); runner_name=e.get("TX_STAGE1_EXPECTED_RUNNER_NAME")
-        require(bool(runner_id and runner_name) and e.get("RAILWAY_SERVICE_ID")==runner_id and e.get("RAILWAY_SERVICE_NAME")==runner_name,"RUNNER_IDENTITY")
-        require(runner_id not in ORIGINAL_SERVICE_IDS and runner_name not in ORIGINAL_SERVICE_NAMES,"ORIGINAL_RUNNER_REFUSED")
-        deadline=int(e.get("TX_STAGE1_DEADLINE_UTC","0"))
-        require(15 < deadline-time.time() <= 7200,"DEADLINE")
-        host=e.get("CLONE_HOST"); expected_host=e.get("TX_STAGE1_EXPECTED_HOST")
-        require(bool(host and expected_host and host==expected_host and host.endswith(".railway.internal")),"CLONE_HOST")
-        clone_keys={"CLONE_HOST","CLONE_DB","CLONE_USER","CLONE_PASSWORD","TX_STAGE1_CLONE_READBACK_JSON","TX_STAGE1_EXPECTED_CLONE_READBACK_SHA256","TX_STAGE1_EXPECTED_CLONE_DB_SERVICE_ID","TX_STAGE1_EXPECTED_CLONE_DB_SERVICE_NAME","TX_STAGE1_EXPECTED_CLONE_VOLUME_ID","TX_STAGE1_EXPECTED_CLONE_VOLUME_NAME"}
-        forbidden=re.compile(r"(?:DATABASE|(?:^|_)DB(?:_|$)|POSTGRES|PGHOST|PGPASSWORD|MIGRATOR|OAUTH|GOOGLE|ALPACA|MARKET|FEED|STRIPE|REVENUECAT|API[_-]?KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|PRIVATE[_-]?KEY)",re.I)
-        require(not any(k not in clone_keys and forbidden.search(k) for k in e),"EXTRA_SECRET_ENV")
-        raw=e["TX_STAGE1_CLONE_READBACK_JSON"]; expected_digest=e["TX_STAGE1_EXPECTED_CLONE_READBACK_SHA256"]
-        require(re.fullmatch(r"[0-9a-f]{64}",expected_digest or "") is not None and hashlib.sha256(raw.encode()).hexdigest()==expected_digest,"READBACK_DIGEST")
-        r=json.loads(raw)
-        keys={"project_id","environment_id","runner_service_id","runner_service_name","database_service_id","database_service_name","database_deployment_status","volume_id","volume_name","volume_attached","volume_service_id","mount_path","private_host","observed_at_utc"}
-        require(isinstance(r,dict) and set(r)==keys and raw==json.dumps(r,sort_keys=True,separators=(",",":")),"READBACK_SCHEMA")
-        observed=dt.datetime.fromisoformat(r["observed_at_utc"].replace("Z","+00:00"))
-        require(observed.tzinfo is not None and observed.utcoffset() is not None,"READBACK_SCHEMA")
-        age=(dt.datetime.now(dt.timezone.utc)-observed.astimezone(dt.timezone.utc)).total_seconds()
-        require(-30 <= age <= 300,"READBACK_STALE")
-        dbid=e.get("TX_STAGE1_EXPECTED_CLONE_DB_SERVICE_ID"); dbname=e.get("TX_STAGE1_EXPECTED_CLONE_DB_SERVICE_NAME")
-        volid=e.get("TX_STAGE1_EXPECTED_CLONE_VOLUME_ID"); volname=e.get("TX_STAGE1_EXPECTED_CLONE_VOLUME_NAME")
-        require(all((dbid,dbname,volid,volname)),"READBACK_EXPECTED_IDS")
-        require(dbid != runner_id and dbname != runner_name,"READBACK_DATABASE")
-        require(r["project_id"]==e["RAILWAY_PROJECT_ID"] and r["environment_id"]==e["RAILWAY_ENVIRONMENT_ID"],"READBACK_SCOPE")
-        require(r["runner_service_id"]==runner_id and r["runner_service_name"]==runner_name,"READBACK_RUNNER")
-        require(r["database_service_id"]==dbid and r["database_service_name"]==dbname and r["database_service_id"] not in ORIGINAL_SERVICE_IDS and r["database_service_name"] not in ORIGINAL_SERVICE_NAMES,"READBACK_DATABASE")
-        require(r["database_deployment_status"] in {"SUCCESS","ACTIVE","RUNNING"},"READBACK_DATABASE_NOT_READY")
-        require(r["volume_id"]==volid and r["volume_name"]==volname and r["volume_id"] not in ORIGINAL_VOLUME_IDS and r["volume_attached"] is True and r["volume_service_id"]==dbid and r["mount_path"]=="/var/lib/postgresql/data","READBACK_VOLUME")
-        require(r["private_host"]==host,"READBACK_HOST")
-        addrs={ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(host,5432,0,socket.SOCK_STREAM)}
-        require(bool(addrs) and all(a.is_private and not a.is_loopback and not a.is_unspecified for a in addrs),"CLONE_DNS")
-        selected=str(sorted(addrs,key=lambda a:(a.version!=6,int(a)))[0])
-        baseenv={k:e[k] for k in ("PATH","HOME","LANG","LC_ALL","VIRTUAL_ENV","LD_LIBRARY_PATH") if k in e}
-        signal.signal(signal.SIGALRM,timeout); signal.alarm(seconds(1200))
-        admin=dsn(e["CLONE_USER"],e["CLONE_PASSWORD"])
-    except BaseException:
-        print("TX_STAGE1 REFUSED_SETUP",flush=True)
-        raise SystemExit(2)
-setup()
+    global deadline,host,selected,admin,baseenv,admitted,admitted_at,admitted_until,pinned_dns
+    require(admitted is None,"IDENTITY")
+    e=os.environ
+    # BOTH provider readbacks must be fresh when this single immutable runner boots.
+    # This check is not reset or extended on later phases or a process restart.
+    binding=scope_binding(e)
+    launcher.verify_image_readback(e)
+    launcher.verify_manifest(e,"api-sequence")
+    r=clone_readback(e)
+    require(-30 <= launcher.utc_age(r["observed_at_utc"]) <= 300,"READBACK_STALE")
+    deadline=int(e["TX_STAGE1_DEADLINE_UTC"])
+    require(15 < deadline-time.time() <= 7200,"DEADLINE")
+    require(all(launcher.PINS.get(k)==v for k,v in phase_map.items()),"IDENTITY")
+    host=e["CLONE_HOST"]
+    pinned_dns=resolve_private(host)
+    selected=str(sorted(pinned_dns,key=lambda a:(a.version!=6,int(a)))[0])
+    baseenv={k:e[k] for k in ("PATH","HOME","LANG","LC_ALL","VIRTUAL_ENV","LD_LIBRARY_PATH") if k in e}
+    admitted_at=time.monotonic();admitted_until=admitted_at+min(1200,deadline-time.time())
+    admitted=binding
+    signal.signal(signal.SIGALRM,timeout);signal.alarm(seconds(1200))
+    admin=dsn(e["CLONE_USER"],e["CLONE_PASSWORD"])
+def db_identity(c,expected_db=None):
+    row=c.execute("""SELECT host(inet_server_addr()),current_user,current_database(),
+     current_setting('server_version_num')::integer,
+     (SELECT system_identifier::text FROM pg_control_system()),
+     pg_postmaster_start_time(),(SELECT oid::text FROM pg_database WHERE datname=current_database()),pg_backend_pid()""").fetchone()
+    addr,user,dbname,version,system_id,started,dboid,pid=row
+    require(ipaddress.ip_address(addr)==ipaddress.ip_address(selected) and user==os.environ["CLONE_USER"] and dbname==(expected_db or os.environ["CLONE_DB"]) and version==180007 and bool(system_id and started and dboid and pid),"CLONE_TARGET")
+    return (user,version,system_id,started,dboid,pid,dbname)
 def connect(info,expected_db=None):
     c=psycopg.connect(info)
     try:
-        addr,user,dbname,version=c.execute("SELECT host(inet_server_addr()),current_user,current_database(),current_setting('server_version_num')::integer").fetchone()
-        require(ipaddress.ip_address(addr)==ipaddress.ip_address(selected) and user==os.environ["CLONE_USER"] and dbname==(expected_db or os.environ["CLONE_DB"]) and version==180007,"CLONE_TARGET")
+        db_identity(c,expected_db)
         c.commit()
         return c
     except BaseException:
-        c.close(); raise
+        c.close();raise
+def check_held(db):
+    require(db is held_session and held_identity is not None and db_identity(db)==held_identity,"CLONE_CONTINUITY")
+    db.commit()
+def phase_work(stage):
+    require(stage in PHASES and phase_map[stage]==launcher.PINS[stage],"IDENTITY")
+    path=ROOT/PHASE_DIR[stage]
+    require((path/"app").is_dir() and (path/"migrations").is_dir(),"LOCAL_MIGRATIONS")
+    return path
+def phase_guard(db,stage,*,check_postgres=False):
+    # A monotonic, in-process continuity gate; no externally injectable mode bypass.
+    # Immutable initial readback timestamps remain unchanged and BOTH are bound.
+    require(admitted is not None and 0<=time.monotonic()-admitted_at<=1200,"DEADLINE")
+    seconds(1200)
+    e=os.environ
+    require(scope_binding(e)==admitted,"READBACK_BINDING")
+    launcher.image_readback(e);clone_readback(e)
+    launcher.verify_manifest(e,"api-sequence")
+    phase_work(stage)
+    require(resolve_private(host)==pinned_dns and ipaddress.ip_address(selected) in pinned_dns,"CLONE_DNS")
+    check_held(db)
+    if check_postgres:
+        with connect(dsn(e["CLONE_USER"],e["CLONE_PASSWORD"],dbname="postgres"),"postgres") as postgres_db:
+            pi=db_identity(postgres_db,"postgres")
+            require(pi[:4]==held_identity[:4] and cluster_dormant(postgres_db),"CLUSTER_DORMANT")
 
 def cluster_dormant(c):
     # Metadata only. Refuse configured cron, logical subscriptions/slots or archiving.
@@ -135,8 +189,11 @@ def create_role(c,kind):
 def history(c,expected):
     rows=c.execute("SELECT version, checksum, execution_state FROM trade_x.schema_migration_history ORDER BY version").fetchall()
     require([r[0] for r in rows]==expected and all(r[2]=="applied" for r in rows),"HISTORY_VERSIONS")
-    from app.migrate import migration_files
-    local={v:sha for v,p,sha in migration_files(Path("migrations"))}
+    # Exact migration_files rule from app/migrate.py, identical on both pinned refs.
+    pattern=re.compile(r"^(?!0000)([0-9]{4}_[a-z0-9_]+)\.sql$")
+    local={match.group(1):hashlib.sha256(path.read_bytes()).digest()
+           for path in sorted((phase_work(phase)/"migrations").glob("*.sql"))
+           if (match:=pattern.fullmatch(path.name))}
     require(list(local)==(versions_old+versions_new if phase=="candidate" else versions_old),"LOCAL_MIGRATIONS")
     pinned={v:bytes.fromhex(h) for v,h in CANDIDATE_MIGRATION_SHA256.items()}
     require(phase!="candidate" or all(local.get(v)==sha for v,sha in pinned.items()),"LOCAL_CANDIDATE_CHECKSUM")
@@ -147,7 +204,7 @@ def history(c,expected):
     return rows
 def app_health(runtime):
     env={**baseenv,"TX_DATABASE_URL":runtime}
-    proc=subprocess.Popen([sys.executable,"-m","uvicorn","app.main:app","--host","127.0.0.1","--port","8187","--no-access-log","--log-level","warning"],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    proc=subprocess.Popen([sys.executable,"-m","uvicorn","app.main:app","--host","127.0.0.1","--port","8187","--no-access-log","--log-level","warning"],env=env,cwd=phase_work(phase),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     def fetch(path):
       try:
@@ -172,46 +229,95 @@ def app_health(runtime):
 def migrate(migrator,expected):
     require(phase=="candidate","OLD_MIGRATOR_BLOCKED")
     p=subprocess.run([sys.executable,"-m","app.migrate"],env={**baseenv,"TX_MIGRATOR_DATABASE_URL":migrator},
-      stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=seconds(300),text=True)
+      cwd=phase_work(phase),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=seconds(300),text=True)
     if p.returncode!=0:
       m=re.fullmatch(r"migration ([0-9]{4}_[a-z0-9_]+) failed \(SQLSTATE ([A-Z0-9]{5})\)\n?",p.stderr)
       if m and m.group(1) in versions_old+versions_new: emit("MIGRATION_SQLSTATE "+m.group(1)+" "+m.group(2))
     require(p.returncode==0 and not p.stderr and p.stdout.splitlines()==expected,"MIGRATION_RESULT")
-try:
-    # Explicit postgres DB metadata guard in addition to the application DB; no role SQL before both.
-    with connect(dsn(os.environ["CLONE_USER"],os.environ["CLONE_PASSWORD"],dbname="postgres"),"postgres") as postgres_db:
-      require(cluster_dormant(postgres_db),"CLUSTER_DORMANT")
-    with connect(admin) as db:
-      require(cluster_dormant(db),"CLUSTER_DORMANT")
-      before=history(db,versions_old if phase!="rollback" else versions_old+versions_new)
-      runtime=create_role(db,"run")
-      migrator=create_role(db,"mig") if phase=="candidate" else None
-    emit("CLONE_HISTORY_AND_PRIVILEGE_SETUP_PASS")
-    if phase=="candidate":
-      migrate(migrator,["applied "+v for v in versions_new])
+def cleanup_roles(db):
+    if not roles:return
+    try:
+      # No reconnect after an identity/transport failure, even for cleanup.
+      check_held(db)
+      with db.transaction():
+        for name in roles:
+          require(re.fullmatch(r"tx_stage1_(run|mig)_[0-9a-f]{16}",name) is not None,"TEMP_ROLE_NAME")
+          db.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(name)))
+      roles.clear()
+      emit("TEMP_ROLES_DROPPED")
+    except BaseException:
+      emit("TEMP_ROLE_CLEANUP_FAIL")
+      raise RuntimeError("TEMP_ROLE_CLEANUP_FAIL") from None
+def run_phase(db,stage,previous_rows):
+    global phase
+    require(stage in PHASES and phase==stage,"PHASE_ORDER")
+    require(not roles,"PHASE_ROLES_REMAIN")
+    phase_guard(db,stage,check_postgres=True)
+    emit("PHASE_START "+stage)
+    try:
+      with db.transaction():
+        require(cluster_dormant(db),"CLUSTER_DORMANT")
+        before=history(db,versions_old if stage!="rollback" else versions_old+versions_new)
+        if previous_rows is not None:require(before==previous_rows,"IMMUTABLE_HISTORY")
+        runtime=create_role(db,"run")
+        migrator=create_role(db,"mig") if stage=="candidate" else None
+      emit("CLONE_HISTORY_AND_PRIVILEGE_SETUP_PASS")
+      after=before
+      if stage=="candidate":
+        phase_guard(db,stage)
+        migrate(migrator,["applied "+v for v in versions_new])
+        phase_guard(db,stage)
+        with db.transaction():
+          after=history(db,versions_old+versions_new)
+          require(after[:len(before)]==before,"IMMUTABLE_HISTORY")
+        migrate(migrator,["migrations already current"])
+        phase_guard(db,stage)
+        with db.transaction():
+          require(history(db,versions_old+versions_new)==after,"IMMUTABLE_HISTORY")
+        emit("NORMAL_7_MIGRATIONS_AND_NOOP_PASS")
+      phase_guard(db,stage)
+      app_health(runtime)
+      phase_guard(db,stage)
+      with db.transaction():
+        require(history(db,versions_old if stage=="baseline" else versions_old+versions_new)==after,"IMMUTABLE_HISTORY")
+    finally:
+      cleanup_roles(db)
+    emit("PHASE_PASS "+stage)
+    return after
+SAFE_FAILURES={"CLONE_DNS","CLONE_TARGET","HISTORY_VERSIONS","LOCAL_MIGRATIONS","HISTORY_CHECKSUM","DORMANT","DEADLINE","API_START","API_HEALTH","API_READY","ANON_FAIL_CLOSED","MIGRATION_RESULT","IMMUTABLE_HISTORY","LOCAL_CANDIDATE_CHECKSUM","OLD_MIGRATOR_BLOCKED","CLUSTER_DORMANT","READBACK_BINDING","CLONE_CONTINUITY","PHASE_ORDER","PHASE_ROLES_REMAIN","TEMP_ROLE_CLEANUP_FAIL","CLONE_LOCK"}
+def main():
+    global phase,held_session,held_identity
+    try:
+      setup()
+    except BaseException:
+      emit("REFUSED_SETUP")
+      signal.alarm(0)
+      return 2
+    try:
+      # One admin application-DB connection remains open for all phases.
+      # Never substitute a second connection if it disconnects or changes identity.
       with connect(admin) as db:
-        after=history(db,versions_old+versions_new)
-        require(after[:len(before)]==before,"IMMUTABLE_HISTORY")
-      migrate(migrator,["migrations already current"])
-      emit("NORMAL_7_MIGRATIONS_AND_NOOP_PASS")
-    app_health(runtime)
-except BaseException as e:
-    # No exception text, SQL, query data, environment, passwords or connection string.
-    if isinstance(e,RuntimeError) and e.args and isinstance(e.args[0],str) and e.args[0] in {"CLONE_DNS","CLONE_TARGET","HISTORY_VERSIONS","LOCAL_MIGRATIONS","HISTORY_CHECKSUM","DORMANT","DEADLINE","API_START","API_HEALTH","API_READY","ANON_FAIL_CLOSED","MIGRATION_RESULT","IMMUTABLE_HISTORY","LOCAL_CANDIDATE_CHECKSUM","OLD_MIGRATOR_BLOCKED","CLUSTER_DORMANT"}:
-      emit("PHASE_FAIL "+e.args[0])
-    else:emit("PHASE_FAIL "+type(e).__name__)
-    sys.exit(1)
-finally:
-    signal.alarm(0)
-    if roles:
-      try:
-        with connect(admin) as db:
-          for name in roles:
-            require(re.fullmatch(r"tx_stage1_(run|mig)_[0-9a-f]{16}",name) is not None,"TEMP_ROLE_NAME")
-            db.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(name)))
-        emit("TEMP_ROLES_DROPPED")
-      except BaseException:
-        emit("TEMP_ROLE_CLEANUP_FAIL")
-        sys.exit(3)
-
-emit("PHASE_PASS "+phase)
+        held_session=db
+        held_identity=db_identity(db);db.commit()
+        lock=int.from_bytes(hashlib.sha256(("tx-stage1-sequence:"+os.environ["TX_STAGE1_EXPECTED_CLONE_DB_SERVICE_ID"]+":"+os.environ["TX_STAGE1_EXPECTED_CLONE_VOLUME_ID"]).encode()).digest()[:8],"big",signed=True)
+        require(db.execute("SELECT pg_try_advisory_lock(%s::bigint)",(lock,)).fetchone()[0] is True,"CLONE_LOCK")
+        db.commit()
+        row_snapshot=None
+        for stage in PHASES:
+          phase=stage
+          row_snapshot=run_phase(db,stage,row_snapshot)
+        require(not roles and phase=="rollback","PHASE_ORDER")
+        check_held(db)
+      emit("API_SEQUENCE_PASS")
+      return 0
+    except BaseException as e:
+      # No exception data/SQL/DSN/headers or arbitrary text in logs.
+      tag=e.args[0] if isinstance(e,RuntimeError) and e.args and isinstance(e.args[0],str) and e.args[0] in SAFE_FAILURES else type(e).__name__
+      emit("PHASE_FAIL "+tag)
+      return 3 if tag=="TEMP_ROLE_CLEANUP_FAIL" else 1
+    finally:
+      signal.alarm(0);held_session=None;held_identity=None
+if __name__=="__main__":
+    if len(sys.argv)!=1:
+        emit("REFUSED_SETUP");sys.exit(2)
+    sys.exit(main())

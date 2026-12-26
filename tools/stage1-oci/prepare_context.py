@@ -28,7 +28,7 @@ DB_AUTH_URI=re.compile(
 # Sole authorized fixture: the exact reviewed entrypoint and one synthetic
 # self-test URI; changing any byte of that file invalidates the exception.
 FIXTURE_PATH="entrypoint.py"
-FIXTURE_FILE_SHA256="a5b00b4d60147008447e0d0ac5ef8901e5a41d5bd385e7bc4301477688fc75bc"
+FIXTURE_FILE_SHA256="f85aeb3e23c574a85f53aac9037eb42afa741c7c31998802020739ca354a7f71"
 FIXTURE_URI=b"postgresql://test:test-value@temp-clone.railway.internal:5432/railway"
 class SecretRefused(RuntimeError):pass
 def scan_secret_bytes(b,packaging_path=None):
@@ -92,7 +92,7 @@ def main():
         scan_secret_bytes(b,packaging_path=f)
         (context/f).write_bytes(b)
     m={"phase_pins":PINS,"source_tree_sha256":refs,"api_harness_sha256":sha((context/"api_oci.py").read_bytes()),"web_harness_sha256":sha((context/"web_oci.cjs").read_bytes()),"python_base":py,"node_base":node}
-    check(m["api_harness_sha256"]=="24b0c0c3c6a97732cd9ca7cd693ffcbaf9c787c6e0418b9dcece8c6d1375cf02" and m["web_harness_sha256"]=="c77b77053337414c14c481ecd82159307e50a6131d522333c0aa17f6d797fa3f")
+    check(m["api_harness_sha256"]=="f5493c99fce7ccbc0713de16b8f06f2458e0a623c6bf0200029443f2185ecdd0" and m["web_harness_sha256"]=="c77b77053337414c14c481ecd82159307e50a6131d522333c0aa17f6d797fa3f")
     (context/"manifest.json").write_text(compact(m))
     print("TX_STAGE1_MANIFEST_SHA256 "+sha((context/"manifest.json").read_bytes()))
     print("TX_STAGE1_SOURCE_MANIFEST "+compact(m))

@@ -10,7 +10,7 @@ ORIG_IDS={"6c4b7967-a7f1-426b-b17b-e586704462c9","11f01b1e-ec65-44fc-b49b-5ee303
 ORIG_NAMES={"Trade-X-Web","Trade-X-API","Postgres"}
 PINS={"baseline":"2d78cf64fc5fffe7659577611a0402bd875a3427","candidate":"874c690184dcc3c904c4626611a4f08705949b7b","rollback":"2d78cf64fc5fffe7659577611a0402bd875a3427","web-old":"7bc0f7f7876464c9bc8d8e68c4c58b00452a1f63","web-new":"874c690184dcc3c904c4626611a4f08705949b7b"}
 DIRS={"baseline":"api-old","candidate":"api-new","rollback":"api-old","web-old":"web-old","web-new":"web-new"}
-API_SHA="24b0c0c3c6a97732cd9ca7cd693ffcbaf9c787c6e0418b9dcece8c6d1375cf02"
+API_SHA="f5493c99fce7ccbc0713de16b8f06f2458e0a623c6bf0200029443f2185ecdd0"
 WEB_SHA="c77b77053337414c14c481ecd82159307e50a6131d522333c0aa17f6d797fa3f"
 PACKAGE="ghcr.io/lorexwar00/trade-x-stage1-20261226"
 UUID=r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -27,7 +27,7 @@ def utc_age(s):
     t=dt.datetime.fromisoformat(s.replace("Z","+00:00"))
     req(t.tzinfo is not None and t.utcoffset() is not None)
     return (dt.datetime.now(dt.timezone.utc)-t).total_seconds()
-def verify_image_readback(e):
+def image_readback(e):
     raw=e["TX_STAGE1_IMAGE_READBACK_JSON"]
     req(digest(raw.encode())==e["TX_STAGE1_IMAGE_READBACK_SHA256"])
     r=json.loads(raw)
@@ -37,7 +37,11 @@ def verify_image_readback(e):
     req(r["runner_service_id"] not in ORIG_IDS and r["runner_service_name"] not in ORIG_NAMES and re.fullmatch(UUID,r["runner_service_id"]) is not None)
     req(re.fullmatch(UUID,e["RAILWAY_DEPLOYMENT_ID"]) is not None)
     req(r["source_image"]==e["TX_STAGE1_EXPECTED_IMAGE_REF"] and re.fullmatch(re.escape(PACKAGE)+r"@sha256:"+SHA,r["source_image"]) is not None)
+    return r
+def verify_image_readback(e):
+    r=image_readback(e)
     req(-30<=utc_age(r["observed_at_utc"])<=300)
+    return r
 def parse_clone_url(raw,host):
     req(isinstance(raw,str) and re.search(r"%(?![0-9A-Fa-f]{2})",raw) is None)
     u=urlsplit(raw)
@@ -62,8 +66,8 @@ def verify_manifest(e,phase):
     req(digest(h.read_bytes())==(WEB_SHA if phase.startswith("web-") else API_SHA))
     return h
 def run():
-    e=dict(os.environ);phase=e["TX_STAGE1_PHASE"];req(phase in PINS)
-    api=not phase.startswith("web-")
+    e=dict(os.environ);phase=e["TX_STAGE1_PHASE"];req(phase in {"api-sequence","web-old","web-new"})
+    api=phase=="api-sequence"
     req(15<int(e["TX_STAGE1_DEADLINE_UTC"])-time.time()<=7200)
     req(e.get("RAILWAY_PROJECT_ID")==PROJ and e.get("RAILWAY_ENVIRONMENT_ID")==ENV)
     # No repo metadata spoofing: image deployment has independent staged image digest attestation.
@@ -72,19 +76,20 @@ def run():
     req(all(k in allowed for k in e if k.startswith("TX_STAGE1_")))
     req(not any(BAD.search(k) and k not in (CLONE_ALLOWED if api else set()) for k in e))
     verify_image_readback(e);h=verify_manifest(e,phase)
-    work=ROOT/DIRS[phase];req(work.is_dir());os.chdir(work)
     if api:
+        req(all((ROOT/d/"app").is_dir() and (ROOT/d/"migrations").is_dir() for d in ("api-old","api-new")))
+        os.chdir(ROOT)
         host=e["TX_STAGE1_EXPECTED_HOST"];req(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}\.railway\.internal",host) is not None and host!="postgres.railway.internal")
         creds=parse_clone_url(e.pop("TX_STAGE1_CLONE_DATABASE_URL"),host)
         e.update(creds)
         os.environ.pop("TX_STAGE1_CLONE_DATABASE_URL",None)
-        req((work/"app").is_dir() and (work/"migrations").is_dir())
         binary="/opt/tx/venv/bin/python"
-        argv=[binary,"-c","import sys;sys.path.insert(0,'.');exec(compile(open('/opt/tx/api_oci.py','rb').read(),'<reviewed-api>','exec'),{'__name__':'__main__'})"]
+        argv=[binary,str(h)]
     else:
+        work=ROOT/DIRS[phase];req(work.is_dir());os.chdir(work)
         req((work/".next").is_dir())
         binary="/usr/local/bin/node";argv=[binary,str(h)]
-    e["TX_STAGE1_ATTESTED_SOURCE_SHA"]=PINS[phase] # baked manifest-derived, not fake Railway Git metadata
+        e["TX_STAGE1_ATTESTED_SOURCE_SHA"]=PINS[phase] # web-only baked manifest pin
     print("TX_STAGE1 OCI_PROVENANCE_PASS",flush=True)
     os.execve(binary,argv,e)
 def selftest():

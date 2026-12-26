@@ -71,6 +71,7 @@ jobs:
           review="$GITHUB_WORKSPACE/packaging/tools/stage1-oci"
           python3 "$review/prepare_context.py" "$GITHUB_WORKSPACE/api-old" "$GITHUB_WORKSPACE/web-old" "$GITHUB_WORKSPACE/candidate" "$RUNNER_TEMP/tx-stage1-context" "$review"
           python3 "$review/entrypoint.py" --selftest
+          python3 "$review/test_sequence.py"
           python3 -c "import ast,pathlib;ast.parse(pathlib.Path('$review/api_oci.py').read_text())"
           node --check "$review/web_oci.cjs"
       - name: Build secret-free immutable image and test without network
