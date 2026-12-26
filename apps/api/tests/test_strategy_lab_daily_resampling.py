@@ -78,3 +78,39 @@ class DailyAndResampleTests(TestCase):
         with self.assertRaises(ValueError):parse_preview_dataset(bad,raw)
         m,r,prov,_=capital_documents([(a.version,raw,result_payload(a.policy))],result_payload(policy()),retain=False,rights_asserted=False)
         self.assertEqual(m['versions'][0]['derived_streams'],[{'target':'daily','source':'asset'},{'target':'higher','source':'asset'}]);self.assertFalse(r['raw_retained']);self.assertEqual(m['manifest_hash'],content_digest({k:v for k,v in m.items() if k!='manifest_hash'}))
+
+    def test_guided_normalized_dataset_d1_capital_study_and_explicit_tape(self):
+        # Same normalized schema emitted by the native CSV/session wizard.
+        # No new API or inference; both compatible JSON and CSV reach this parser.
+        a=leg([(100,103,100,100,100)]*12,q='1',op='ge')
+        source=replace(a.evidence.streams[0].stream,id='asset',symbol='DDD',interval_seconds=60,bar_mode='fixed')
+        daily=replace(source,id='hour',interval_seconds=86400,bar_mode='session_day')
+        v=configure(a,[source,daily],'hour','hour')
+        sessions=[];bars=[];quotes=[];trades=[];complete=[]
+        for i in range(12):
+            begin=datetime(2026,1,2 if i==0 else i+4,14,30,tzinfo=timezone.utc);minutes=4 if i==1 else 6
+            sessions.append({'open':begin.isoformat(),'close':(begin+timedelta(minutes=minutes)).isoformat(),'trading_day':begin.date().isoformat()})
+            for j in range(minutes):
+                t=begin+timedelta(minutes=j);end=t+timedelta(minutes=1)
+                b={'bar_start':t.isoformat(),'bar_end':end.isoformat(),'available_at':end.isoformat(),'open':'100','high':'103','low':'100','close':'100','volume':100};bars.append(b)
+                for off,price,quantity in ((1,'100','20'),(2,'103','30'),(3,'100','50')):
+                    event=(t+timedelta(seconds=off)).isoformat();trades.append({'event_at':event,'available_at':event,'sequence':len(trades)+1,'price':price,'quantity':quantity})
+                complete.append({'start':b['bar_start'],'end':b['bar_end'],'complete_at':b['available_at']})
+                quotes.append({'event_at':b['bar_end'],'available_at':b['available_at'],'bid':'99.99','ask':'100.01','bid_size':'2','ask_size':'2'})
+        raw={'source_kind':'caller_declared_retrospective','source_description':'G10 synthetic declared D1 lower data','rights_asserted':True,'requested_start':sessions[0]['close'],'requested_end':(datetime.fromisoformat(sessions[-1]['close'])+timedelta(microseconds=1)).isoformat(),'streams':[{'stream':source.document(),'sessions':sessions,'bars':bars,'quotes':[]}],'derive_streams':[{'target':'hour','source':'asset'}]}
+        p=preview_manual(dict(v.parameters),raw);self.assertEqual(len(p['decisions']),12);self.assertEqual(p['derived_streams'],raw['derive_streams']);self.assertFalse(p['persisted']);self.assertFalse(p['as_observed'])
+        leg_policy=result_payload(replace(a.policy,entry_expiry_minutes=10080));portfolio_policy=result_payload(policy(mark_max_age_minutes=10080))
+        body={'version_id':v.version_id,'dataset':raw,'leg_policy':leg_policy,'portfolio_policy':portfolio_policy}
+        with patch('app.main.load_strategy_detail',return_value=summary(v)),patch('app.main.load_strategy_version_detail',return_value=detail(v)),patch('app.main.save_strategy_run') as store:
+            status,_,r=post(f'{PATH}/{v.strategy_id}/capital-preview',body);self.assertEqual(status,200,r);self.assertFalse(response_json(r)['persisted']);store.assert_not_called()
+        config={'requested_start':None,'requested_end':None,'split':{'mode':'rolling','train_bars':3,'validation_bars':2,'oos_bars':2,'fold_count':1,'gap_bars':1,'min_closed_trades':2},'optimizer':None,'seed':87,'bootstrap_block':2,'bootstrap_reps':200,'ablation':None}
+        result=research_study([v],raw,leg_policy,portfolio_policy,config);self.assertEqual(result['manifest']['source_description'],raw['source_description']);self.assertFalse(result['persisted']);self.assertFalse(result['as_observed'])
+        params=dict(v.parameters);doc=json.loads(params['pipeline']);doc['stages'][0]['group']['filters'][0]['left']={'stream':'asset','indicator':{'metric':'trade_poc_price','period':1}};params['pipeline']=json.dumps(doc)
+        granular=deepcopy(raw);granular['streams'][0]['quotes']=quotes;granular['streams'][0]['trade_tape']={'tick':'0.01','quantity_unit':'quantity','price_basis':'same_raw_trade_ohlcv','trades':trades,'complete_intervals':complete}
+        gran=preview_manual(params,granular)
+        self.assertTrue(any(f['left']['value']=='100' and f['left']['unit']=='price' for d in gran['decisions'] for g in d['groups'] for f in g['filters']))
+        self.assertNotEqual(gran['evidence_digest'],p['evidence_digest']);self.assertFalse(gran['persisted'])
+        # Missing declared completeness must not turn a granular signal into YES.
+        incomplete=deepcopy(granular);incomplete['streams'][0]['trade_tape']['complete_intervals']=[]
+        unknown=preview_manual(params,incomplete);self.assertTrue(all(d['verdict']=='unknown' for d in unknown['decisions']))
+        with self.assertRaises(ValueError):preview_manual(params,{**granular,'rights_asserted':False})

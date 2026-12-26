@@ -397,3 +397,36 @@ test('native stable normalized CSV and quant preflight exact no-write proxy',asy
  const trade=normalizedCsv('symbol;t;price;size;trade_id\nAAA;2024-01-01T00:00:00.000000001Z;1.10;2;"a;b"',QUANT_COLUMNS.trades,['trade_id'],5000,';');assert.equal(trade[0].trade_id,'a;b');assert.equal(trade[0].t,'2024-01-01T00:00:00.000000001Z');
  const parts=['strategies',uuid,'quant-import-validate'];const r=await proxyStrategyRequest(request(parts,{method:'POST',headers:csrfHeaders,body:'{}'}),parts,settings,async(url,up)=>{assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));assert.equal(up.headers.get('idempotency-key'),null);return json(200,{}, {persisted:false});});assert.equal(r.status,200);assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,'x-csrf-token':'wrong'},body:'{}'}),parts,settings,expectNoSend)).status,403);
 });
+
+test('advanced guided normalized CSV preserves pinned data, rights, units and optional tape',async()=>{
+ const {prepareAdvancedDataset,blankAdvancedStream,ADVANCED_COLUMNS,ADVANCED_SESSION_COLUMNS}=await import('../app/strategy-lab/advanced-csv.ts');
+ const {normalizedCsv}=await import('../app/strategy-lab/normalized-csv.ts');
+ const {datasetWithDerivations}=await import('../app/strategy-lab/resample-model.ts');
+ const fixture=JSON.parse(await (await import('node:fs/promises')).readFile(new URL('./fixtures/advanced-fixtures.json',import.meta.url),'utf8')).dataset;
+ const streams=fixture.streams.map(s=>s.stream);
+ function csv(rows,keys){return [keys.join(','),...rows.map(r=>keys.map(k=>r[k]===null||r[k]===undefined?'':String(r[k])).join(','))].join('\n')+'\n';}
+ const inputs=fixture.streams.map(s=>{const x=blankAdvancedStream(s.stream.id);x.sessions=normalizedCsv(csv(s.sessions,ADVANCED_SESSION_COLUMNS),ADVANCED_SESSION_COLUMNS,['trading_day'],128).map(r=>({...r,trading_day:r.trading_day??''}));x.volumeUnit='quantity';x.quoteUnit='quantity';x.quantitiesAsserted=true;x.files.bars.rows=normalizedCsv(csv(s.bars,ADVANCED_COLUMNS.bars),ADVANCED_COLUMNS.bars,['volume'],5000);x.files.quotes.rows=normalizedCsv(csv(s.quotes,ADVANCED_COLUMNS.quotes),ADVANCED_COLUMNS.quotes,['bid_size','ask_size'],5000);return x;});
+ const source={description:fixture.source_description,start:fixture.requested_start,end:fixture.requested_end,rights:true};
+ const p=prepareAdvancedDataset(streams,[],inputs,source);
+ assert.deepEqual(p.dataset,fixture,'known normalized input is byte-semantic equivalent to prior compatible JSON');assert.equal(p.coverage.bars,fixture.streams.reduce((n,x)=>n+x.bars.length,0));assert.equal(p.coverage.quotes,fixture.streams.reduce((n,x)=>n+x.quotes.length,0));assert.deepEqual(datasetWithDerivations(p.dataset,streams,[]),fixture);
+ const bad=(modify)=>{const copy=structuredClone(inputs);modify(copy);assert.throws(()=>prepareAdvancedDataset(streams,[],copy,source));};
+ assert.throws(()=>prepareAdvancedDataset(streams,[],inputs,{...source,rights:false}));
+ bad(x=>{x[0].quantitiesAsserted=false;});bad(x=>{x[0].volumeUnit='unknown_or_ticks';});bad(x=>{x[0].files.bars.rows[0].volume='1.5';});bad(x=>{x[0].files.bars.rows[0].available_at='2026-01-01T00:15:00.0000001Z';});bad(x=>{x[0].id='other';});
+ const s=streams[0],x=structuredClone(inputs[0]);x.volumeUnit='unknown_or_ticks';x.files.bars.rows=x.files.bars.rows.map(r=>({...r,volume:null}));x.quoteUnit='unknown';x.files.quotes.rows=x.files.quotes.rows.map(r=>({...r,bid_size:null,ask_size:null}));x.tapeEnabled=true;x.tapeBasisAsserted=true;x.tick='0.01';x.files.trades.rows=[{event_at:'2026-01-01T00:00:01Z',available_at:'2026-01-01T00:00:02Z',sequence:'2',price:'100.00',quantity:'1.5'}];x.files.complete.rows=[{start:'2026-01-01T00:00:00Z',end:'2026-01-01T00:15:00Z',complete_at:'2026-01-01T00:15:00Z'}];
+ const q=prepareAdvancedDataset([s],[],[x],source);assert.equal(q.dataset.streams[0].bars[0].volume,null);assert.equal(q.dataset.streams[0].trade_tape.trades[0].sequence,2);assert.equal(q.dataset.streams[0].trade_tape.trades[0].quantity,'1.5');assert.equal(q.dataset.streams[0].trade_tape.price_basis,'same_raw_trade_ohlcv');assert.equal(q.coverage.complete,1);assert.throws(()=>prepareAdvancedDataset([s],[],[{...x,tapeBasisAsserted:false}],source));assert.throws(()=>prepareAdvancedDataset([s],[],[{...x,tapeEnabled:false}],source));
+ const day={...s,id:'daily',interval_seconds:86400,bar_mode:'session_day'};const map=[{target:'daily',source:s.id}];assert.throws(()=>prepareAdvancedDataset([s,day],map,[x],source),'daily derivation needs trading day');
+ const dated={...x,sessions:x.sessions.map(r=>({...r,trading_day:r.open.slice(0,10)}))};const out=prepareAdvancedDataset([s,day],map,[dated],source);assert.equal(out.dataset.streams.length,1);assert.deepEqual(out.dataset.derive_streams,map);assert.deepEqual(datasetWithDerivations(out.dataset,[s,day],map).derive_streams,map);assert.throws(()=>datasetWithDerivations(out.dataset,[s,day],[]));
+});
+
+test('capital transient preview generation rejects late results and preserves retained history',async()=>{
+ const {capitalPreviewFence,isTransientCapitalDetails}=await import('../app/strategy-lab/capital-preview-state.ts');
+ const fence=capitalPreviewFence(),old=fence.capture();assert.equal(old(),true);fence.invalidate();assert.equal(old(),false);const next=fence.capture();assert.equal(next(),true);fence.invalidate();assert.equal(next(),false);
+ for(const title of ['Simulazione di capitale · non salvata','Portfolio simulato · non salvato']){
+  assert.equal(isTransientCapitalDetails({title,data:{persisted:false}}),true);
+  assert.equal(isTransientCapitalDetails({title,data:{persisted:true}}),false);
+  assert.equal(isTransientCapitalDetails({title,data:{}}),false);
+ }
+ assert.equal(isTransientCapitalDetails({title:'Risultato capitale simulato 123',data:{persisted:false}}),false);
+ assert.equal(isTransientCapitalDetails({title:'Dettagli del test',data:{persisted:false}}),false);
+ assert.equal(isTransientCapitalDetails(null),false);
+});
