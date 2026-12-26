@@ -73,7 +73,7 @@ def seed():
     return sessions
 
 def verify(payload):
-    a,b,pipeline,advanced1,advanced2,daily,quant=[UUID(payload[k]) for k in ('owner_a','owner_b','pipeline','advanced1','advanced2','daily','quant')]
+    a,b,pipeline,advanced1,advanced2,daily,fx,quant=[UUID(payload[k]) for k in ('owner_a','owner_b','pipeline','advanced1','advanced2','daily','fx','quant')]
     with connection() as conn:
         assert conn.execute("SELECT count(*) FROM trade_x.app_user WHERE issuer=%s",(GOOGLE_ISSUER,)).fetchone()[0]==1
         assert conn.execute("SELECT id,name,revision,active_version_id FROM trade_x.strategy WHERE owner_id=%s",(b,)).fetchall()==[(UUID(payload['foreign_strategy']),'Disposable foreign protected metadata',1,None)]
@@ -87,7 +87,7 @@ def verify(payload):
         assert conn.execute('SELECT count(*),count(DISTINCT version_id),count(DISTINCT idempotency_key) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(page_id,a)).fetchone()==(26,26,26)
         assert conn.execute("SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s AND provenance->'simulation_only'='true'::jsonb",(page_id,a)).fetchone()[0]==26
 
-        assert conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id IN (%s,%s,%s) AND owner_id=%s',(advanced1,advanced2,daily,a)).fetchone()[0]==0
+        assert conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id IN (%s,%s,%s,%s) AND owner_id=%s',(advanced1,advanced2,daily,fx,a)).fetchone()[0]==0
         assert conn.execute('SELECT count(*) FROM trade_x.strategy_run WHERE strategy_id=%s AND owner_id=%s',(quant,a)).fetchone()[0]==2
         records=conn.execute('SELECT kind,strategy_id,summary,holdout_id FROM trade_x.derived_research_record WHERE owner_id=%s ORDER BY kind',(a,)).fetchall()
         assert len(records)==3 and all(r[0:2]==('chronological_study',advanced2) for r in records[:2]) and records[2][0:2]==('offline_model',quant)

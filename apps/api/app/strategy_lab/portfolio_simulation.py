@@ -15,6 +15,7 @@ import re
 from app.strategy_lab.core import Bar, Rule, StrategyVersion, CostModel, _decimal_context, _utc
 from app.strategy_lab.advanced_contract import parse_version_parameters
 from app.strategy_lab.advanced_pipeline import Evidence, StreamEvidence, Ref, _Reader, _spans, evaluate, effective_evidence
+from app.strategy_lab.portfolio_extension import Extension
 from app.strategy_lab.advanced_indicators import Indicator
 from app.strategy_lab.filter_pipeline import Verdict
 
@@ -105,6 +106,7 @@ class _Position:
     held_bars:int=0;uncertain:bool=False
     pending_reason:str|None=None;pending_quantity:D=D0
     cycle_net:D=D0
+    entry_fx:D=D1;maintenance_triggered_at:datetime|None=None
 
 @dataclass
 class _Asset:
@@ -114,6 +116,7 @@ class _Asset:
     mark:D|None=None;mark_at:datetime|None=None
     pending:tuple[datetime,D,D|None]|None=None
     pending_delay:int=0
+    maintenance_liquidation_at:datetime|None=None
     loss_streak:int=0;cooldown_until:datetime|None=None
     consumed_quotes:dict=field(default_factory=dict)
 
@@ -134,10 +137,10 @@ def _cost(asset,side,reference,quantity,*,quote):
     commission=cost.commission+adjusted*quantity*(t.multiplier-D1)*model.commission_bps/BPS
     return price,commission,adjusted
 
-def _quote(asset,when,session_start,side):
+def _quote(asset,when,session_start,side,*,strict_after=None):
     p=asset.leg.policy
     if p.terms.quote_size_unit!='quantity':return None
-    rows=[q for q in asset.primary.quotes if session_start<=q.event_at<=when and q.available_at<=when and when-q.event_at<=timedelta(seconds=p.quote_max_age_seconds)]
+    rows=[q for q in asset.primary.quotes if session_start<=q.event_at<=when and q.available_at<=when and when-q.event_at<=timedelta(seconds=p.quote_max_age_seconds) and (strict_after is None or q.event_at>strict_after and q.available_at>strict_after)]
     if not rows:return None
     q=rows[-1];size=q.ask_size if side=='buy' else q.bid_size
     if size is None:return None
@@ -155,7 +158,7 @@ def _barriers(asset,fill,atr):
     target=_tick(fill+target_delta if long else fill-target_delta,t.tick,long)
     return (stop,target,actual) if min(stop,target)>0 and actual>0 and target!=fill else None
 
-def _correlation(a,b,when,minimum):
+def _correlation(a,b,when,minimum,rate_at=None):
     # Return only correlation on actual matched consecutive bars, each pair
     # complete and available by this decision. No synthetic price/FX joins.
     def returns(asset):
@@ -165,8 +168,13 @@ def _correlation(a,b,when,minimum):
             if row.bar_end>when:break
             if row.available_at>row.bar_end:
                 previous=None;continue
-            if previous is not None and (grid.get(row.bar_end,-2)==grid.get(previous.bar_end,-4)+1 if daily else previous.bar_end==row.bar_start):out[(previous.bar_end,row.bar_end)]=row.close/previous.close-D1
-            previous=row
+            factor=D1 if rate_at is None else rate_at(asset,row.bar_end)[0]
+            if factor is None:previous=None;continue
+            local=row.close*factor
+            if previous is not None:
+                prior,prior_price=previous
+                if grid.get(row.bar_end,-2)==grid.get(prior.bar_end,-4)+1 if daily else prior.bar_end==row.bar_start:out[(prior.bar_end,row.bar_end)]=local/prior_price-D1
+            previous=(row,local)
         return out
     x,y=returns(a),returns(b);keys=sorted(x.keys()&y.keys())
     if len(keys)<minimum:return None
@@ -192,24 +200,25 @@ def _trigger(bar,pos,long,policy):
     if hit_t:return 'target',t,False
     return None
 
-def simulate(legs:Sequence[Leg],policy:PortfolioPolicy,*,requested_start:datetime,requested_end:datetime,diagnostic_shock:ExecutionShock|None=None)->dict:
+def simulate(legs:Sequence[Leg],policy:PortfolioPolicy,*,requested_start:datetime,requested_end:datetime,diagnostic_shock:ExecutionShock|None=None,extension:Extension|None=None)->dict:
     """Deterministic portfolio replay from cold start; strict exclusive end."""
     if type(legs) not in (tuple,list) or not 1<=len(legs)<=MAX_LEGS or any(type(a) is not Leg for a in legs) or type(policy) is not PortfolioPolicy:raise ValueError('bounded portfolio inputs required')
+    if extension is not None and type(extension) is not Extension:raise ValueError('typed optional declared FX/maintenance extension required')
     if diagnostic_shock is not None and (type(diagnostic_shock) is not ExecutionShock or len(legs)!=1 or diagnostic_shock.adverse_open_gap_bps and any(l.policy.fill_mode!='ohlc_assumed' for l in legs)):raise ValueError('one-leg diagnostic; price-gap proxy requires OHLC assumption')
     if len({a.version.strategy_id for a in legs})!=len(legs):raise ValueError('one selected immutable version per strategy')
     start,end=_utc(requested_start),_utc(requested_end)
     if start>=end:raise ValueError('positive retrospective window required')
-    if sum(s.row_count for l in legs for s in l.evidence.streams)>MAX_ROWS:raise ValueError('aggregate portfolio data budget')
+    if sum(s.row_count for l in legs for s in l.evidence.streams)+(0 if extension is None else len(extension.rates))>MAX_ROWS:raise ValueError('aggregate portfolio data budget')
     with localcontext(_decimal_context()):
-        return _simulate(legs,policy,start,end,diagnostic_shock)
+        return _simulate(legs,policy,start,end,diagnostic_shock,extension)
 
-def _simulate(legs,policy,start,end,shock=None):
+def _simulate(legs,policy,start,end,shock=None,extension=None):
     assets={};events={}
     for leg in legs:
         spec,sim=parse_version_parameters(dict(leg.version.parameters));terms=leg.policy.terms;effective=effective_evidence(leg.evidence,volume_unit=terms.volume_unit,quote_size_unit=terms.quote_size_unit);primary=next((x for x in effective.streams if x.stream.id==spec.primary),None)
         if primary is None:raise ValueError('primary execution evidence required')
         scope=primary.stream;terms=leg.policy.terms;key=scope.mic+':'+scope.symbol
-        if scope.currency!=policy.currency or terms.currency!=scope.currency:raise ValueError('FX unavailable: all traded scopes and ledger must share declared currency')
+        if terms.currency!=scope.currency or scope.currency!=policy.currency and extension is None:raise ValueError('FX unavailable: all traded scopes and ledger must share declared currency or explicit direct FX')
         if key in assets:raise ValueError('one selected immutable version per traded instrument')
         if scope.bar_mode=='fixed' and any((session.closes-session.opens)%timedelta(seconds=scope.interval_seconds) for session in primary.sessions):raise ValueError('execution calendar has an incomplete bar tail')
         lp=leg.policy
@@ -223,25 +232,39 @@ def _simulate(legs,policy,start,end,shock=None):
         for a,b in relevant:
             if start<=b<end:events.setdefault(b,{'close':[],'open':[]})['close'].append((key,a,b))
             if start<=a<end:events.setdefault(a,{'close':[],'open':[]})['open'].append((key,a,b))
-    if sum(len(x['close'])+len(x['open']) for x in events.values())>MAX_EVENTS:raise ValueError('portfolio event budget')
+    if extension is not None:
+        currencies={a.leg.policy.terms.currency for a in assets.values()}
+        if any(x.base not in currencies or x.quote!=policy.currency for x in extension.rates):raise ValueError('FX must bind exact traded currency and portfolio reference')
+        for x in extension.rates:
+            if start<=x.available_at<end:events.setdefault(x.available_at,{'close':[],'open':[]})
+    if sum(len(x['close'])+len(x['open'])+int(not x['close'] and not x['open']) for x in events.values())>MAX_EVENTS:raise ValueError('portfolio event budget')
     # Canonical ordering for every aggregate and output, not merely fills.
     assets=dict(sorted(assets.items()))
     cash=policy.initial_cash;realized=D0;fees=D0;peak=cash;loss_streak=0;cooldown_until=None;fills=[];ledger=[];signals=[];marks=[];ambiguous=0
+    def rate_at(a,when):
+        base=a.leg.policy.terms.currency
+        if extension is None:return D1,None,None
+        # Evaluation end is exclusive; no receipt at exactly end may affect
+        # last value. All fills/other marks are strictly before end.
+        return extension.read(base,policy.currency,when-timedelta(microseconds=1) if when==end else when)
     def reserve():
-        return sum((a.position.quantity*a.position.entry_price*a.leg.policy.terms.multiplier*(D1+a.leg.policy.short_margin_rate) for a in assets.values() if a.position is not None and a.simulation.trade_spec.direction=='short'),D0)
+        return sum((a.position.quantity*a.position.entry_price*a.position.entry_fx*a.leg.policy.terms.multiplier*(D1+a.leg.policy.short_margin_rate) for a in assets.values() if a.position is not None and a.simulation.trade_spec.direction=='short'),D0)
     def value(when):
         signed=gross=D0;per={}
         for k,a in assets.items():
             pos=a.position
             if pos is None:continue
             if pos.uncertain or a.mark is None or a.mark_at is None or when>a.primary.sessions[-1].closes+timedelta(microseconds=1) or when-a.mark_at>timedelta(minutes=policy.mark_max_age_minutes):return None,None,{}
-            v=pos.quantity*a.mark*a.leg.policy.terms.multiplier;gross+=v;per[k]=v;signed+=v if a.simulation.trade_spec.direction=='long' else -v
+            fx,_,_=rate_at(a,when)
+            if fx is None:return None,None,{}
+            v=pos.quantity*a.mark*a.leg.policy.terms.multiplier*fx;gross+=v;per[k]=v;signed+=v if a.simulation.trade_spec.direction=='long' else -v
         return cash+signed,gross,per
     def note(a,when,action,reason,**extra):signals.append({'instrument':a.key,'version_id':a.leg.version.version_id,'version_hash':a.leg.version.content_hash,'at':when,'action':action,'reason':reason,'tag':a.leg.policy.tag,**extra})
-    def book(a,when,phase,side,qty,price,commission,ref,adjusted,reason,quote,signal_at,amb=False):
+    def book(a,when,phase,side,qty,price,commission,ref,adjusted,reason,quote,signal_at,amb=False,fx=D1,fx_proof=None):
         nonlocal cash,fees
-        movement=qty*price*a.leg.policy.terms.multiplier*(D1 if side=='sell' else -D1)-commission;cash+=movement;fees+=commission
+        local_fee=commission;commission=local_fee*fx;movement=qty*price*a.leg.policy.terms.multiplier*fx*(D1 if side=='sell' else -D1)-commission;cash+=movement;fees+=commission
         record={'sequence':len(fills)+1,'instrument':a.key,'version_id':a.leg.version.version_id,'version_hash':a.leg.version.content_hash,'at':when,'signal_at':signal_at,'phase':phase,'side':side,'quantity':qty,'price':price,'reference_price':ref,'cost_adjusted_reference':adjusted,'fee':commission,'currency':policy.currency,'multiplier':a.leg.policy.terms.multiplier,'reason':reason,'ambiguous_intrabar':amb,'quote_event_at':None if quote is None else quote[2],'quote_available_at':None if quote is None else quote[3],'tag':a.leg.policy.tag,'simulated':True}
+        if extension is not None:record.update(price_currency=a.leg.policy.terms.currency,fee_local=local_fee,fx_rate=fx,fx_observation=fx_proof,base_notional=qty*price*a.leg.policy.terms.multiplier*fx)
         if quote is not None:
             quote_key=(quote[2],side);a.consumed_quotes[quote_key]=a.consumed_quotes.get(quote_key,D0)+qty
         fills.append(record);ledger.append({'sequence':record['sequence'],'at':when,'instrument':a.key,'cash_delta':movement,'cash_after':cash,'fees_cumulative':fees,'realized_net_cumulative':realized,'short_collateral':reserve(),'available_cash':cash-reserve(),'position_quantity':D0 if a.position is None else a.position.quantity})
@@ -254,6 +277,9 @@ def _simulate(legs,policy,start,end,shock=None):
         # input snapshot; its full-bar availability is NOT an opening receipt.
         # Quote entry does not depend on a future OHLC row at all.
         if p.fill_mode=='ohlc_assumed' and bar is None:note(a,at,'no_fill','expected_open_missing_or_not_in_snapshot');return
+        fx,fx_reason,fx_proof=rate_at(a,at)
+        if fx is None:note(a,at,'risk_veto',fx_reason or 'fx_unavailable');return
+        if extension is not None and extension.maintenance_short_pct is not None and any(x.position is not None and x.position.maintenance_triggered_at is not None for x in assets.values()):note(a,at,'risk_veto','maintenance_liquidation_pending');return
         e,gross,per=value(at)
         if e is None or e<=0:note(a,at,'risk_veto','equity_unavailable_or_nonpositive');return
         peak=max(peak,e)
@@ -263,7 +289,7 @@ def _simulate(legs,policy,start,end,shock=None):
         if policy.max_abs_correlation is not None:
             for other in assets.values():
                 if other.position is None:continue
-                corr=_correlation(a,other,at,policy.correlation_min_samples)
+                corr=_correlation(a,other,at,policy.correlation_min_samples,rate_at if extension is not None else None)
                 if corr is None or abs(corr)>policy.max_abs_correlation:note(a,at,'risk_veto','correlation_unavailable_or_limit',correlation=corr);return
         session=next((x for x in a.primary.sessions if x.opens<=at<x.closes),None)
         quote=_quote(a,at,session.opens,side) if p.fill_mode=='quote_at_detection' and session is not None else None
@@ -278,18 +304,18 @@ def _simulate(legs,policy,start,end,shock=None):
         if abs(ref-signal_price)*BPS/signal_price>a.simulation.execution_policy.max_entry_gap_bps:note(a,at,'no_fill','entry_gap_limit');return
         one=_cost(a,side,ref,D1,quote=quote is not None)
         if one is None:note(a,at,'no_fill','cost_unavailable');return
-        price,unit_fee,_=one;barriers=_barriers(a,price,atr)
+        price,unit_fee,_=one;unit_fee*=fx;barriers=_barriers(a,price,atr)
         if barriers is None:note(a,at,'no_fill','stop_target_or_atr_unavailable');return
-        stop,target,distance=barriers;notional=price*t.multiplier
+        stop,target,distance=barriers;notional=price*t.multiplier*fx
         stop_cost=_cost(a,'sell' if long else 'buy',stop,D1,quote=False)
         if stop_cost is None:note(a,at,'no_fill','stop_cost_unavailable');return
-        estimated_loss=abs(price-stop_cost[0])*t.multiplier+unit_fee+stop_cost[1]
+        estimated_loss=abs(price-stop_cost[0])*t.multiplier*fx+unit_fee+stop_cost[1]*fx
         if estimated_loss<=0:note(a,at,'risk_veto','nonpositive_risk');return
         desired=s.quantity if p.sizing=='fixed' else p.sizing_value/(notional+unit_fee) if p.sizing=='cash_budget' else e*p.sizing_value/HUNDRED/(notional+unit_fee) if p.sizing=='equity_pct' else p.sizing_value/estimated_loss if p.sizing=='risk_cash' else e*p.sizing_value/HUNDRED/estimated_loss
         # Fixed quantity is preserved as the request; any risk cap reduction
         # is reported explicitly, never hidden. All arithmetic in ledger units.
         collateral_unit=notional*(D1 if long else p.short_margin_rate)+unit_fee
-        mark_notional=actual_ref*t.multiplier;mark_loss=max(D0,(price-actual_ref if long else actual_ref-price)*t.multiplier+unit_fee)
+        mark_notional=actual_ref*t.multiplier*fx;mark_loss=max(D0,(price-actual_ref if long else actual_ref-price)*t.multiplier*fx+unit_fee)
         gross_frac=policy.max_gross_pct/HUNDRED;concentration_frac=policy.max_concentration_pct/HUNDRED
         cap_cash=max(D0,cash-reserve())/collateral_unit;cap_gross=max(D0,e*gross_frac-gross)/(mark_notional+mark_loss*gross_frac);cap_concentration=max(D0,e*concentration_frac-per.get(a.key,D0))/(mark_notional+mark_loss*concentration_frac)
         request=_floor(desired,t.lot);qty=_floor(min(request,cap_cash,cap_gross,cap_concentration,quote[1] if quote else request),t.lot)
@@ -297,50 +323,66 @@ def _simulate(legs,policy,start,end,shock=None):
         fill=_cost(a,side,ref,qty,quote=quote is not None)
         if fill is None:note(a,at,'no_fill','cost_unavailable');return
         price,commission,adj=fill
-        if (notional*(D1 if long else p.short_margin_rate)*qty+commission)>cash-reserve():note(a,at,'risk_veto','cash_or_margin_limit');return
-        predicted_equity=e+(actual_ref-price if long else price-actual_ref)*qty*t.multiplier-commission
-        predicted_exposure=actual_ref*qty*t.multiplier
+        if (notional*(D1 if long else p.short_margin_rate)*qty+commission*fx)>cash-reserve():note(a,at,'risk_veto','cash_or_margin_limit');return
+        predicted_equity=e+(actual_ref-price if long else price-actual_ref)*qty*t.multiplier*fx-commission*fx
+        predicted_exposure=actual_ref*qty*t.multiplier*fx
         if predicted_equity<=0 or gross+predicted_exposure>predicted_equity*gross_frac or per.get(a.key,D0)+predicted_exposure>predicted_equity*concentration_frac:note(a,at,'risk_veto','post_cost_exposure_limit');return
         target_qty=_floor(qty*p.target_fraction,t.lot)
         if target_qty<=0:note(a,at,'risk_veto','partial_target_below_lot');return
-        a.position=_Position(qty,price,commission,at,signal_at,stop,target,target_qty)
+        a.position=_Position(qty,price,commission*fx,at,signal_at,stop,target,target_qty,entry_fx=fx)
         a.mark=actual_ref;a.mark_at=at
-        book(a,at,'entry',side,qty,price,commission,ref,adj,'hypothetical_quote' if quote else 'diagnostic_adverse_open_reference' if shock is not None and shock.adverse_open_gap_bps else 'hypothetical_next_open_full_liquidity_assumption',quote,signal_at)
+        book(a,at,'entry',side,qty,price,commission,ref,adj,'hypothetical_quote' if quote else 'diagnostic_adverse_open_reference' if shock is not None and shock.adverse_open_gap_bps else 'hypothetical_next_open_full_liquidity_assumption',quote,signal_at,fx=fx,fx_proof=fx_proof)
         note(a,at,'partial_fill' if qty<request else 'filled','entry_simulated',requested=request,filled=qty,estimated_stop_loss=estimated_loss*qty,stop=stop,target=target,remaining_not_filled=request-qty)
     def exit_leg(a,bar,at):
         nonlocal realized,loss_streak,cooldown_until,ambiguous
         pos=a.position;p=a.leg.policy;t=p.terms;long=a.simulation.trade_spec.direction=='long'
         if pos is None or pos.uncertain:return
         pos.held_bars+=1
-        pending=pos.pending_reason is not None
-        hit=_trigger(bar,pos,long,p.intrabar_policy)
-        # Risk stop overrides any pending target, including after a partial fill.
-        if pending and (hit is None or not hit[0].startswith('stop')):reason,ref,amb=pos.pending_reason,bar.close,False;requested=min(pos.quantity,pos.pending_quantity)
-        elif hit is not None:
-            reason,ref,amb=hit;requested=min(pos.quantity,pos.target_remaining) if reason.startswith('target') else pos.quantity
-        elif p.max_holding_bars is not None and pos.held_bars>=p.max_holding_bars:reason,ref,amb,requested='time_exit',bar.close,False,pos.quantity
+        maintenance_at=pos.maintenance_triggered_at
+        if maintenance_at is not None:
+            # A trigger from an intrabar FX receipt must not retroactively
+            # consume a pre-trigger quote, OHLC opening/extrema or whole-bar
+            # volume. Force the remaining quantity on later eligible evidence.
+            if at<=maintenance_at or p.fill_mode=='ohlc_assumed' and bar.bar_start<maintenance_at:
+                pos.pending_reason='maintenance_margin';pos.pending_quantity=pos.quantity;note(a,at,'no_fill','maintenance_full_posttrigger_bar_required',triggered_at=maintenance_at);return
+            reason,ref,amb,requested='maintenance_margin',bar.close,False,pos.quantity
         else:
-            if p.trailing_distance is not None:
-                # The closed high/low may update only the next bar's barrier.
-                next_stop=_tick(bar.high-p.trailing_distance if long else bar.low+p.trailing_distance,t.tick,not long)
-                if next_stop>0:pos.stop=max(pos.stop,next_stop) if long else min(pos.stop,next_stop)
-            return
+            pending=pos.pending_reason is not None
+            hit=_trigger(bar,pos,long,p.intrabar_policy)
+            # Risk stop overrides any pending target, including after a partial fill.
+            if pending and (hit is None or not hit[0].startswith('stop')):reason,ref,amb=pos.pending_reason,bar.close,False;requested=min(pos.quantity,pos.pending_quantity)
+            elif hit is not None:
+                reason,ref,amb=hit;requested=min(pos.quantity,pos.target_remaining) if reason.startswith('target') else pos.quantity
+            elif p.max_holding_bars is not None and pos.held_bars>=p.max_holding_bars:reason,ref,amb,requested='time_exit',bar.close,False,pos.quantity
+            else:
+                if p.trailing_distance is not None:
+                    # The closed high/low may update only the next bar's barrier.
+                    next_stop=_tick(bar.high-p.trailing_distance if long else bar.low+p.trailing_distance,t.tick,not long)
+                    if next_stop>0:pos.stop=max(pos.stop,next_stop) if long else min(pos.stop,next_stop)
+                return
         if amb:ambiguous+=1
-        side='sell' if long else 'buy';quote=_quote(a,at,bar.bar_start,side) if p.fill_mode=='quote_at_detection' else None
+        fx,fx_reason,fx_proof=rate_at(a,at)
+        if fx is None:pos.pending_reason=reason;pos.pending_quantity=requested;note(a,at,'no_fill',fx_reason or 'fx_unavailable',trigger=reason,requested=requested);return
+        side='sell' if long else 'buy';quote=_quote(a,at,bar.bar_start,side,strict_after=maintenance_at) if p.fill_mode=='quote_at_detection' else None
         capacity=quote[1] if quote else D0 if p.fill_mode=='quote_at_detection' or t.volume_unit!='quantity' or bar.volume is None else D(bar.volume)*a.simulation.execution_policy.max_volume_participation
         qty=_floor(min(requested,capacity),t.lot)
         if qty<=0:
-            pos.pending_reason=reason;pos.pending_quantity=requested;note(a,at,'no_fill','exit_liquidity_unavailable',trigger=reason,requested=requested,ambiguous_intrabar=amb);return
+            pos.pending_reason=reason;pos.pending_quantity=requested;note(a,at,'no_fill','maintenance_posttrigger_quote_unavailable' if maintenance_at is not None and p.fill_mode=='quote_at_detection' and quote is None else 'exit_liquidity_unavailable',trigger=reason,requested=requested,ambiguous_intrabar=amb);return
         if quote:ref=quote[0]
         fill=_cost(a,side,ref,qty,quote=quote is not None)
         if fill is None:
             pos.pending_reason=reason;pos.pending_quantity=requested;note(a,at,'no_fill','exit_cost_unavailable',trigger=reason);return
-        price,commission,adj=fill;entry_fee=pos.entry_fee_remaining*qty/pos.quantity;gross=(price-pos.entry_price)*qty*t.multiplier*(D1 if long else -D1);net=gross-entry_fee-commission
+        price,commission,adj=fill;entry_fee=pos.entry_fee_remaining*qty/pos.quantity;gross=(price*fx-pos.entry_price*pos.entry_fx)*qty*t.multiplier*(D1 if long else -D1);net=gross-entry_fee-commission*fx
         realized+=net;pos.cycle_net+=net;pos.entry_fee_remaining-=entry_fee;pos.quantity-=qty
         if reason.startswith('target'):
             pos.target_remaining=max(D0,pos.target_remaining-qty);pos.target_done=pos.target_remaining==0
         pos.pending_quantity=requested-qty;pos.pending_reason=reason if pos.pending_quantity>0 else None
         signal_at=pos.signal_at;closed=pos.quantity==0
+        if maintenance_at is not None:
+            a.maintenance_liquidation_at=at
+            until=at+timedelta(minutes=policy.cooldown_minutes)
+            cooldown_until=max(cooldown_until or until,until);a.cooldown_until=max(a.cooldown_until or until,until)
+            note(a,at,'risk_cooldown','maintenance_liquidation_cooldown',until=until)
         if closed:
             if pos.cycle_net<0:
                 loss_streak+=1;a.loss_streak+=1
@@ -348,8 +390,26 @@ def _simulate(legs,policy,start,end,shock=None):
                 if a.loss_streak>=policy.max_loss_streak:a.cooldown_until=at+timedelta(minutes=policy.cooldown_minutes);a.loss_streak=0
             else:loss_streak=0;a.loss_streak=0
             a.position=None
-        book(a,at,'exit',side,qty,price,commission,ref,adj,reason,quote,signal_at,amb)
+        book(a,at,'exit',side,qty,price,commission,ref,adj,reason,quote,signal_at,amb,fx,fx_proof)
         note(a,at,'closed' if closed else 'partial_exit','exit_simulated',trigger=reason,filled=qty,remaining=D0 if closed else pos.quantity,net_pnl=net,ambiguous_intrabar=amb)
+    maintenance_events=[]
+    def maintenance(at):
+        if extension is None or extension.maintenance_short_pct is None:return
+        shorts=[a for a in assets.values() if a.position is not None and a.simulation.trade_spec.direction=='short']
+        if not shorts:return
+        eq,_,per=value(at)
+        if eq is None:
+            if not maintenance_events or (maintenance_events[-1]['at'],maintenance_events[-1]['state'])!=(at,'unknown'):maintenance_events.append({'at':at,'state':'unknown','equity':None,'required':None,'reason':'mark_or_fx_unavailable'})
+            return
+        required=sum((per[a.key] for a in shorts),D0)*extension.maintenance_short_pct/HUNDRED
+        if eq>=required:return
+        fresh=[]
+        for a in shorts:
+            pos=a.position
+            if pos.maintenance_triggered_at is not None:continue
+            pos.maintenance_triggered_at=at;pos.pending_reason='maintenance_margin';pos.pending_quantity=pos.quantity;fresh.append(a.key)
+            note(a,at,'risk_trigger','hypothetical_maintenance_shortfall',equity=eq,required=required,remaining=pos.quantity)
+        if fresh:maintenance_events.append({'at':at,'state':'triggered','equity':eq,'required':required,'instruments':fresh,'reason':'short_maintenance_shortfall_no_same_event_fill'})
     for at,kind in sorted(events.items()):
         # Close/exit/mark all instruments, then evaluate candidates, then
         # process hypothetical opens in deterministic instrument order.
@@ -361,9 +421,11 @@ def _simulate(legs,policy,start,end,shock=None):
             a.mark=bar.close;a.mark_at=at;exit_leg(a,bar,at)
         eq,exposure,_=value(at)
         if eq is not None:peak=max(peak,eq)
+        maintenance(at)
         for key,a0,b0 in sorted(kind['close']):
             a=assets[key];trace=a.traces.get(b0)
             if trace is None or trace.verdict is not Verdict.PASS:continue
+            if any(x.maintenance_liquidation_at==at for x in assets.values()):note(a,at,'candidate_skipped','maintenance_same_event_reentry_blocked');continue
             bar=a.bars.get(b0)
             if a.position is not None:note(a,at,'candidate_skipped','position_open_or_unresolved');continue
             if shock is not None and shock.delay_expected_opens and a.pending is not None:note(a,at,'candidate_skipped','original_delayed_candidate_pending');continue
@@ -385,9 +447,17 @@ def _simulate(legs,policy,start,end,shock=None):
                 else:entry(a,a.bars.get(b0),at)
         eq,exposure,_=value(at)
         if eq is not None:peak=max(peak,eq)
-        marks.append({'at':at,'cash':cash,'equity':eq,'gross_exposure':exposure,'short_collateral':reserve(),'drawdown_pct':None if eq is None else max(D0,(peak-eq)*HUNDRED/peak)})
+        maintenance(at)
+        mark={'at':at,'cash':cash,'equity':eq,'gross_exposure':exposure,'short_collateral':reserve(),'drawdown_pct':None if eq is None else max(D0,(peak-eq)*HUNDRED/peak)}
+        if extension is not None:
+            mark['fx_marks']={k:{'rate':rate,'reason':reason,'observation':proof} for k,a in assets.items() if a.position is not None for rate,reason,proof in (rate_at(a,at),)}
+        marks.append(mark)
     # A missing future bar cannot silently close or mark an unresolved position.
     open_positions=[{'instrument':a.key,'version_id':a.leg.version.version_id,'direction':a.simulation.trade_spec.direction,'quantity':a.position.quantity,'entry_price':a.position.entry_price,'remaining_entry_fee':a.position.entry_fee_remaining,'stop':a.position.stop,'target':a.position.target,'entry_at':a.position.entry_at,'pending_exit':a.position.pending_reason,'unresolved':a.position.uncertain,'last_known_mark':a.mark,'mark_at':a.mark_at} for a in assets.values() if a.position is not None]
+    if extension is not None:
+        for record in open_positions:
+            a=assets[record['instrument']];pos=a.position
+            rate,reason,proof=rate_at(a,end);record.update(price_currency=a.leg.policy.terms.currency,entry_fx=pos.entry_fx,final_fx=rate,fx_reason=reason,maintenance_triggered_at=pos.maintenance_triggered_at,unresolved=pos.uncertain or rate is None or pos.maintenance_triggered_at is not None)
     eq,gross,_=value(end)
     if cash!=policy.initial_cash+sum((x['cash_delta'] for x in ledger),D0):raise AssertionError('cash reconciliation failed')
     if fees!=sum((f['fee'] for f in fills),D0):raise AssertionError('fee reconciliation failed')
@@ -398,4 +468,8 @@ def _simulate(legs,policy,start,end,shock=None):
         out['assumptions'].append('session-day bar follows declared first open/final close of trading day; next entry at next declared session open, expiry in elapsed minutes, no fabricated overnight/holiday bars; intraday path unresolved by OHLC and no actual daily execution claim')
     if shock is not None:
         out['execution_shock']={'adverse_open_gap_bps':shock.adverse_open_gap_bps,'delay_expected_opens':shock.delay_expected_opens,'unexecuted_pending_count':sum(a.pending is not None for a in assets.values()),'simulated_counterfactual_only':True}
+    if extension is not None:
+        out['portfolio_extension']='portfolio-research-extension-v1';out['maintenance_short_pct']=extension.maintenance_short_pct;out['maintenance_events']=maintenance_events
+        out['assumptions']=[x if not x.startswith('single declared currency') else 'direct declared FX converts each hypothetical cashflow and mark into portfolio reference currency; entry collateral locked in base currency, local prices remain local. Missing/stale/conflicting FX blocks fills and valuation. Declared scalar conversion rate is an explicit effective-rate assumption; no additional FX spread, conversion fee, interest or real brokerage.' for x in out['assumptions']]
+        if extension.maintenance_short_pct is not None:out['assumptions'].append('short maintenance check at declared close/open/FX-receipt events; shortfall triggers subsequent simulated exit only: strictly post-trigger available quote or a full OHLC bar starting at/after trigger (close/volume), never pre-trigger OHLC/quote. Partial/missing remains pending/unresolved; portfolio cooldown blocks same-event reentry for declared cooldown minutes. No actual margin call.')
     return out
