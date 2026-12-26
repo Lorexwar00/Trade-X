@@ -79,6 +79,35 @@ const nodeTransport:Transport=(url,method,outgoing,signal)=>new Promise((resolve
   req.on('error',reject);req.on('upgrade',(_r,s)=>{s.destroy();reject(new Error('upgrade denied'));});req.end();
 });
 
+// Next's Node adapter can represent a genuinely bodyless POST as an
+// empty ReadableStream. Never forward bytes; require actual completion with
+// exactly zero bytes, bounded empty chunks and time, after session/CSRF gates.
+async function emptyLogoutBody(request:Request):Promise<boolean>{
+  const length=request.headers.get('content-length');
+  if(length!==null&&length!=='0')return false;
+  if(request.body===null)return true;
+  if(request.bodyUsed||request.signal.aborted)return false;
+  let reader:ReadableStreamDefaultReader<Uint8Array>;
+  try{reader=request.body.getReader();}catch{return false;}
+  let complete=false,timer:ReturnType<typeof setTimeout>|undefined;
+  let stop=()=>{};
+  const stopped=new Promise<null>(resolve=>{stop=()=>resolve(null);timer=setTimeout(stop,1000);request.signal.addEventListener('abort',stop,{once:true});if(request.signal.aborted)stop();});
+  try{
+    for(let i=0;i<4;i++){
+      const part=await Promise.race([reader.read(),stopped]);
+      if(part===null)return false;
+      if(part.done){complete=true;return true;}
+      if(!(part.value instanceof Uint8Array)||part.value.byteLength!==0)return false;
+    }
+    return false;
+  }catch{return false;}
+  finally{
+    if(timer!==undefined)clearTimeout(timer);
+    request.signal.removeEventListener('abort',stop);
+    if(!complete)void reader.cancel().catch(()=>undefined);
+    try{reader.releaseLock();}catch{/* already canceled */}
+  }
+}
 export async function proxyAuthRequest(request:Request,segments:readonly string[],settings:Settings={upstream:process.env.TX_STRATEGY_API_ORIGIN,publicOrigin:process.env.TX_STRATEGY_PUBLIC_ORIGIN},send:Transport=nodeTransport):Promise<Response>{
   const route=segments.join('/'), incoming=new URL(request.url), method=request.method;
   if(!['google/start','google/callback','session','logout'].includes(route)||incoming.pathname!==BASE+route)return fail(404);
@@ -94,7 +123,7 @@ export async function proxyAuthRequest(request:Request,segments:readonly string[
   else {
     const name=isCallback?STATE:SESSION;const v=cookie(request.headers.get('cookie'),name);
     if(!v)return isCallback?callbackFail():fail(401);outgoing.cookie=`${name}=${v}`;
-    if(isLogout){const csrf=request.headers.get('x-csrf-token');if(reqOrigin!==publicOrigin.origin||!csrf||!CSRF.test(csrf)||request.headers.get(GENERATION)!==generation(v)||request.body!==null||(request.headers.get('content-length')!==null&&request.headers.get('content-length')!=='0'))return fail(403);outgoing.origin=publicOrigin.origin;outgoing['x-csrf-token']=csrf;outgoing['sec-fetch-site']='same-origin';}
+    if(isLogout){const csrf=request.headers.get('x-csrf-token');if(reqOrigin!==publicOrigin.origin||!csrf||!CSRF.test(csrf)||request.headers.get(GENERATION)!==generation(v))return fail(403);if(!await emptyLogoutBody(request))return fail(403);outgoing.origin=publicOrigin.origin;outgoing['x-csrf-token']=csrf;outgoing['sec-fetch-site']='same-origin';}
   }
   if(!isCallback&&reqOrigin!==null)outgoing.origin=publicOrigin.origin;
   if(!isCallback&&site!==null)outgoing['sec-fetch-site']='same-origin';

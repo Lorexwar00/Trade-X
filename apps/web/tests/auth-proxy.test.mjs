@@ -49,3 +49,39 @@ test('actual Node transport preserves fixed Host and separate Set-Cookie without
  try{const local={...settings,upstream:`http://127.0.0.1:${server.address().port}`};const response=await proxyAuthRequest(req('google/callback',{query:'?state=fixture&code=fixture',headers:cbHeaders}),['google','callback'],local);assert.equal(response.status,303);assert.equal(response.headers.get('location'),'/strategy-lab');assert.deepEqual(response.headers.getSetCookie(),[stateClear,sessionSet]);assert.deepEqual(seen,[{path:'/api/v1/auth/google/callback?state=fixture&code=fixture',host:'trade.example.test',cookie:`__Host-tx_oauth=${state}`}]);}
  finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });
+
+// A real Node/Next Request may expose a non-null empty stream even with
+// Content-Length 0. The previous request.body!==null guard returned 403.
+test('logout accepts exactly zero-byte completed stream; rejects nonempty, stalled, excessive chunks and invalid security',async()=>{
+ const stream=(chunks=[])=>new ReadableStream({start(c){for(const x of chunks)c.enqueue(x);c.close();}});
+ const request=(body,headers={})=>req('logout',{method:'POST',headers:{...logoutHeaders,'content-length':'0',...headers},body,duplex:'half'});
+ let calls=0;
+ const upstream=async(url,method,h)=>{calls++;assert.equal(url.pathname,'/api/v1/auth/logout');assert.equal(method,'POST');assert.equal(h['x-csrf-token'],csrf);assert.equal(h['content-length'],undefined);return reply(204,{cookies:[sessionClear],body:new Uint8Array()});};
+ for(const body of [stream(),stream([new Uint8Array(0)])]){
+  const r=request(body);assert.notEqual(r.body,null);assert.equal((await proxyAuthRequest(r,['logout'],settings,upstream)).status,204);
+ }
+ const unspecified=req('logout',{method:'POST',headers:logoutHeaders,body:stream(),duplex:'half'});assert.equal(unspecified.headers.get('content-length'),null);assert.equal((await proxyAuthRequest(unspecified,['logout'],settings,upstream)).status,204);
+ assert.equal(calls,3);
+ for(const r of [
+  request(stream([new Uint8Array([0])])),
+  request(stream([new Uint8Array([1,2,3])]),{'transfer-encoding':'chunked'}),
+  request(stream(),{'content-length':'1'}),
+  request(stream([new Uint8Array(0),new Uint8Array(0),new Uint8Array(0),new Uint8Array(0),new Uint8Array(0)])),
+  request(stream(),{'x-csrf-token':'bad'}),
+  request(stream(),{'x-tx-session-generation':'Z'.repeat(43)}),
+  request(stream(),{origin:'https://evil.test'}),
+  request(new ReadableStream({start(){}})),
+ ])assert.equal((await proxyAuthRequest(r,['logout'],settings,forbidden)).status,403);
+ assert.equal(calls,3);
+ const controller=new AbortController();controller.abort();const dead=req('logout',{method:'POST',headers:{...logoutHeaders,'content-length':'0'},body:stream(),duplex:'half',signal:controller.signal});
+ assert.equal((await proxyAuthRequest(dead,['logout'],settings,forbidden)).status,403);
+});
+
+test('installed genuine NextRequest zero-byte stream reaches revocation guard',async(t)=>{
+ let NextRequest;try{const m=await import('next/server.js');NextRequest=m.NextRequest??m.default?.NextRequest;}catch(e){if(process.env.CI==='true')throw e;t.skip('Next package unavailable in local partial checkout; required in CI');return;}
+ assert.equal(typeof NextRequest,'function');
+ const r=new NextRequest(publicOrigin+'/api/auth/logout',{method:'POST',headers:{host:'trade.example.test',...logoutHeaders,'content-length':'0'},body:new ReadableStream({start(c){c.close();}}),duplex:'half'});
+ assert.notEqual(r.body,null);
+ const out=await proxyAuthRequest(r,['logout'],settings,async()=>reply(204,{cookies:[sessionClear],body:new Uint8Array()}));
+ assert.equal(out.status,204);assert.deepEqual(out.headers.getSetCookie(),[sessionClear]);
+});
