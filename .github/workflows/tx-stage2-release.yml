@@ -1,0 +1,59 @@
+name: TX Stage2 release-only OCI child
+on:
+  push:
+    branches:
+      - codex/tx-stage2-release-20261226
+    paths:
+      - '.github/workflows/tx-stage2-release.yml'
+      - 'tools/stage2-release/**'
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: tx-stage2-release-private-single
+  cancel-in-progress: false
+jobs:
+  package:
+    if: github.repository == 'Lorexwar00/Trade-X' && github.event_name == 'push' && github.ref == 'refs/heads/codex/tx-stage2-release-20261226'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Review tests and assemble exact two-file context
+        shell: bash
+        run: |
+          set -euo pipefail
+          review="$GITHUB_WORKSPACE/tools/stage2-release"
+          python3 -B "$review/test_release.py"
+          mkdir -m 700 "$RUNNER_TEMP/tx-release-context"
+          cp "$review/release.py" "$review/Dockerfile" "$RUNNER_TEMP/tx-release-context/"
+          sha256sum "$RUNNER_TEMP/tx-release-context/"*
+      - name: Build a single private immutable child of reviewed Stage1
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -z "${TX_RELEASE_ADMIN_URL-}"
+          base="ghcr.io/lorexwar00/trade-x-stage1-20261226@sha256:eaf5edca85b4497615317398ade091e45df024492771952e27abc90eee1f4942"
+          tag="ghcr.io/lorexwar00/trade-x-stage1-20261226:release-$GITHUB_SHA"
+          mkdir -m 700 "$RUNNER_TEMP/tx-release-docker"
+          export DOCKER_CONFIG="$RUNNER_TEMP/tx-release-docker"
+          test -n "$GHCR_TOKEN"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          docker pull --platform linux/amd64 "$base"
+          env -i PATH="$PATH" HOME="$HOME" DOCKER_CONFIG="$DOCKER_CONFIG" docker build --pull=false --platform linux/amd64 --network none --tag "$tag" "$RUNNER_TEMP/tx-release-context"
+          test "$(docker image inspect --format '{{.Size}}' "$tag")" -le 2000000000
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$tag")" = '["/opt/tx/venv/bin/python","-I","-B","/opt/tx/release.py"]'
+          docker run --rm --network none --entrypoint /opt/tx/venv/bin/python "$tag" -I -B -c "import runpy; m=runpy.run_path('/opt/tx/release.py'); m['pin_check'](); m['readiness_sql'](); print('TX_RELEASE_IMAGE_SOURCE_PASS')"
+          # No credentials/data in image or context, no image artifacts/cache.
+          docker push "$tag" | tee "$RUNNER_TEMP/tx-release-push.txt"
+          pushed=$(awk '/digest: sha256:/{for(i=1;i<=NF;i++)if($i=="digest:"){print $(i+1)}}' "$RUNNER_TEMP/tx-release-push.txt" | tail -n 1)
+          [[ "$pushed" =~ ^sha256:[0-9a-f]{64}$ ]]
+          actual=$(docker buildx imagetools inspect "$tag" | awk '/^Digest:/{print $2; exit}')
+          test "$pushed" = "$actual"
+          printf 'TX_RELEASE_IMAGE=ghcr.io/lorexwar00/trade-x-stage1-20261226@%s\n' "$actual"
+

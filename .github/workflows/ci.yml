@@ -4,6 +4,7 @@ on:
   push:
     branches-ignore:
       - codex/tx-stage1-oci-20261226
+      - codex/tx-stage2-release-20261226
   pull_request:
   workflow_dispatch:
 
