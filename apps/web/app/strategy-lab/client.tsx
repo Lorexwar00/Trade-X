@@ -16,6 +16,7 @@ import {ResearchPanel} from './research-panel';
 import {WatchlistPanel,MonitoringPanel,type MonitoringPath} from './monitoring-panel';
 import {AdaptivePanel} from './adaptive-panel';
 import {ResearchHistoryPanel} from './research-history-panel';
+import {AdjustmentPanel} from './adjustment-panel';
 import {makeArchiveIntent, archiveRequest, type ArchiveIntent} from './archive-intent';
 
 type Obj = Record<string, unknown>;
@@ -620,6 +621,7 @@ export default function StrategyLabClient() {
           </section>
         </div>
         {sourceInfo&&<section className="sl-panel"><h2>Fonti e disponibilità dati</h2><p>Calendari, mapping e strumenti di esempio sono fixture, non una conferma di copertura reale. Accesso privato alle sole anteprime già autorizzate; raccolta continua e persistenza provider non abilitate.</p><details><summary>Stato tecnico delle fonti</summary><pre className="sl-json">{JSON.stringify(sourceInfo,null,2)}</pre></details></section>}
+        {sourceInfo&&object(sourceInfo.research_preview??{}).adjustment_preview===true&&<AdjustmentPanel blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} request={async body=>{const ticket=activeTicket();const out=await api(ROOT+'/adjustment-preview',body);assertCurrent(ticket);return out;}}/>}
         {sourceInfo&&object(sourceInfo.research_preview??{}).watchlist_manager===true&&<WatchlistPanel selected={selectedVersionInfo} activeVersion={selected?.active_version_id??null} archived={!!selected?.archived_at} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} request={monitoringRequest}/>}
         {sourceInfo&&object(sourceInfo.research_preview??{}).monitoring_dashboard===true&&<MonitoringPanel selected={selectedVersionInfo} activeVersion={selected?.active_version_id??null} archived={!!selected?.archived_at} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} request={monitoringRequest}/>}
         {sourceInfo&&object(sourceInfo.research_preview??{}).screening===true&&<ResearchPanel savedWatchlistEnabled={object(sourceInfo.research_preview??{}).watchlist_manager===true} strategies={strategies.items} selected={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} readFile={readLocalFile} request={researchPreview}/>}

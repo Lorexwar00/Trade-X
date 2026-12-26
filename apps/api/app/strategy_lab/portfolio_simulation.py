@@ -14,7 +14,7 @@ import re
 
 from app.strategy_lab.core import Bar, Rule, StrategyVersion, CostModel, _decimal_context, _utc
 from app.strategy_lab.advanced_contract import parse_version_parameters
-from app.strategy_lab.advanced_pipeline import Evidence, StreamEvidence, Ref, _Reader, _spans, evaluate
+from app.strategy_lab.advanced_pipeline import Evidence, StreamEvidence, Ref, _Reader, _spans, evaluate, effective_evidence
 from app.strategy_lab.advanced_indicators import Indicator
 from app.strategy_lab.filter_pipeline import Verdict
 
@@ -199,14 +199,14 @@ def simulate(legs:Sequence[Leg],policy:PortfolioPolicy,*,requested_start:datetim
     if len({a.version.strategy_id for a in legs})!=len(legs):raise ValueError('one selected immutable version per strategy')
     start,end=_utc(requested_start),_utc(requested_end)
     if start>=end:raise ValueError('positive retrospective window required')
-    if sum(len(s.bars)+len(s.quotes) for l in legs for s in l.evidence.streams)>MAX_ROWS:raise ValueError('aggregate portfolio data budget')
+    if sum(s.row_count for l in legs for s in l.evidence.streams)>MAX_ROWS:raise ValueError('aggregate portfolio data budget')
     with localcontext(_decimal_context()):
         return _simulate(legs,policy,start,end,diagnostic_shock)
 
 def _simulate(legs,policy,start,end,shock=None):
     assets={};events={}
     for leg in legs:
-        spec,sim=parse_version_parameters(dict(leg.version.parameters));primary=next((x for x in leg.evidence.streams if x.stream.id==spec.primary),None)
+        spec,sim=parse_version_parameters(dict(leg.version.parameters));terms=leg.policy.terms;effective=effective_evidence(leg.evidence,volume_unit=terms.volume_unit,quote_size_unit=terms.quote_size_unit);primary=next((x for x in effective.streams if x.stream.id==spec.primary),None)
         if primary is None:raise ValueError('primary execution evidence required')
         scope=primary.stream;terms=leg.policy.terms;key=scope.mic+':'+scope.symbol
         if scope.currency!=policy.currency or terms.currency!=scope.currency:raise ValueError('FX unavailable: all traded scopes and ledger must share declared currency')
@@ -214,12 +214,12 @@ def _simulate(legs,policy,start,end,shock=None):
         if scope.bar_mode=='fixed' and any((session.closes-session.opens)%timedelta(seconds=scope.interval_seconds) for session in primary.sessions):raise ValueError('execution calendar has an incomplete bar tail')
         lp=leg.policy
         if lp.sizing=='fixed' and lp.sizing_value!=sim.trade_spec.quantity or lp.stop_mode=='pinned_absolute' and lp.stop_value!=sim.trade_spec.stop_distance or lp.target_mode=='pinned_absolute' and lp.target_value!=sim.trade_spec.target_distance:raise ValueError('fixed/pinned values differ from immutable strategy version')
-        result=evaluate(spec,leg.evidence,requested_start=start,requested_end=end)
+        result=evaluate(spec,effective,requested_start=start,requested_end=end)
         spans=_spans(primary.sessions,scope.interval_seconds,scope.bar_mode);bars={b.bar_end:b for b in primary.bars}
         relevant=tuple((a,b) for a,b in spans if start<=b<end or start<=a<end)
         if not relevant:raise ValueError('empty primary execution grid')
         bounded={b:a for a,b in relevant};traces={t.cutoff:t for t in result['decisions']}
-        assets[key]=_Asset(leg,primary,sim,_Reader(spec,leg.evidence),key,traces,relevant,bars,bounded)
+        assets[key]=_Asset(leg,primary,sim,_Reader(spec,effective),key,traces,relevant,bars,bounded)
         for a,b in relevant:
             if start<=b<end:events.setdefault(b,{'close':[],'open':[]})['close'].append((key,a,b))
             if start<=a<end:events.setdefault(a,{'close':[],'open':[]})['open'].append((key,a,b))

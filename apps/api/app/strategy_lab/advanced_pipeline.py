@@ -6,7 +6,7 @@ source truth are not certified by structural validation. A closed grid is
 built from the declared sessions, never from whichever rows happen to exist.
 """
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from datetime import datetime,timedelta,date
 from decimal import Decimal as D
 from bisect import bisect_right,bisect_left
@@ -15,6 +15,10 @@ from typing import Sequence
 from app.strategy_lab.core import Bar,_utc
 from app.strategy_lab.filter_pipeline import Verdict,_shape,_array,_parse_decimal,_decimal_text,_unique_pairs,_bad_constant
 from app.strategy_lab.advanced_indicators import Indicator,Reading,parse_indicator,read_bars,read_quote,catalog as indicator_catalog
+from app.strategy_lab.trade_evidence import Tape,TRADE_METRICS,metric as tape_metric
+from app.strategy_lab.quantitative import theil_sen_regression,residual_zscore
+from decimal import localcontext,DecimalException
+from app.strategy_lab.core import _decimal_context
 
 SCHEMA='filter-pipeline-v2';ENGINE='filter-pipeline-v2';RULE='filter_pipeline_v2'
 INTERVALS=(60,300,900,1800,3600,14400,86400)
@@ -105,7 +109,10 @@ class AdvancedSpec:
             for f in g.filters:
                 if f.left.stream not in streams or f.right is not None and f.right.stream not in streams:raise ValueError('unknown stream reference')
                 for r in (f.left,f.right):
-                    if r is not None and r.indicator.metric=='session_bar_vwap_proxy' and streams[r.stream].bar_mode=='session_day':raise ValueError('session VWAP proxy requires intraday component bars')
+                    if r is not None and r.indicator.benchmark_stream is not None:
+                        target=streams.get(r.indicator.benchmark_stream);left=streams[r.stream]
+                        if target is None or target.id==left.id or (target.interval_seconds,target.bar_mode)!=(left.interval_seconds,left.bar_mode):raise ValueError('distinct benchmark on same declared interval and bar mode required')
+                    if r is not None and r.indicator.metric in ('session_bar_vwap_proxy','roll_trade_spread') and streams[r.stream].bar_mode=='session_day':raise ValueError('VWAP proxy and Roll require fixed component intervals')
                 if f.right_kind=='previous_event' and not prior:raise ValueError('previous matched event only after an earlier THEN stage')
                 if f.right is not None:
                     l,r=streams[f.left.stream],streams[f.right.stream];unit=f.left.indicator.unit
@@ -168,9 +175,10 @@ class Quote:
 
 @dataclass(frozen=True,slots=True)
 class StreamEvidence:
-    stream:Stream;sessions:tuple[Session,...];bars:tuple[Bar,...];quotes:tuple[Quote,...]=()
+    stream:Stream;sessions:tuple[Session,...];bars:tuple[Bar,...];quotes:tuple[Quote,...]=();tape:Tape|None=None
     def __post_init__(self):
         if type(self.stream) is not Stream or type(self.sessions) is not tuple or not 1<=len(self.sessions)<=MAX_SESSIONS or any(type(s) is not Session for s in self.sessions) or type(self.bars) is not tuple or type(self.quotes) is not tuple or len(self.bars)+len(self.quotes)>MAX_INPUT_ROWS or any(type(b) is not Bar for b in self.bars) or any(type(q) is not Quote for q in self.quotes):raise ValueError('bounded stream evidence required')
+        if self.tape is not None and (type(self.tape) is not Tape or self.row_count>MAX_INPUT_ROWS):raise ValueError('invalid trade tape or aggregate row budget')
         if any(a.closes>b.opens for a,b in zip(self.sessions,self.sessions[1:])):raise ValueError('calendar sessions overlapping or unordered')
         spans=_spans(self.sessions,self.stream.interval_seconds,self.stream.bar_mode);starts={end:start for start,end in spans}
         if any(b.symbol!=self.stream.symbol or starts.get(b.bar_end)!=b.bar_start or any(not _bounded_decimal(getattr(b,k)) for k in ('open','high','low','close')) or b.volume is not None and b.volume>10**14 for b in self.bars):raise ValueError('bars must match declared stream, exact session grid and bounds')
@@ -180,6 +188,15 @@ class StreamEvidence:
         for q in self.quotes:
             j=bisect_right(starts,q.event_at)-1
             if j<0 or not self.sessions[j].opens<=q.event_at<=self.sessions[j].closes:raise ValueError('quote outside explicit calendar')
+        if self.tape is not None:
+            coverage_grid={end:start for start,end in spans}
+            if any(coverage_grid.get(c.end)!=c.start for c in self.tape.complete):raise ValueError('trade coverage must match exact closed grid')
+            opens=tuple(s.opens for s in self.sessions)
+            for t in self.tape.trades:
+                j=bisect_right(opens,t.event_at)-1
+                if j<0 or not self.sessions[j].opens<=t.event_at<self.sessions[j].closes:raise ValueError('trade outside declared session')
+    @property
+    def row_count(self):return len(self.bars)+len(self.quotes)+(0 if self.tape is None else self.tape.row_count)
 
 
 def _session_days(sessions):
@@ -205,12 +222,22 @@ class Evidence:
     derivations:tuple[tuple[str,str],...]=() # target id, directly supplied lower source id
     def __post_init__(self):
         if type(self.streams) is not tuple or not 1<=len(self.streams)<=MAX_STREAMS or any(type(s) is not StreamEvidence for s in self.streams) or self.kind not in ('synthetic','caller_declared_retrospective') or self.rights_asserted is not True:raise ValueError('explicit authorized caller/synthetic evidence required; no provider grant')
-        if len({s.stream.id for s in self.streams})!=len(self.streams) or sum(len(s.bars)+len(s.quotes) for s in self.streams)>MAX_INPUT_ROWS or sum(len(_grid(s.sessions,s.stream.interval_seconds,s.stream.bar_mode)) for s in self.streams)>MAX_GRID:raise ValueError('duplicate or excessive evidence')
+        if len({s.stream.id for s in self.streams})!=len(self.streams) or sum(s.row_count for s in self.streams)>MAX_INPUT_ROWS or sum(len(_grid(s.sessions,s.stream.interval_seconds,s.stream.bar_mode)) for s in self.streams)>MAX_GRID:raise ValueError('duplicate or excessive evidence')
         if type(self.derivations) is not tuple or len(self.derivations)>MAX_STREAMS-1 or any(type(x) is not tuple or len(x)!=2 or any(type(y) is not str for y in x) for x in self.derivations):raise ValueError('invalid explicit stream derivation')
         targets={x[0] for x in self.derivations};sources={x[1] for x in self.derivations};ids={s.stream.id for s in self.streams}
         if len(targets)!=len(self.derivations) or targets&sources or not (targets|sources)<=ids:raise ValueError('no duplicate derivation targets, chains or unknown streams')
 
 
+
+
+def effective_evidence(e:Evidence,*,volume_unit:str,quote_size_unit:str|None=None)->Evidence:
+    """Single request-local masking boundary shared by strategy evaluation.
+    A declared unknown unit never satisfies filters or synthetic capacity.
+    None quote unit preserves the existing scanner contract (no size override).
+    """
+    if type(e) is not Evidence or volume_unit not in ('quantity','unknown_or_ticks') or quote_size_unit not in (None,'quantity','unknown'):raise ValueError('explicit effective evidence unit declarations')
+    if volume_unit=='quantity' and quote_size_unit in (None,'quantity'):return e
+    return replace(e,streams=tuple(replace(s,bars=s.bars if volume_unit=='quantity' else tuple(replace(b,volume=None) for b in s.bars),tape=s.tape if volume_unit=='quantity' else None,quotes=s.quotes if quote_size_unit in (None,'quantity') else tuple(replace(q,bid_size=None,ask_size=None) for q in s.quotes)) for s in e.streams))
 
 def resample_closed(source:StreamEvidence,target:Stream,*,as_of:datetime)->StreamEvidence:
     """Explicit session-anchored aggregation: only all complete lower bars.
@@ -257,9 +284,9 @@ class DecisionTrace:
 
 class _Reader:
     def __init__(self,spec:AdvancedSpec,evidence:Evidence):
-        allowed={s.id:s for s in spec.streams};self.data={s.stream.id:s for s in evidence.streams}
+        self.evidence_kind=evidence.kind;allowed={s.id:s for s in spec.streams};self.data={s.stream.id:s for s in evidence.streams}
         if any(allowed.get(k)!=v.stream for k,v in self.data.items()) or spec.primary not in self.data:raise ValueError('evidence stream scope differs from immutable spec or primary calendar absent')
-        self.grids={k:_grid(v.sessions,v.stream.interval_seconds,v.stream.bar_mode) for k,v in self.data.items()};self.rows={k:{b.bar_end:b for b in v.bars} for k,v in self.data.items()};self.starts={k:tuple(s.opens for s in v.sessions) for k,v in self.data.items()};self.quote_events={k:tuple(q.event_at for q in v.quotes) for k,v in self.data.items()};self.cache={};self.work=0
+        self.spans={k:_spans(v.sessions,v.stream.interval_seconds,v.stream.bar_mode) for k,v in self.data.items()};self.grids={k:tuple(end for _,end in spans) for k,spans in self.spans.items()};self.rows={k:{b.bar_end:b for b in v.bars} for k,v in self.data.items()};self.starts={k:tuple(s.opens for s in v.sessions) for k,v in self.data.items()};self.quote_events={k:tuple(q.event_at for q in v.quotes) for k,v in self.data.items()};self.cache={};self.work=0;self.cache_enabled=True
     def charge(self,n):
         self.work+=n
         if self.work>MAX_WORK:raise ValueError('advanced pipeline work budget exceeded; partition window')
@@ -268,7 +295,7 @@ class _Reader:
         return data.sessions[idx] if idx>=0 and data.sessions[idx].opens<cutoff<=data.sessions[idx].closes else None
     def read(self,ref:Ref,cutoff:datetime)->Observation:
         key=(ref,cutoff)
-        if key in self.cache:return self.cache[key]
+        if self.cache_enabled and key in self.cache:return self.cache[key]
         k,i=ref.stream,ref.indicator
         def ret(reason,end=None,n=0):return Observation(ref,cutoff,end,Reading(None,i.unit,n,reason))
         if k not in self.data:obs=ret('stream_unavailable')
@@ -292,6 +319,34 @@ class _Reader:
                 else:
                     n=(cutoff-session.opens)//step;end=session.opens+n*step;idx=bisect_left(grid,end)
                 if n<1:obs=ret('no_closed_bar_this_session')
+                elif i.metric in TRADE_METRICS:
+                    if data.tape is None:obs=ret('trade_tape_unavailable',end)
+                    elif idx+1<i.period:obs=ret('insufficient_trade_window',end)
+                    else:
+                        spans=self.spans[k][idx+1-i.period:idx+1]
+                        # Never infer transactions from candles or quotes. Require
+                        # all N exact interval completeness assertions known by cutoff.
+                        self.charge(data.tape.row_count*2+len(spans)+1)
+                        value,count,reason,event,known,_=tape_metric(data.tape,spans,cutoff,i.metric,tuple(self.rows[k].get(b) for _,b in spans))
+                        obs=Observation(ref,cutoff,end,Reading(value,i.unit,count,reason,warning='synthetic_trade_completeness_fixture' if self.evidence_kind=='synthetic' else 'caller_declared_trade_completeness_not_verified'),event,known)
+                elif i.benchmark_stream is not None:
+                    bench=i.benchmark_stream;times=grid[max(0,idx+1-(i.period+2)):idx+1]
+                    self.charge(i.period*i.period+2*len(times)+1)
+                    if bench not in self.data or len(times)<i.period+2:obs=ret('paired_history_unavailable',end,len(times))
+                    else:
+                        asset=[self.rows[k].get(t) for t in times];other=[self.rows[bench].get(t) for t in times]
+                        if any(a is None or b is None or a.bar_start!=b.bar_start or a.available_at>cutoff or b.available_at>cutoff or t<end and (a.available_at>=cutoff or b.available_at>=cutoff) for a,b,t in zip(asset,other,times)):obs=ret('paired_close_missing_late_or_unaligned',end)
+                        else:
+                            try:
+                                with localcontext(_decimal_context()):
+                                    ar=[b.close/a.close-D(1) for a,b in zip(asset,asset[1:])];br=[b.close/a.close-D(1) for a,b in zip(other,other[1:])]
+                                    fit=theil_sen_regression(br[:-1],ar[:-1],min_points=i.period,max_points=i.period)
+                                    if fit.slope.value is None or fit.intercept.value is None:v,reason=None,fit.slope.unavailable_reason
+                                    elif i.metric=='theil_sen_benchmark_beta':v,reason=fit.slope.value,None
+                                    else:
+                                        z=residual_zscore(ar[:-1],br[:-1],ar[-1],br[-1],alpha=fit.intercept.value,beta=fit.slope.value,min_history=i.period);v,reason=z.value,z.unavailable_reason
+                                obs=Observation(ref,cutoff,end,Reading(v,i.unit,i.period,reason,warning='paired_returns_prior_fit_not_calibrated_probability'),end,max(b.available_at for b in asset+other))
+                            except (ValueError,DecimalException):obs=ret('paired_arithmetic_unavailable',end)
                 else:
                     limit=n if i.metric=='session_bar_vwap_proxy' else i.required_history;self.charge(min(idx+1,limit)+1)
                     rows=[];missing=None
@@ -306,7 +361,8 @@ class _Reader:
                     else:
                         self.charge(len(rows)*(3 if i.required_history>i.minimum_bars else 1)+(i.period*i.period if i.metric=='theil_sen_time_slope' else 0))
                         obs=Observation(ref,cutoff,end,read_bars(i,rows,complete_session=i.metric=='session_bar_vwap_proxy' and len(rows)==n),rows[-1].bar_end,max(b.available_at for b in rows))
-        self.cache[key]=obs;return obs
+        if self.cache_enabled and len(self.cache)<8192:self.cache[key]=obs
+        return obs
 
 
 def _matches(op,left,right,upper=None,prev=None,prev_right=None):
@@ -355,11 +411,12 @@ def _group(g:Group,reader,cutoff,prior,previous_event)->GroupTrace:
 def _skip(s:Stage):return GroupTrace(Verdict.SKIPPED,tuple(FilterTrace(f,Verdict.SKIPPED,reason='stage_not_reached') for f in s.group.filters))
 
 
-def evaluate(spec:AdvancedSpec,evidence:Evidence,*,requested_start:datetime,requested_end:datetime)->dict:
+def evaluate(spec:AdvancedSpec,evidence:Evidence,*,requested_start:datetime,requested_end:datetime,cache_enabled:bool=True)->dict:
     if type(spec) is not AdvancedSpec or type(evidence) is not Evidence:raise ValueError('typed immutable spec/evidence required')
     start,end=_utc(requested_start),_utc(requested_end)
     if not start<end:raise ValueError('invalid decision window')
-    reader=_Reader(spec,evidence);grid=reader.grids[spec.primary];primary=Ref(spec.primary,Indicator('close',1));indices=tuple(k for k,t in enumerate(grid) if start<=t<end)
+    if type(cache_enabled) is not bool:raise ValueError('explicit request-local cache option')
+    reader=_Reader(spec,evidence);reader.cache_enabled=cache_enabled;grid=reader.grids[spec.primary];primary=Ref(spec.primary,Indicator('close',1));indices=tuple(k for k,t in enumerate(grid) if start<=t<end)
     if not 1<=len(indices)<=MAX_DECISIONS:raise ValueError('decision grid is empty or over limit')
     traces=[];stage_idx=0;streak=0;match_start=None;previous_event=None;deadline=None
     def reset_state():

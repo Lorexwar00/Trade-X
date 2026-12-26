@@ -9,7 +9,7 @@ from random import Random
 import json
 from app.strategy_lab.core import Rule,StrategyVersion,_utc,_decimal_context
 from app.strategy_lab.advanced_contract import parse_version_parameters,parse_preview_dataset,synthetic_inputs,_evidence_document,_timestamp
-from app.strategy_lab.advanced_pipeline import _spans,evaluate,parse_spec
+from app.strategy_lab.advanced_pipeline import _spans,evaluate,parse_spec,effective_evidence
 from app.strategy_lab.filter_pipeline import _shape,_parse_decimal,_decimal_text
 from app.strategy_lab.persistence import content_digest,result_payload,canonical_json
 from app.strategy_lab.portfolio_contract import parse_leg_policy,parse_portfolio_policy
@@ -52,7 +52,7 @@ def clipped(e,w):
     # the last decision and late availability cannot enter this fold. No
     # OHLC next-open proxy can pull an unclosed post-cutoff row across split.
     cutoff=w.decisions[-1]
-    return replace(e,streams=tuple(replace(s,bars=tuple(b for b in s.bars if b.bar_end<=cutoff and b.available_at<=cutoff),quotes=tuple(q for q in s.quotes if q.event_at<=cutoff and q.available_at<=cutoff)) for s in e.streams))
+    return replace(e,streams=tuple(replace(s,bars=tuple(b for b in s.bars if b.bar_end<=cutoff and b.available_at<=cutoff),quotes=tuple(q for q in s.quotes if q.event_at<=cutoff and q.available_at<=cutoff),tape=None if s.tape is None else s.tape.clipped(cutoff)) for s in e.streams))
 
 def normalize_candidate(v,pipeline,tag):
     params={'pipeline':pipeline.canonical_json(),'simulation':dict(v.parameters)['simulation']};seed=content_digest({'base':v.content_hash,'parameters':params,'tag':tag})
@@ -182,8 +182,7 @@ def _study(versions,dataset,leg_raw,portfolio_raw,config,cancelled,register_hold
     # units cannot satisfy signal filters or synthetic fills. Bind both source
     # and effective evidence; no value is silently invented.
     received=e
-    if lp.terms.volume_unit!='quantity' or lp.terms.quote_size_unit!='quantity':
-        e=replace(e,streams=tuple(replace(s,bars=tuple(replace(b,volume=None) for b in s.bars) if lp.terms.volume_unit!='quantity' else s.bars,quotes=tuple(replace(q,bid_size=None,ask_size=None) for q in s.quotes) if lp.terms.quote_size_unit!='quantity' else s.quotes) for s in e.streams));primary=next(x for x in e.streams if x.stream.id==spec.primary)
+    e=effective_evidence(e,volume_unit=lp.terms.volume_unit,quote_size_unit=lp.terms.quote_size_unit);primary=next(x for x in e.streams if x.stream.id==spec.primary)
     start=source_start if d['requested_start'] is None else _timestamp(d['requested_start']);end=source_end if d['requested_end'] is None else _timestamp(d['requested_end'])
     if not source_start<=start<end<=source_end:raise ValueError('requested study outside declared source window')
     grid=tuple(b for _,b in _spans(primary.sessions,primary.stream.interval_seconds,primary.stream.bar_mode) if start<=b<end);folds,oos,oos_gap,unused=split_grid(grid,d['split']);minimum=d['split']['min_closed_trades']

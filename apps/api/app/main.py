@@ -614,7 +614,7 @@ def source_registry_route(principal:AuthenticatedPrincipal=Depends(require_princ
     from app.strategy_lab.markets import MARKETS,INSTRUMENTS
     from app.strategy_lab.source_rights import source_policy_status
     from app.strategy_lab.provider_preview import provider_status
-    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'adaptive_model':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'derived_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'max_owner_registrations':128,'raw_retained':False,'provider_verified':False,'real_inference_enabled':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
+    data={'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'adaptive_model':True,'adjustment_preview':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'derived_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'max_owner_registrations':128,'raw_retained':False,'provider_verified':False,'real_inference_enabled':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
           'instruments':[{'instrument_id':x.instrument_id,'mic':x.mic,'symbol':x.symbol,'currency':x.currency,'tick_size':str(x.tick_size),'lot_size':str(x.lot_size),'synthetic':True} for x in INSTRUMENTS.values()]}
     return JSONResponse(content=data,headers={'Cache-Control':'no-store'})
 
@@ -674,6 +674,17 @@ def forward_ack_route(body:dict[str,Any],request:Request,principal:Authenticated
     except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:return _store_error(request,exc)
     except (ValueError,TypeError,KeyError):return _error(400,'validation_error','Alert non valido.',rid)
     return JSONResponse(content={'acknowledged':True},headers={'Cache-Control':'no-store'})
+
+
+@api.post("/api/v1/me/strategies/adjustment-preview",include_in_schema=False)
+def adjustment_preview_route(body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    from app.strategy_lab.adjustment_preview import preview
+    from app.strategy_lab.persistence import _check_json_input_size
+    from decimal import DecimalException
+    try:
+        _check_json_input_size(body);result=preview(body)
+    except (ValueError,TypeError,KeyError,OverflowError,DecimalException):return _error(400,'validation_error','Dati corporate action, mapping o FX non validi oppure oltre i limiti.',getattr(request.state,'request_id','unavailable'))
+    return JSONResponse(content=result,headers={'Cache-Control':'no-store'})
 
 
 @api.post("/api/v1/me/strategies/calendar-preview",include_in_schema=False)

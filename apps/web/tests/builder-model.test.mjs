@@ -52,3 +52,12 @@ test('explicit resampling never chains, overwrites or crosses source scope',()=>
  assert.equal(datasetWithDerivations(bare,streams,[]),bare);
  assert.deepEqual(datasetWithDerivations({...bare,derive_streams:[...m].reverse()},streams,m),{...bare,derive_streams:m});
 });
+test('new paired and trade metrics are typed and require exact declared benchmark',()=>{
+ const next=structuredClone(ac);
+ next.metrics.trade_poc_price={unit:'price',formula:'exact declared trades',formula_version:'advanced-indicators-v1',period_min:1,period_max:64,parameters:[],input_fields:['trade_price','trade_quantity','tick','complete_intervals'],defaults:{metric:'trade_poc_price',period:20},recursive:false,available_without_feed:false};
+ next.metrics.benchmark_residual_zscore={unit:'ratio',formula:'paired prior residual',formula_version:'advanced-indicators-v1',period_min:3,period_max:64,parameters:['benchmark_stream'],input_fields:['close','benchmark_close'],defaults:{metric:'benchmark_residual_zscore',period:20,benchmark_stream:'asset'},recursive:false,available_without_feed:false};
+ readAdvancedCatalog(next);const d=advancedTemplate(next,'mtf-ema-rsi-volume');const f=d.stages[0].group.filters[0];f.left.indicator={metric:'trade_poc_price',period:1};assert.equal(JSON.parse(compileAdvanced(d,next).pipeline).stages[0].group.filters[0].left.indicator.metric,'trade_poc_price');
+ f.left.indicator={metric:'benchmark_residual_zscore',period:3,benchmark_stream:'asset'};assert.ok(validateAdvanced(d,next)[f.id+'-left'],'different timeframe denied');
+ d.streams[0].interval_seconds=d.streams[1].interval_seconds;f.right={kind:'threshold',value:'0'};assert.deepEqual(validateAdvanced(d,next),{});const p=compileAdvanced(d,next);assert.deepEqual(compileAdvanced(hydrateAdvanced(p,next),next),p);
+ f.left.indicator.benchmark_stream=f.left.stream;assert.ok(validateAdvanced(d,next)[f.id+'-left']);
+});

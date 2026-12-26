@@ -10,6 +10,7 @@ from typing import Sequence
 from app.strategy_lab.core import Rule,StrategyVersion
 from app.strategy_lab.advanced_contract import parse_version_parameters,parse_preview_dataset,synthetic_inputs,_evidence_document
 from app.strategy_lab.filter_pipeline import _shape,_parse_decimal
+from app.strategy_lab.advanced_pipeline import effective_evidence
 from app.strategy_lab.persistence import canonical_json,content_digest,result_payload
 from app.strategy_lab.portfolio_simulation import SCHEMA,InstrumentTerms,LegPolicy,PortfolioPolicy,Leg,simulate,MAX_LEGS
 
@@ -58,6 +59,9 @@ def capital_documents(items:Sequence[tuple[StrategyVersion,object,object]],portf
                 'source_kind':e.kind,'source_description':description,'source_window_start':start,'source_window_end':end,
                 'source_rights_asserted':e.rights_asserted,'provider_verified':False,'calendar_verified':False,
                 'pinned_simulation':sim.document(),'run_policy':result_payload(lp)}
+        if lp.terms.volume_unit!='quantity' or lp.terms.quote_size_unit!='quantity':
+            effective=effective_evidence(e,volume_unit=lp.terms.volume_unit,quote_size_unit=lp.terms.quote_size_unit)
+            source['effective_evidence_digest']=content_digest({'evidence':_evidence_document(effective),'source_description':description,'window_start':start,'window_end':end,'spec':spec.canonical_json()})
         if e.derivations:source['derived_streams']=[{'target':t,'source':s} for t,s in e.derivations]
         legs.append(Leg(v,e,lp));sources.append(source);starts.append(start);ends.append(end)
     # Caller windows must agree. Synthetic windows have different per-stream
@@ -78,5 +82,6 @@ def capital_documents(items:Sequence[tuple[StrategyVersion,object,object]],portf
                 'rights_to_use_and_store_results_asserted':rights_asserted if retain else False,
                 'source_evidence_digests':[v['evidence_digest'] for v in sources],
                 'version_hashes':[v['version_hash'] for v in sources]}
+    if any('effective_evidence_digest' in v for v in sources):provenance['effective_evidence_digests']=[v.get('effective_evidence_digest',v['evidence_digest']) for v in sources]
     if len(canonical_json({'manifest':manifest,'result':result,'provenance':provenance}).encode('utf-8'))>MAX_RESULT_BYTES:raise ValueError('capital simulation result exceeds response budget; partition window')
     return manifest,result,provenance,content_digest({'manifest':manifest,'result_hash':result['result_hash']})

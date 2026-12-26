@@ -14,7 +14,7 @@ import re
 from typing import Sequence
 from zoneinfo import ZoneInfo
 from app.strategy_lab.core import Bar,Rule,StrategyVersion,_utc,_decimal_context,evaluate as evaluate_legacy
-from app.strategy_lab.advanced_pipeline import Stream,Session,StreamEvidence,Evidence,AdvancedSpec,Ref,Condition,Group,Stage,_spans,evaluate as evaluate_advanced
+from app.strategy_lab.advanced_pipeline import Stream,Session,StreamEvidence,Evidence,AdvancedSpec,Ref,Condition,Group,Stage,_spans,effective_evidence,evaluate as evaluate_advanced
 from app.strategy_lab.advanced_indicators import Indicator
 from app.strategy_lab.advanced_contract import parse_version_parameters as advanced_parameters,parse_preview_dataset,_evidence_document,_payload,synthetic_inputs,_timestamp
 from app.strategy_lab.filter_pipeline import _shape,_parse_decimal,_decimal_text,Verdict,evaluate_pipeline
@@ -234,7 +234,7 @@ def screen(universe:Universe,versions:Sequence[StrategyVersion],datasets:Sequenc
     cut=_utc(as_of)
     if type(universe) is not Universe or type(filters) is not ScreenFilters or type(versions) not in (tuple,list) or not 1<=len(versions)<=MAX_VERSIONS or any(type(v) is not StrategyVersion for v in versions) or len({v.strategy_id for v in versions})!=len(versions):raise ValueError('bounded one-version-per-strategy required')
     if type(datasets) not in (tuple,list) or len(datasets)>MAX_DATASETS or any(type(d) is not ScreenData for d in datasets):raise ValueError('bounded evidence array required')
-    if sum(len(s.bars)+len(s.quotes) for d in datasets for s in d.evidence.streams)>MAX_ROWS:raise ValueError('aggregate screening row budget')
+    if sum(s.row_count for d in datasets for s in d.evidence.streams)>MAX_ROWS:raise ValueError('aggregate screening row budget')
     members,bad,universe_digest=resolve_universe(universe,cut)
     evidence={(d.instrument_id,d.version_id):d for d in datasets}
     if len(evidence)!=len(datasets) or any(k[0] not in members or k[1] not in {v.version_id for v in versions} for k in evidence):raise ValueError('duplicate or out-of-scope screening dataset')
@@ -255,7 +255,7 @@ def screen(universe:Universe,versions:Sequence[StrategyVersion],datasets:Sequenc
                 s,bar,why=_selected_primary(data,m,cut,filters)
                 if why:emit('unknown',why);continue
                 row.update(decision_cutoff=bar.bar_end,bar_close=bar.close,bar_volume=bar.volume if data.volume_unit=='quantity' else None,volume_unit=data.volume_unit,source_kind=data.evidence.kind,source_description=data.description,declared_session_status='open_or_at_close')
-                visible={'streams':[{'stream':x.stream.document(),'sessions':[{'open':ss.opens,'close':ss.closes,'trading_day':ss.trading_day.isoformat() if ss.trading_day else None} for ss in x.sessions if ss.opens<=bar.bar_end],'bars':[b for b in x.bars if b.bar_end<=bar.bar_end and b.available_at<=bar.bar_end],'quotes':[q for q in x.quotes if q.event_at<=bar.bar_end and q.available_at<=bar.bar_end]} for x in data.evidence.streams],'source_description':data.description,'source_kind':data.evidence.kind,'volume_unit':data.volume_unit,'decision_cutoff':bar.bar_end,'evaluation_start':data.requested_start}
+                visible={'streams':[{'stream':x.stream.document(),'sessions':[{'open':ss.opens,'close':ss.closes,'trading_day':ss.trading_day.isoformat() if ss.trading_day else None} for ss in x.sessions if ss.opens<=bar.bar_end],'bars':[b for b in x.bars if b.bar_end<=bar.bar_end and b.available_at<=bar.bar_end],'quotes':[q for q in x.quotes if q.event_at<=bar.bar_end and q.available_at<=bar.bar_end],**({'trade_tape':x.tape.clipped(bar.bar_end).document()} if x.tape is not None else {})} for x in data.evidence.streams],'source_description':data.description,'source_kind':data.evidence.kind,'volume_unit':data.volume_unit,'decision_cutoff':bar.bar_end,'evaluation_start':data.requested_start}
                 row['evidence_digest']=content_digest(visible)
                 if data.volume_unit=='quantity' and bar.volume is not None:row['bar_close_times_quantity_proxy']=bar.close*D(bar.volume)
                 reason=_liquidity_filter(filters,bar,data)
@@ -263,8 +263,9 @@ def screen(universe:Universe,versions:Sequence[StrategyVersion],datasets:Sequenc
                 # One declaration covers every stream in this dataset. Unknown/tick
                 # units must not satisfy volume conditions inside any strategy.
                 if data.volume_unit!='quantity':
-                    masked=replace(data.evidence,streams=tuple(replace(x,bars=tuple(replace(b,volume=None) for b in x.bars)) for x in data.evidence.streams))
+                    masked=effective_evidence(data.evidence,volume_unit=data.volume_unit)
                     effective=replace(data,evidence=masked);s=next(x for x in masked.streams if x.stream.id==data.primary_id);bar=replace(bar,volume=None)
+                    row['effective_evidence_digest']=content_digest({'streams':[{'stream':x.stream.document(),'sessions':[{'open':ss.opens,'close':ss.closes,'trading_day':ss.trading_day.isoformat() if ss.trading_day else None} for ss in x.sessions if ss.opens<=bar.bar_end],'bars':[b for b in x.bars if b.bar_end<=bar.bar_end and b.available_at<=bar.bar_end],'quotes':[q for q in x.quotes if q.event_at<=bar.bar_end and q.available_at<=bar.bar_end]} for x in masked.streams],'source_description':data.description,'source_kind':masked.kind,'volume_unit':data.volume_unit,'decision_cutoff':bar.bar_end,'evaluation_start':data.requested_start})
                     row['bar_volume']=None
                 else:effective=data
                 verdict,why,trace,used=_evaluate(v,effective,s,bar,MAX_WORK-work);work+=used

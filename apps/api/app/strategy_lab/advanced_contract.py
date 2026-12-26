@@ -11,6 +11,7 @@ import json
 from app.strategy_lab.core import Bar,_utc
 from app.strategy_lab.advanced_pipeline import (SCHEMA,RULE,ENGINE,MAX_STREAMS,MAX_SESSIONS,MAX_INPUT_ROWS,MAX_DECISIONS,AdvancedSpec,Stream,Session,Quote,StreamEvidence,Evidence,parse_json,evaluate,_grid,catalog,resample_closed)
 from app.strategy_lab.advanced_indicators import Indicator
+from app.strategy_lab.trade_evidence import parse_tape,TRADE_METRICS,Tape,Trade,CompleteInterval
 from app.strategy_lab.filter_pipeline import _shape,_parse_decimal,_decimal_text
 from app.strategy_lab.filter_pipeline_version import parse_simulation_json
 
@@ -47,7 +48,7 @@ def parse_preview_dataset(spec:AdvancedSpec,raw:object):
     if d['source_kind']!='caller_declared_retrospective' or d['rights_asserted'] is not True or type(d['source_description']) is not str or not 1<=len(d['source_description'].strip())<=256 or len(d['source_description'])>256 or any(ord(x)<32 for x in d['source_description']):raise ValueError('explicit caller-held rights and source description required')
     streams=[];count=0
     for item in _rows(d['streams'],MAX_STREAMS):
-        item=_shape(item,{'stream','sessions','bars','quotes'},'stream evidence')
+        item=_shape(item,{'stream','sessions','bars','quotes'}|({'trade_tape'} if type(item) is dict and 'trade_tape' in item else set()),'stream evidence')
         # Stream identity is exact, never inferred from names or provider labels.
         declared=Stream(**_shape(item['stream'],set(spec.streams[0].document()),'stream scope'))
         scope=next((x for x in spec.streams if declared==x),None)
@@ -67,7 +68,10 @@ def parse_preview_dataset(spec:AdvancedSpec,raw:object):
         qrows=[]
         for row in quotes:
             r=_shape(row,{'event_at','available_at','bid','ask','bid_size','ask_size'},'quote');qrows.append(Quote(_timestamp(r['event_at']),_timestamp(r['available_at']),_parse_decimal(r['bid']),_parse_decimal(r['ask']),_optional_decimal(r['bid_size']),_optional_decimal(r['ask_size'])))
-        streams.append(StreamEvidence(scope,tuple(sessions),tuple(bars),tuple(qrows)))
+        tape=parse_tape(item['trade_tape'],_timestamp) if 'trade_tape' in item else None
+        if tape is not None:count+=tape.row_count
+        if count>MAX_INPUT_ROWS:raise ValueError('aggregate input row limit exceeded')
+        streams.append(StreamEvidence(scope,tuple(sessions),tuple(bars),tuple(qrows),tape))
     start,end=_timestamp(d['requested_start']),_timestamp(d['requested_end'])
     if start>=end:raise ValueError('invalid requested retrospective window')
     derivations=[];supplied={s.stream.id:s for s in streams};expected={s.id:s for s in spec.streams}
@@ -97,7 +101,7 @@ def _group(g,config):
 
 
 def _evidence_document(e:Evidence):
-    out={'kind':e.kind,'rights_asserted':e.rights_asserted,'streams':[{'stream':s.stream.document(),'sessions':[{'open':x.opens.isoformat(),'close':x.closes.isoformat(),'trading_day':None if getattr(x,'trading_day',None) is None else x.trading_day.isoformat()} for x in s.sessions],'bars':s.bars,'quotes':s.quotes} for s in e.streams]}
+    out={'kind':e.kind,'rights_asserted':e.rights_asserted,'streams':[{'stream':s.stream.document(),'sessions':[{'open':x.opens.isoformat(),'close':x.closes.isoformat(),'trading_day':None if getattr(x,'trading_day',None) is None else x.trading_day.isoformat()} for x in s.sessions],'bars':s.bars,'quotes':s.quotes,**({'trade_tape':s.tape.document()} if s.tape is not None else {})} for s in e.streams]}
     if e.derivations:out['derive_streams']=[{'target':t,'source':s} for t,s in e.derivations]
     return out
 
@@ -121,6 +125,8 @@ def preview_manual(parameters:Mapping[str,str],raw:object)->dict:
 def synthetic_inputs(parameters:Mapping[str,str]):
     """Deterministic, explicitly synthetic input shared by signal/capital fixtures."""
     spec,_=parse_version_parameters(parameters);cutoff=datetime(2026,3,10,21,tzinfo=timezone.utc);streams=[];nstreams=len(spec.streams);limit=min(600,MAX_INPUT_ROWS//(2*nstreams));max_days=min(100,max(2,limit//20+3))
+    trade_streams={r.stream for g in [s.group for s in spec.stages]+([spec.reset] if spec.reset is not None else []) for f in g.filters for r in (f.left,f.right) if r is not None and r.indicator.metric in TRADE_METRICS}
+    if trade_streams:limit=min(limit,MAX_INPUT_ROWS//(2*nstreams+5*len(trade_streams)))
     for i,scope in enumerate(spec.streams):
         session_mode=getattr(scope,'bar_mode','fixed')=='session_day';step=timedelta(seconds=scope.interval_seconds)
         # Fixture calendar, not real exchange hours; include day slots only
@@ -140,7 +146,20 @@ def synthetic_inputs(parameters:Mapping[str,str]):
             # One explicit synthetic two-sided quote per recent completed bar,
             # no artificial depth, aggressor or trade labels.
             if j>=max(0,len(ends[-limit:])-32):quotes.append(Quote(t-timedelta(seconds=1),t,c-D('0.01'),c+D('0.01'),D(11+j%5),D(8+j%3)))
-        streams.append(StreamEvidence(scope,sessions,tuple(bars),tuple(quotes)))
+        tape=None
+        if scope.id in trade_streams:
+            trades=[];complete=[]
+            for b in bars[-min(64,len(bars)):]:
+                # 4 invented transactions only in synthetic fixture, with
+                # total quantity and extrema consistent with synthetic OHLCV.
+                dt=(b.bar_end-b.bar_start)/5
+                if scope.bar_mode=='session_day':dt=(b.bar_end-b.bar_start)/5
+                qty=D(b.volume)/D(4)
+                for k,price in enumerate((b.open,b.low,b.high,b.close),1):
+                    trades.append(Trade(b.bar_start+dt*k,b.bar_end,len(trades)+1,price,qty))
+                complete.append(CompleteInterval(b.bar_start,b.bar_end,b.bar_end))
+            tape=Tape(D('0.01'),tuple(trades),tuple(complete))
+        streams.append(StreamEvidence(scope,sessions,tuple(bars),tuple(quotes),tape))
     primary=next(x for x in streams if x.stream.id==spec.primary);last=primary.bars[-1].bar_end;first=primary.bars[-min(24,len(primary.bars))].bar_end
     e=Evidence(tuple(streams),'synthetic',True)
     return spec,e,first,last+timedelta(microseconds=1),primary

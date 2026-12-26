@@ -8,9 +8,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal as D, DecimalException, localcontext
 from typing import Mapping, Sequence
+import re
 from app.strategy_lab.core import Bar, _decimal_context, _wilder_rsi
 from app.strategy_lab.filter_pipeline import _decimal_text, _parse_decimal, _shape
 from app.strategy_lab.quantitative import parkinson_variance, theil_sen_slope, l1_quote_imbalance
+from app.strategy_lab.trade_evidence import TRADE_METRICS
 
 FORMULA='advanced-indicators-v1'
 P_MIN=2; P_MAX=200
@@ -46,14 +48,15 @@ DEF:Mapping[str,Definition]={
  'parkinson_volatility_pct':Definition('percent','100*sqrt(mean ln(H/L)^2/(4 ln 2)); not annualized',('high','low')),
  'theil_sen_time_slope':Definition('price_per_second','Median pairwise time slope of N contiguous closes',('close',),2,128),
  'l1_size_imbalance':Definition('ratio','(bid size-ask size)/(bid size+ask size); requires uncrossed two-sided quote with both sizes>0',('bid','ask','bid_size','ask_size'),1,1,extra=('max_age_seconds',)),
+ 'trade_poc_price':Definition('price','Price with greatest declared transaction quantity at exact tick; ties choose lower price; last N complete closed intervals',('trade_price','trade_quantity','tick','complete_intervals'),1,64),
+ 'trade_vwap_price':Definition('price','Sum trade price × quantity / quantity, last N declared complete closed intervals; no bar proxy',('trade_price','trade_quantity','complete_intervals'),1,64),
+ 'roll_trade_spread':Definition('price','Roll spread estimate from ordered trade prices over N closed intervals; negative covariance only',('trade_price','complete_intervals'),1,64),
+ 'theil_sen_benchmark_beta':Definition('ratio','Theil–Sen slope of N prior paired close returns, excludes current return; same exact closed grid',('close','benchmark_close'),3,64,extra=('benchmark_stream',)),
+ 'benchmark_residual_zscore':Definition('ratio','Current paired return residual z-score against N prior residuals, fit only prior returns',('close','benchmark_close'),3,64,extra=('benchmark_stream',)),
  'quote_spread_bps':Definition('bps','10000*(ask-bid)/mid; uncrossed two-sided quote, no inferred sizes',('bid','ask'),1,1,extra=('max_age_seconds',)),
 }
 RESEARCH_GATES={
- 'poc_trade_volume':{'available':False,'reason':'granular_trade_price_size_and_tick_bins_not_authorized_in_bar_flow'},
  'footprint_l2_l3':{'available':False,'reason':'depth_orderbook_aggressor_evidence_required_no_synthetic_book'},
- 'roll_spread':{'available':False,'engine':'quant-research-v1','reason':'transaction_price_sequence_required_negative_covariance_only'},
- 'theil_sen_benchmark_regression':{'available':False,'engine':'quant-research-v1','reason':'paired_returns_and_prefit_history_required'},
- 'residual_zscore':{'available':False,'engine':'quant-research-v1','reason':'paired_prior_returns_and_prefit_residual_variance_required'},
  'platt_probability':{'available':False,'engine':'quant-research-v1','reason':'strictly_prior_completed_labels_and_calibration_required'},
  'expected_value_net':{'available':False,'engine':'quant-research-v1','reason':'calibrated_probability_realistic_costs_and_prior_outcomes_required'},
  'adaptive_threshold':{'available':False,'engine':'quant-research-v1','reason':'versioned_prior_acceptance_history_required'},
@@ -64,16 +67,17 @@ RESEARCH_GATES={
 @dataclass(frozen=True,slots=True)
 class Indicator:
     metric:str; period:int
-    slow_period:int|None=None;signal_period:int|None=None;multiplier:D|None=None;max_age_seconds:int|None=None
+    slow_period:int|None=None;signal_period:int|None=None;multiplier:D|None=None;max_age_seconds:int|None=None;benchmark_stream:str|None=None
     def __post_init__(self):
         d=DEF.get(self.metric) if type(self.metric) is str else None
         if d is None or type(self.period) is not int or not d.period_min<=self.period<=d.period_max:raise ValueError('unsupported metric or period')
-        extra={k for k in ('slow_period','signal_period','multiplier','max_age_seconds') if getattr(self,k) is not None}
+        extra={k for k in ('slow_period','signal_period','multiplier','max_age_seconds','benchmark_stream') if getattr(self,k) is not None}
         if extra!=set(d.extra):raise ValueError('exact indicator parameters required')
         if 'slow_period' in extra and (type(self.slow_period) is not int or not self.period<self.slow_period<=P_MAX):raise ValueError('MACD period order/limits')
         if 'signal_period' in extra and (type(self.signal_period) is not int or not 2<=self.signal_period<=P_MAX):raise ValueError('MACD signal period limits')
         if 'multiplier' in extra and (type(self.multiplier) is not D or not self.multiplier.is_finite() or not D('0.1')<=self.multiplier<=D('10') or self.multiplier.as_tuple().exponent < -12):raise ValueError('Bollinger multiplier bounds')
         if 'max_age_seconds' in extra and (type(self.max_age_seconds) is not int or not 1<=self.max_age_seconds<=300):raise ValueError('quote age bound')
+        if 'benchmark_stream' in extra and (type(self.benchmark_stream) is not str or not re.fullmatch(r'[a-z][a-z0-9_]{0,15}',self.benchmark_stream)):raise ValueError('benchmark stream identity required')
     @property
     def unit(self):return DEF[self.metric].unit
     @property
@@ -110,7 +114,8 @@ def catalog()->dict:
         if 'signal_period' in d.extra:defaults['signal_period']=9
         if 'multiplier' in d.extra:defaults['multiplier']='2'
         if 'max_age_seconds' in d.extra:defaults['max_age_seconds']=10
-        metrics[key]={'unit':d.unit,'formula':d.formula,'formula_version':FORMULA,'input_fields':list(d.fields),'period_min':d.period_min,'period_max':d.period_max,'recursive':d.recursive,'parameters':list(d.extra),'defaults':defaults,'available_without_feed':not key.startswith('quote_') and not key.startswith('l1_')}
+        if 'benchmark_stream' in d.extra:defaults['benchmark_stream']='benchmark'
+        metrics[key]={'unit':d.unit,'formula':d.formula,'formula_version':FORMULA,'input_fields':list(d.fields),'period_min':d.period_min,'period_max':d.period_max,'recursive':d.recursive,'parameters':list(d.extra),'defaults':defaults,'available_without_feed':not key.startswith('quote_') and not key.startswith('l1_') and key not in TRADE_METRICS and 'benchmark_stream' not in d.extra}
     return {'metrics':metrics,'gated_research':{k:dict(v) for k,v in RESEARCH_GATES.items()},'recursive_history':'up_to_4x_minimum; SMA/Wilder seeds; sensitivity at 2x minimum; no automatic performance claim'}
 
 @dataclass(frozen=True,slots=True)
@@ -190,6 +195,7 @@ def _compute(i:Indicator,rows:Sequence[Bar])->tuple[D|None,str|None]:
 
 def read_bars(i:Indicator,rows:Sequence[Bar],*,complete_session:bool=False)->Reading:
     if type(i) is not Indicator or not isinstance(rows,(list,tuple)) or len(rows)>5000 or any(type(r) is not Bar for r in rows):raise ValueError('bounded indicator rows required')
+    if i.metric in TRADE_METRICS or i.benchmark_stream is not None:return Reading(None,i.unit,0,'explicit_trade_or_paired_evidence_required')
     if i.metric.startswith('quote_') or i.metric.startswith('l1_'):return Reading(None,i.unit,0,'quote_evidence_required')
     if len(rows)<i.minimum_bars:return Reading(None,i.unit,len(rows),'insufficient_warmup')
     session=i.metric=='session_bar_vwap_proxy'

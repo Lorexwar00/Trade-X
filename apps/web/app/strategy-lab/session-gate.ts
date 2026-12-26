@@ -37,6 +37,6 @@ export class StrategySessionGate {
 /** Exact non-persisting research endpoints; genuine writes never qualify. */
 export function isTemporaryPreviewPath(path:string,root:string):boolean {
   const relative=path.startsWith(root+'/')?path.slice(root.length+1):'';
-  if(['validate','calendar-preview','builder-preview','advanced-preview','portfolio-preview','screen-preview','news-preview','monitoring-fixture'].includes(relative))return true;
+  if(['validate','calendar-preview','adjustment-preview','builder-preview','advanced-preview','portfolio-preview','screen-preview','news-preview','monitoring-fixture'].includes(relative))return true;
   const parts=relative.split('/');return parts.length===2&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(parts[0])&&['import-validate','market-preview','capital-preview','research-preview','adaptive-preview'].includes(parts[1]);
 }
