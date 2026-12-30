@@ -9,8 +9,8 @@
   const PIP = 0.0001;
   const DEFAULTS = {
     sweepType: 'both',        // 'A' rottura e recupero, 'B' tocco senza rottura, 'both'
-    thirdMin: 0.667,           // quota minima della chiusura nel terzo (proposta da confermare)
-    touchPips: 3,              // ampiezza fascia tipo B (proposta da confermare)
+    thirdMin: 2 / 3,           // confermato da Lorenzo (30 dic 2026): long chiude nel terzo alto, short nel terzo basso
+    touchPips: 3,              // confermato: tocco entro 3 pip dal bordo della box
     zoneHigh: 0.75, zoneLow: 0.786,
     emaPeriods: [8, 18, 50, 200], // EMA di XAUKILLER (Lorenzo, 30 dic 2026): chiusura sopra (sotto) tutte e quattro
     maxPerDay: 1,
@@ -160,8 +160,9 @@
   function findSweep(b, box, bias, p) {
     const range = b.h - b.l;
     if (range <= 0) return null;
-    const upperThird = (b.c - b.l) / range >= p.thirdMin;
-    const lowerThird = (b.h - b.c) / range >= p.thirdMin;
+    const eps = 1e-9; // tolleranza sui float: 2/3 esatto deve passare
+    const upperThird = (b.c - b.l) / range >= p.thirdMin - eps;
+    const lowerThird = (b.h - b.c) / range >= p.thirdMin - eps;
     const out = [];
     // Long: sweep del minimo di box. Short: sweep del massimo di box.
     const longOk = !p.requireBias || bias === 'long';

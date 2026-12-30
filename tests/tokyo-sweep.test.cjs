@@ -77,3 +77,11 @@ test('Finestra di ricerca e chiusura forzata in ora di Roma, con ora legale', ()
   const jan = Date.UTC(2024, 0, 15, 17, 0);
   assert.equal(ts.nextForcedClose({ zone: 'Europe/Rome', at: '22:00' }, jan), Date.UTC(2024, 0, 15, 21, 0));
 });
+
+test('Soglia del terzo: minimo 1,1000, massimo 1,1009, chiusura da 1,1006 in su per il long', () => {
+  const box = { low: 1.1003, high: 1.1020 };
+  const above = { h: 1.1009, l: 1.1000, c: 1.1006 };
+  const below = { h: 1.1009, l: 1.1000, c: 1.1005 };
+  assert.equal(ts.findSweep(above, box, 'long', Object.assign({}, ts.DEFAULTS, { sweepType: 'A' })) !== null, true);
+  assert.equal(ts.findSweep(below, box, 'long', Object.assign({}, ts.DEFAULTS, { sweepType: 'A' })), null);
+});
