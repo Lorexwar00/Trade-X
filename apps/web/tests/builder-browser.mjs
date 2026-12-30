@@ -127,7 +127,7 @@ try{
  // React splits interpolated label text into several direct text nodes and
  // appends an error span. Ignore descendant descriptive/error text, not the
  // field itself; this preserves the exact label across inline validation.
- const fieldQuery=label=>`[...document.querySelectorAll('label')].find(x=>Array.from(x.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent).join('').trim()===${JSON.stringify(label)}||x.textContent.trim()===${JSON.stringify(label)})?.querySelector('input,select,textarea')`;
+ const fieldQuery=(label,scope='')=>`[...document.querySelectorAll(${JSON.stringify(scope ? scope+' label' : 'label')})].find(x=>Array.from(x.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent).join('').trim()===${JSON.stringify(label)}||x.textContent.trim()===${JSON.stringify(label)})?.querySelector('input,select,textarea')`;
  const field=async(label,value)=>{
   try{await until(()=>evaluate(`(()=>{const e=${fieldQuery(label)};return !!e&&!e.matches(':disabled');})()`),'enabled field '+label);}catch(e){const state=await evaluate(`(()=>{const e=${fieldQuery(label)};return {found:!!e,disabled:e?.matches(':disabled')??null,busy:document.querySelector('main')?.getAttribute('aria-busy'),labels:[...document.querySelectorAll('label')].slice(0,40).map(x=>Array.from(x.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent).join('').trim())};})()`);throw Error(`${e.message}; DOM ${JSON.stringify(state)}`);}
   const ok=await evaluate(`(()=>{const e=${fieldQuery(label)};if(!e||e.matches(':disabled'))return false;const v=${JSON.stringify(value)};if(e.type==='checkbox'){if(e.checked!==v)e.click();return e.checked===v;}const setter=Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set;setter.call(e,v);e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));if(e.tagName!=='SELECT')e.dispatchEvent(new Event('change',{bubbles:true}));return e.value===v;})()`);assert.equal(ok,true,'field '+label);
@@ -307,9 +307,9 @@ try{
  saved=null;version=null;versions=[];run=null;await clickReady('Aggiorna elenco e sessione');await until(()=>visible('Nessuna strategia registrata.'),'ORB fixture reset');
  await clickReady('Imposta tesi NQ ORB 5m');await until(()=>visible('Massimo ingressi al giorno/seduta'),'ORB typed editor');
  assert.equal(await evaluate(`document.querySelector('[aria-labelledby=sl-create-title]').querySelectorAll('textarea').length`),0);
- assert.equal(await evaluate(`(${fieldQuery('Fuso orario IANA')}).value`),'America/Chicago');
- assert.equal(await evaluate(`(${fieldQuery('Inizio range locale')}).value`),'08:30');
- assert.equal(await evaluate(`(${fieldQuery('Fine range locale')}).value`),'09:00');
+ assert.equal(await evaluate(`(${fieldQuery('Fuso orario IANA','[aria-labelledby=sl-create-title]')}).value`),'America/Chicago');
+ assert.equal(await evaluate(`(${fieldQuery('Inizio range locale','[aria-labelledby=sl-create-title]')}).value`),'08:30');
+ assert.equal(await evaluate(`(${fieldQuery('Fine range locale','[aria-labelledby=sl-create-title]')}).value`),'09:00');
  await field('Uscita dopo N barre complete','0');assert.equal(await click('Crea nuova strategia'),false);await field('Uscita dopo N barre complete','5');
  await clickReady('Prova ORB su esempio sintetico');await until(()=>visible('Esempio didattico sintetico'),'ORB fixture result');assert.equal(saved,null);
  await clickReady('Esporta configurazione ORB');const orbExport=join(temp,'Trade-X-configurazione-ORB.json');
