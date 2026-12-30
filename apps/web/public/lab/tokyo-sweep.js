@@ -12,7 +12,7 @@
     thirdMin: 0.667,           // quota minima della chiusura nel terzo (proposta da confermare)
     touchPips: 3,              // ampiezza fascia tipo B (proposta da confermare)
     zoneHigh: 0.75, zoneLow: 0.786,
-    emaPeriods: [9, 21, 50],   // segnaposto: Lorenzo deve confermare le medie
+    emaPeriods: [8, 18, 50, 200], // EMA di XAUKILLER (Lorenzo, 30 dic 2026): chiusura sopra (sotto) tutte e quattro
     maxPerDay: 1,
     requireBias: true,         // long solo con bias H4 rialzista, short solo con ribassista
     boxSession: { name: 'Tokyo', start: '23:00', end: '05:00', zone: 0 },              // fissa in UTC, nessuna ora legale
