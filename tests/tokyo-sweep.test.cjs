@@ -120,8 +120,9 @@ test('R minimo: di default è 3', () => {
   assert.equal(ts.DEFAULTS.minR, 3);
 });
 
-test('Sessione RL selezionabile: New York di default, Londra e Tokyo come nel Pine', () => {
-  assert.equal(ts.DEFAULTS.refSessionName, 'New York');
+test('Sessione RL selezionabile: Tokyo di default, sessione precedente alla box; Londra e New York disponibili', () => {
+  assert.equal(ts.DEFAULTS.refSessionName, 'Tokyo');
+  assert.equal(ts.DEFAULTS.refMode, 'beforeBox');
   assert.deepEqual(Object.keys(ts.REF_SESSIONS).sort(), ['Londra', 'New York', 'Tokyo']);
   assert.equal(ts.REF_SESSIONS['Londra'].zone, 'Europe/London');
   assert.equal(ts.REF_SESSIONS['Tokyo'].start, '08:00');

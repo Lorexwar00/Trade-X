@@ -18,7 +18,8 @@
     costPips: 0,               // spread e costi per operazione: parametro da definire (0 = lordo)
     requireBias: true,         // long solo con bias H4 rialzista, short solo con ribassista
     boxSession: { name: 'Tokyo', start: '23:00', end: '05:00', zone: 0 },              // fissa in UTC, nessuna ora legale
-    refSessionName: 'New York', // sessione da cui viene l'RL: New York, Londra o Tokyo (come nel Pine)
+    refSessionName: 'Tokyo',    // sessione da cui viene l'RL: Tokyo (default, sessione precedente alla box), New York o Londra
+    refMode: 'beforeBox',       // 'beforeBox' (default, decisione Lorenzo 30 dic 2026) oppure 'lastCompleted' (come nel Pine)
     refSession: null,           // opzionale: definizione personalizzata {name,start,end,zone}; se null si usa refSessionName
     searchWindow: { zone: 'Europe/Rome', start: '09:00', end: '16:00' },             // ricerca dei setup, ora di Roma
     forcedClose: { zone: 'Europe/Rome', at: '22:00' }                                 // chiusura forzata, ora di Roma
@@ -120,7 +121,9 @@
         const emaOk = emas.every(e => (setup.dir === 'long' ? closes[i] > e[i] : closes[i] < e[i]));
         if (emaOk) {
           stats.emaOk++;
-          const ref = referenceFor(refLevels, at);
+          // RL: 'beforeBox' = ultima sessione di riferimento finita prima dell'inizio della box (es. Tokyo del giorno prima);
+          // 'lastCompleted' = ultima occorrenza completata prima dell'entrata, come nel Pine.
+          const ref = p.refMode === 'lastCompleted' ? referenceFor(refLevels, at) : lastBefore(refLevels, setup.box.startAt);
           const target = ref ? (setup.dir === 'long' ? ref.high : ref.low) : null;
           const entry = closes[i];
           const rightSide = target === null || (setup.dir === 'long' ? target > entry : target < entry);
