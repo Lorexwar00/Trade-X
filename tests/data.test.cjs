@@ -53,6 +53,8 @@ test('Errori di struttura e di numeri indicano la riga del file', () => {
 test('Estremi di prezzo e volumi frazionari restano leggibili dopo la conversione', () => {
   const input = parse(header + line('2024-02-29','1,1000000000,0.00000001,1.0500000000,0.023'));
   assert.deepEqual(parse(csv(input)),input);
+  assert.throws(() => parse(header + line('2024-02-29','1,999999999.99999999,1,1,1')), /precisione/);
+  assert.throws(() => parse(header + line('2024-02-29','1,2,1,1,1.000000000000000001')), /precisione/);
   assert.throws(() => csv([{...input[0],close:NaN}]));
   assert.throws(() => csv([{...input[0],date:'=1'}]));
   assert.throws(() => csv([{...input[0],volume:'1'}]));

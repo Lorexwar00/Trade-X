@@ -15,7 +15,7 @@ Data;Apertura;Massimo;Minimo;Chiusura;Volume
 
 Le intestazioni inglesi sono `date,open,high,low,close,volume`. Maiuscole e minuscole sono equivalenti. Si può usare anche `Volumi`. Con il separatore virgola, racchiudere i decimali italiani tra virgolette oppure usare il punto decimale. Omettere i separatori delle migliaia. Il lettore rifiuta formule, date con orario, campi mancanti e colonne extra. Un errore invalida il file intero e segnala la riga quando possibile.
 
-I prezzi devono essere compresi tra 0,00000001 e un miliardo, con al massimo otto decimali significativi dopo la virgola. Minimo e massimo devono contenere apertura e chiusura. Il volume è obbligatorio e può essere frazionario o nullo, fino a 9.007.199.254.740.991 inclusi. Il laboratorio usa i numeri JavaScript in virgola mobile. La rappresentazione può arrotondare cifre molto piccole rispetto all’importo. Il lettore non rettifica prezzi, dividendi, volumi o valute.
+I prezzi devono essere compresi tra 0,00000001 e un miliardo, con al massimo otto decimali significativi dopo la virgola. Minimo e massimo devono contenere apertura e chiusura. Il volume è obbligatorio e può essere frazionario o nullo, fino a 9.007.199.254.740.991 inclusi. Il laboratorio usa i numeri JavaScript in virgola mobile. Il lettore rifiuta i numeri che cambierebbero valore decimale nella conversione a numero e nel successivo ritorno a testo. Il lettore non rettifica prezzi, dividendi, volumi o valute.
 
 ## Calendario e buchi
 

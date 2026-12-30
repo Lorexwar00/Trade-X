@@ -52,15 +52,16 @@
     return keys;
   }
 
-  // Numero di cifre dopo la virgola, inclusa la notazione esponenziale
-  // che JavaScript usa per esportare valori come 0,00000001.
-  function decimalPlaces(text) {
+  // Forma canonica per confrontare il testo originale e quello che riceverà
+  // il motore. Ad esempio 0,00000001 e 1e-8 hanno le stesse cifre e scala.
+  function decimal(text) {
     const [digits, power = '0'] = text.split(/[eE]/);
     const fraction = digits.includes('.') ? digits.length - digits.indexOf('.') - 1 : 0;
-    const integer = digits.replace('.', '');
+    const integer = digits.replace('.', '').replace(/^0+/, '');
+    if (!integer) return { digits: '0', places: 0 };
     let end = integer.length;
     while (end && integer[end - 1] === '0') end--;
-    return fraction - Number(power) - (integer.length - end);
+    return { digits: integer.slice(0, end), places: fraction - Number(power) - (integer.length - end) };
   }
 
   function valueOf(text, key, number) {
@@ -69,11 +70,15 @@
     }
     const normalized = text.replace(',', '.');
     const value = Number(normalized);
-    if (key !== 'volume' && decimalPlaces(normalized) > 8) {
+    const original = decimal(normalized);
+    if (key !== 'volume' && original.places > 8) {
       invalid(number, names[key] + ' supera le otto cifre decimali consentite.');
     }
-    if (value === 0 && /[1-9]/.test(text.split(/[eE]/)[0])) {
-      invalid(number, names[key] + ' è troppo piccolo per essere rappresentato.');
+    if (Number.isFinite(value)) {
+      const converted = decimal(String(value));
+      if (original.digits !== converted.digits || original.places !== converted.places) {
+        invalid(number, names[key] + ' perderebbe precisione. Riduci le cifre significative.');
+      }
     }
     return value;
   }
@@ -112,7 +117,7 @@
           invalid(number, names[key] + ' non è un numero finito nell’intervallo supportato.');
         }
         if (key === 'volume' && value < 0) invalid(number, 'Il volume non può essere negativo.');
-        if (key !== 'volume' && (value < 1e-8 || value > 1e9 || decimalPlaces(String(value)) > 8)) {
+        if (key !== 'volume' && (value < 1e-8 || value > 1e9 || decimal(String(value)).places > 8)) {
           invalid(number, names[key] + ' deve essere compreso tra 0,00000001 e 1.000.000.000 con al massimo otto decimali.');
         }
       }
