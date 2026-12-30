@@ -76,6 +76,13 @@ jobs:
           cache-dependency-path: apps/web/pnpm-lock.yaml
       - name: Install frozen web dependencies
         run: pnpm install --frozen-lockfile
+      - name: Laboratorio locale
+        run: |
+          pnpm test
+          pnpm run demo
+          pnpm exec playwright install --with-deps chromium --only-shell
+          pnpm run test:ui
+          TX_LAB_URL="file://$PWD/build/Trade-X.html" pnpm run test:ui
       - name: Typecheck
         run: pnpm run typecheck
       - name: Build
@@ -109,7 +116,9 @@ jobs:
       - name: Install hash-locked API dependencies
         run: python -m pip install --require-hashes -r apps/api/requirements.lock
       - name: Install hash-locked contract tooling
-        run: python -m pip install --require-hashes -r tools/contract/requirements.lock
+        run: |
+          python -m venv "$RUNNER_TEMP/contract"
+          "$RUNNER_TEMP/contract/bin/python" -m pip install --require-hashes -r tools/contract/requirements.lock
       - name: Generate OpenAPI foundation spec and enforce route allowlist
         working-directory: apps/api
         run: python scripts/check_openapi_contract.py --output "$RUNNER_TEMP/openapi-foundation-v1.json"
@@ -121,7 +130,7 @@ jobs:
           path: ${{ runner.temp }}/openapi-foundation-v1.json
           if-no-files-found: ignore
       - name: Parse and validate OpenAPI v1 candidate
-        run: python tools/contract/check_openapi_candidate.py docs/openapi-v1-candidate.yaml
+        run: $RUNNER_TEMP/contract/bin/python tools/contract/check_openapi_candidate.py docs/openapi-v1-candidate.yaml
       - name: Test-apply schema v1 candidate on PostgreSQL 17
         env:
           PGURL: postgresql://postgres:tx-test-only@localhost:5432
