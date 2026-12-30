@@ -14,6 +14,7 @@
     zoneHigh: 0.75, zoneLow: 0.786,
     emaPeriods: [8, 18, 50, 200], // EMA di XAUKILLER (Lorenzo, 30 dic 2026): chiusura sopra (sotto) tutte e quattro
     maxPerDay: 1,
+    costPips: 0,               // spread e costi per operazione: parametro da definire (0 = lordo)
     requireBias: true,         // long solo con bias H4 rialzista, short solo con ribassista
     boxSession: { name: 'Tokyo', start: '23:00', end: '05:00', zone: 0 },              // fissa in UTC, nessuna ora legale
     refSession: { name: 'New York', start: '09:30', end: '16:00', zone: 'America/New_York' }, // ora legale USA gestita
@@ -216,7 +217,69 @@
     }
   }
 
-  const api = { DEFAULTS, scan, findSweep, lastBefore, nextForcedClose, localMinutes };
+  // Esito di ogni segnale. Entrata alla chiusura del segnale; uscita sul primo evento tra stop, target
+  // e chiusura forzata. Se stop e target cadono nella stessa barra, vince lo stop (caso prudente).
+  // Gap: l'uscita è al prezzo di apertura se oltre il livello. costPips è sottratto a ogni operazione.
+  function simulate(signals, m1, opts) {
+    const p = Object.assign({ costPips: 0 }, opts || {});
+    const cost = p.costPips * PIP;
+    return signals.map(function (sg) {
+      const risk = Math.abs(sg.entry - sg.stop);
+      const dir = sg.dir === 'long' ? 1 : -1;
+      // primo indice con closeAt > sg.t (barra successiva all'entrata)
+      let lo = 0, hi = m1.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (m1[mid].closeAt <= sg.t) lo = mid + 1; else hi = mid; }
+      let exit = null, reason = null, exitAt = null;
+      for (let i = lo; i < m1.length; i++) {
+        const b = m1[i];
+        if (sg.forcedCloseAt !== null && b.closeAt > sg.forcedCloseAt) break;
+        const hitStop = dir > 0 ? b.l <= sg.stop : b.h >= sg.stop;
+        const hitTgt = sg.target !== null && (dir > 0 ? b.h >= sg.target : b.l <= sg.target);
+        if (hitStop) {
+          exit = dir > 0 ? Math.min(b.o, sg.stop) : Math.max(b.o, sg.stop);
+          reason = 'stop'; exitAt = b.closeAt; break;
+        }
+        if (hitTgt) {
+          exit = dir > 0 ? Math.max(b.o, sg.target) : Math.min(b.o, sg.target);
+          reason = 'target'; exitAt = b.closeAt; break;
+        }
+        if (sg.forcedCloseAt !== null && b.closeAt === sg.forcedCloseAt) {
+          exit = b.c; reason = 'chiusura'; exitAt = b.closeAt; break;
+        }
+      }
+      if (exit === null) {
+        // dati finiti prima dell'uscita: chiusura all'ultima barra disponibile
+        const last = m1[m1.length - 1];
+        exit = last.c; reason = 'fine dati'; exitAt = last.closeAt;
+      }
+      const grossR = risk > 0 ? (dir * (exit - sg.entry)) / risk : 0;
+      const netR = risk > 0 ? (dir * (exit - sg.entry) - cost) / risk : 0;
+      return { t: sg.t, dir: sg.dir, entry: sg.entry, stop: sg.stop, target: sg.target, exit: exit, exitAt: exitAt,
+        reason: reason, riskPips: risk / PIP, grossR: grossR, netR: netR };
+    });
+  }
+
+  // Riepilogo: vittorie, sconfitte, R totale e medio, drawdown massimo in R (in ordine di tempo).
+  function summarize(trades) {
+    const ordered = trades.slice().sort((a, b) => a.t - b.t);
+    let total = 0, wins = 0, losses = 0, be = 0, win = 0, loss = 0, eq = 0, peak = 0, maxDD = 0;
+    const byReason = {};
+    ordered.forEach(function (tr) {
+      total += tr.netR; eq += tr.netR;
+      if (eq > peak) peak = eq;
+      maxDD = Math.max(maxDD, peak - eq);
+      if (tr.netR > 0) { wins++; win += tr.netR; }
+      else if (tr.netR < 0) { losses++; loss += -tr.netR; }
+      else be++;
+      byReason[tr.reason] = (byReason[tr.reason] || 0) + 1;
+    });
+    const n = ordered.length;
+    return { trades: n, wins: wins, losses: losses, breakeven: be,
+      winRate: n ? wins / n : 0, totalR: total, avgR: n ? total / n : 0,
+      profitFactor: loss > 0 ? win / loss : null, maxDrawdownR: maxDD, byReason: byReason };
+  }
+
+  const api = { DEFAULTS, scan, findSweep, lastBefore, nextForcedClose, localMinutes, simulate, summarize };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.TradeXTokyoSweep = api;
 })();

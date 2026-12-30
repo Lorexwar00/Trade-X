@@ -85,3 +85,33 @@ test('Soglia del terzo: minimo 1,1000, massimo 1,1009, chiusura da 1,1006 in su 
   assert.equal(ts.findSweep(above, box, 'long', Object.assign({}, ts.DEFAULTS, { sweepType: 'A' })) !== null, true);
   assert.equal(ts.findSweep(below, box, 'long', Object.assign({}, ts.DEFAULTS, { sweepType: 'A' })), null);
 });
+
+const M = 60000;
+function mbar(t, o, h, l, c) { return { t, closeAt: t + M, o, h, l, c, v: 1 }; }
+
+test('Esiti: target, stop e chiusura forzata con costi sottratti', () => {
+  const t = Date.UTC(2024, 0, 2, 10, 0);
+  const entry = 1.1000, stop = 1.0990, target = 1.1020; // rischio 10 pip, obiettivo 20 pip = +2R
+  const sig = { t, dir: 'long', entry, stop, target, forcedCloseAt: t + 3 * M };
+  // target colpito alla seconda barra
+  const win = [mbar(t, 1.1, 1.1005, 1.0998, 1.1002), mbar(t + M, 1.1002, 1.1025, 1.1001, 1.1022)];
+  const w = ts.simulate([sig], win, {})[0];
+  assert.equal(w.reason, 'target');
+  assert.ok(Math.abs(w.grossR - 2) < 1e-9);
+  assert.ok(Math.abs(ts.simulate([sig], win, { costPips: 1 })[0].netR - 1.9) < 1e-9);
+  // stop colpito
+  const lossPath = [mbar(t, 1.1, 1.1005, 1.0985, 1.0988)];
+  const l = ts.simulate([sig], lossPath, {})[0];
+  assert.equal(l.reason, 'stop');
+  assert.ok(Math.abs(l.grossR + 1) < 1e-9);
+  // nessun evento: chiusura forzata alla barra delle 3 ore, al prezzo di chiusura
+  const flat = [];
+  for (let k = 0; k < 3; k++) flat.push(mbar(t + k * M, 1.1, 1.1005, 1.0995, 1.1003));
+  const f = ts.simulate([sig], flat, {})[0];
+  assert.equal(f.reason, 'chiusura');
+  assert.ok(Math.abs(f.exit - 1.1003) < 1e-9);
+  const sum = ts.summarize([w, l]);
+  assert.equal(sum.wins, 1); assert.equal(sum.losses, 1);
+  assert.ok(Math.abs(sum.totalR - 1) < 1e-9);
+  assert.ok(Math.abs(sum.maxDrawdownR - 1) < 1e-9);
+});
