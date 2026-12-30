@@ -116,6 +116,6 @@ test('Esiti: target, stop e chiusura forzata con costi sottratti', () => {
   assert.ok(Math.abs(sum.maxDrawdownR - 1) < 1e-9);
 });
 
-test('R minimo: di default il filtro è spento', () => {
-  assert.equal(ts.DEFAULTS.minR, 0);
+test('R minimo: di default è 3', () => {
+  assert.equal(ts.DEFAULTS.minR, 3);
 });

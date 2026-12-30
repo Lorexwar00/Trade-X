@@ -14,7 +14,7 @@
     zoneHigh: 0.75, zoneLow: 0.786,
     emaPeriods: [8, 18, 50, 200], // EMA di XAUKILLER (Lorenzo, 30 dic 2026): chiusura sopra (sotto) tutte e quattro
     maxPerDay: 1,
-    minR: 0,                   // R minimo per aprire (0 = nessun filtro); R = distanza entrata-RL / distanza entrata-stop
+    minR: 3,                   // R minimo per aprire, confermato da Lorenzo (30 dic 2026): R >= 3 apre (0 = nessun filtro); R = distanza entrata-RL / distanza entrata-stop
     costPips: 0,               // spread e costi per operazione: parametro da definire (0 = lordo)
     requireBias: true,         // long solo con bias H4 rialzista, short solo con ribassista
     boxSession: { name: 'Tokyo', start: '23:00', end: '05:00', zone: 0 },              // fissa in UTC, nessuna ora legale
