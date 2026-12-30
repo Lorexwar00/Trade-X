@@ -87,3 +87,20 @@ test('RL come riferimento: ultimo livello della sessione scelta, non quella stud
   assert.equal(m.referenceLevel(levels, 'Tokyo', t0 + 20 * 60 * MIN).low, 1.1);
   assert.equal(m.referenceLevel(levels, 'Londra', t0 + 20 * 60 * MIN), null);
 });
+
+test('Sessione New York: 09:30–16:00 locale segue l ora legale USA', () => {
+  const I = require('../apps/web/public/lab/intraday.js');
+  const ny = I.sessionDef('NY', '09:30', '16:00', 'America/New_York');
+  // 1 luglio 2024 (EDT, UTC-4): 09:30 locale = 13:30 UTC
+  const july = Date.UTC(2024, 6, 1, 0, 0);
+  const bars = [];
+  for (let m = 0; m < 24 * 60; m++) bars.push({ t: july + m * MIN, o: 1, h: 1.1, l: 0.9, c: 1, v: 1, closeAt: july + (m + 1) * MIN });
+  const lv = I.sessionLevels(bars, ny);
+  assert.equal(lv[0].startAt, Date.UTC(2024, 6, 1, 13, 30));
+  // 15 gennaio 2024 (EST, UTC-5): 09:30 locale = 14:30 UTC
+  const jan = Date.UTC(2024, 0, 15, 0, 0);
+  const bars2 = [];
+  for (let m = 0; m < 24 * 60; m++) bars2.push({ t: jan + m * MIN, o: 1, h: 1.1, l: 0.9, c: 1, v: 1, closeAt: jan + (m + 1) * MIN });
+  const lv2 = I.sessionLevels(bars2, ny);
+  assert.equal(lv2[0].startAt, Date.UTC(2024, 0, 15, 14, 30));
+});

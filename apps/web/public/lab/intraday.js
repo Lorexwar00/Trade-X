@@ -7,6 +7,42 @@
   const MIN = 60000;
   const DAY_MIN = 1440;
 
+  const HOUR = 60 * MIN;
+
+  function nthSunday(year, month, n) {
+    // month 0-based; n = 1 per la prima domenica, 2 per la seconda
+    const first = new Date(Date.UTC(year, month, 1));
+    const offset = (7 - first.getUTCDay()) % 7;
+    return Date.UTC(year, month, 1 + offset + (n - 1) * 7);
+  }
+
+  function lastSunday(year, month) {
+    const last = new Date(Date.UTC(year, month + 1, 0));
+    return Date.UTC(year, month, last.getUTCDate() - last.getUTCDay());
+  }
+
+  // Offset in ore rispetto a UTC del fuso indicato, all'istante utcMs.
+  // Europe/Rome e Europe/London: ora legale dall'ultima domenica di marzo alle 01:00 UTC
+  //   fino all'ultima domenica di ottobre alle 01:00 UTC.
+  // America/New_York: ora legale dalla seconda domenica di marzo alle 07:00 UTC
+  //   fino alla prima domenica di novembre alle 06:00 UTC.
+  function zonedOffsetHours(tz, utcMs) {
+    const y = new Date(utcMs).getUTCFullYear();
+    if (tz === 'Europe/Rome') {
+      const dst = utcMs >= lastSunday(y, 2) + HOUR && utcMs < lastSunday(y, 9) + HOUR;
+      return dst ? 2 : 1;
+    }
+    if (tz === 'Europe/London') {
+      const dst = utcMs >= lastSunday(y, 2) + HOUR && utcMs < lastSunday(y, 9) + HOUR;
+      return dst ? 1 : 0;
+    }
+    if (tz === 'America/New_York') {
+      const dst = utcMs >= nthSunday(y, 2, 2) + 7 * HOUR && utcMs < nthSunday(y, 10, 1) + 6 * HOUR;
+      return dst ? -4 : -5;
+    }
+    throw new Error('Fuso non supportato: ' + tz);
+  }
+
   function utcMs(y, mo, d, h, mi) {
     return Date.UTC(y, mo - 1, d, h, mi, 0);
   }
@@ -79,11 +115,19 @@
 
   // Definizione di una sessione: nome, inizio e fine (HH:MM), fuso fisso in ore rispetto a UTC.
   // Tokyo di Lorenzo: 23:00–05:00 UTC, fisso tutto l'anno (offset 0).
-  function sessionDef(name, start, end, offsetHours) {
+  function sessionDef(name, start, end, zone) {
     const s = hhmm(start), e = hhmm(end);
     if (s === e) throw new Error('Sessione ' + name + ': inizio e fine coincidono');
     const duration = ((e - s) + DAY_MIN) % DAY_MIN;
-    return { name: name, start: s, end: e, duration: duration, offsetMs: (offsetHours || 0) * 60 * MIN };
+    const isZone = typeof zone === 'string';
+    return { name: name, start: s, end: e, duration: duration, tz: isZone ? zone : null,
+      offsetMs: isZone ? 0 : (zone || 0) * HOUR };
+  }
+
+  // Offset in millisecondi della sessione per il giorno che inizia a dayStartMs.
+  function offsetAt(def, dayStartMs) {
+    if (def.tz) return zonedOffsetHours(def.tz, dayStartMs + 12 * HOUR) * HOUR;
+    return def.offsetMs;
   }
 
   // Livelli di sessione per ogni giorno UTC in cui la sessione ha almeno una barra M1.
@@ -91,10 +135,12 @@
   function sessionLevels(bars, def) {
     const levels = [];
     if (!bars.length) return levels;
-    const firstDay = Math.floor((bars[0].t - def.offsetMs) / (DAY_MIN * MIN)) - 1;
-    const lastDay = Math.floor((bars[bars.length - 1].t - def.offsetMs) / (DAY_MIN * MIN)) + 1;
+    const firstDay = Math.floor(bars[0].t / (DAY_MIN * MIN)) - 1;
+    const lastDay = Math.floor(bars[bars.length - 1].t / (DAY_MIN * MIN)) + 1;
     for (let day = firstDay; day <= lastDay; day++) {
-      const startMs = day * DAY_MIN * MIN + def.offsetMs + def.start * MIN;
+      const dayStart = day * DAY_MIN * MIN;
+      // Orario locale della sessione convertito in UTC: utc = locale - offset.
+      const startMs = dayStart - offsetAt(def, dayStart) + def.start * MIN;
       const endMs = startMs + def.duration * MIN;
       let hi = null, lo = null;
       // Ricerca binaria del primo indice con t >= inizio: evita di scandire tutto l'array ogni giorno.
@@ -142,7 +188,7 @@
     return best;
   }
 
-  const api = { parseM1, aggregate, closedAt, sessionDef, sessionLevels, touchTime, isActive, referenceLevel, MIN };
+  const api = { parseM1, aggregate, closedAt, sessionDef, sessionLevels, touchTime, isActive, referenceLevel, zonedOffsetHours, MIN };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.TradeXIntraday = api;
 })();

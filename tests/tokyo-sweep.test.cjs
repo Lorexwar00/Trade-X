@@ -66,3 +66,14 @@ test('Scansione causale su dati sintetici: segnali coerenti e al massimo uno al 
   for (const d of Object.keys(byDay)) assert.ok(byDay[d] <= ts.DEFAULTS.maxPerDay, 'massimo una operazione al giorno');
   assert.ok(Array.isArray(signals));
 });
+
+test('Finestra di ricerca e chiusura forzata in ora di Roma, con ora legale', () => {
+  // 15 gennaio 2024: Roma UTC+1. 09:00 Roma = 08:00 UTC.
+  assert.equal(ts.localMinutes('Europe/Rome', Date.UTC(2024, 0, 15, 8, 0)), 9 * 60);
+  // 15 luglio 2024: Roma UTC+2. 22:00 Roma = 20:00 UTC.
+  const at = Date.UTC(2024, 6, 15, 17, 0);
+  assert.equal(ts.nextForcedClose({ zone: 'Europe/Rome', at: '22:00' }, at), Date.UTC(2024, 6, 15, 20, 0));
+  // Gennaio: 22:00 Roma = 21:00 UTC
+  const jan = Date.UTC(2024, 0, 15, 17, 0);
+  assert.equal(ts.nextForcedClose({ zone: 'Europe/Rome', at: '22:00' }, jan), Date.UTC(2024, 0, 15, 21, 0));
+});

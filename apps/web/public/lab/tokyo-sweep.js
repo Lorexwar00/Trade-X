@@ -15,13 +15,15 @@
     emaPeriods: [9, 21, 50],   // segnaposto: Lorenzo deve confermare le medie
     maxPerDay: 1,
     requireBias: true,         // long solo con bias H4 rialzista, short solo con ribassista
-    boxSession: { name: 'Tokyo', start: '23:00', end: '05:00', offsetHours: 0 },        // fissa in UTC
-    refSession: { name: 'New York', start: '14:30', end: '21:00', offsetHours: 0 }      // provvisoria: orario invernale, DST da gestire
+    boxSession: { name: 'Tokyo', start: '23:00', end: '05:00', zone: 0 },              // fissa in UTC, nessuna ora legale
+    refSession: { name: 'New York', start: '09:30', end: '16:00', zone: 'America/New_York' }, // ora legale USA gestita
+    searchWindow: { zone: 'Europe/Rome', start: '09:00', end: '16:00' },             // ricerca dei setup, ora di Roma
+    forcedClose: { zone: 'Europe/Rome', at: '22:00' }                                 // chiusura forzata, ora di Roma
   };
 
   // Livelli di sessione per giorno, ordinati per fine sessione.
   function levelsOf(m1, def) {
-    return I.sessionLevels(m1, I.sessionDef(def.name, def.start, def.end, def.offsetHours))
+    return I.sessionLevels(m1, I.sessionDef(def.name, def.start, def.end, def.zone))
       .sort((a, b) => a.availableFrom - b.availableFrom);
   }
 
@@ -80,9 +82,11 @@
       // Trova lo sweep dopo la box, su M5 chiusi (ricerca incrementale).
       while (m5Idx < m5.length && m5[m5Idx].closeAt <= at) m5Idx++;
       const lastM5 = m5Idx > 0 ? m5[m5Idx - 1] : null;
-      if (!setup && lastM5 && lastM5.closeAt > box.availableFrom && lastM5.closeAt === at) {
+      const inWindow = localMinutes(p.searchWindow.zone, at) >= hhmmToMin(p.searchWindow.start) &&
+        localMinutes(p.searchWindow.zone, at) < hhmmToMin(p.searchWindow.end);
+      if (!setup && inWindow && lastM5 && lastM5.closeAt > box.availableFrom && lastM5.closeAt === at) {
         const found = findSweep(lastM5, box, bias, p);
-        if (found) { stats.setups++; setup = { dir: found.dir, box: box, sweep: found, sweepIdx: m5Idx - 1, choc1: null, choc2: null, zone: null, touched: false }; }
+        if (found) { stats.setups++; setup = { dir: found.dir, box: box, sweep: found, sweepIdx: m5Idx - 1, choc1: null, choc2: null, zone: null, touched: false, forcedAt: nextForcedClose(p.forcedClose, at) }; }
       }
       if (!setup) continue;
 
@@ -99,6 +103,8 @@
       if (setup.zone && !setup.touched) {
         if (setup.dir === 'long' ? bar.l <= setup.zone.top : bar.h >= setup.zone.top) { setup.touched = true; stats.touched++; }
       }
+      // Chiusura forzata: un setup non entra dopo l'ora di chiusura del giorno in cui è nato.
+      if (setup.forcedAt !== null && at >= setup.forcedAt) { stats.expired = (stats.expired || 0) + 1; setup = null; continue; }
       if (setup.touched) {
         const emaOk = emas.every(e => (setup.dir === 'long' ? closes[i] > e[i] : closes[i] < e[i]));
         if (emaOk) {
@@ -110,7 +116,8 @@
           if (!rightSide) stats.rejectedRL++;
           if (rightSide) {
             signals.push({ t: at, dir: setup.dir, entry: entry, stop: setup.sweep.dir === 'long' ? setup.sweep.low : setup.sweep.high,
-              target: target, zone: setup.zone, sweepType: setup.sweep.type, box: { high: setup.box.high, low: setup.box.low } });
+              target: target, zone: setup.zone, sweepType: setup.sweep.type, box: { high: setup.box.high, low: setup.box.low },
+              forcedCloseAt: nextForcedClose(p.forcedClose, at) });
             dayTrades++;
           }
           setup = null;
@@ -119,6 +126,30 @@
     }
     signals.stats = stats;
     return signals;
+  }
+
+  // Minuti del giorno in un fuso, per un istante. Usata per la finestra di ricerca e la chiusura forzata.
+  function localMinutes(zone, utcMs) {
+    const off = zone === 0 ? 0 : I.zonedOffsetHours(zone, utcMs);
+    const local = utcMs + off * 60 * 60000;
+    return Math.floor(((local % 86400000) + 86400000) % 86400000 / 60000);
+  }
+
+  function hhmmToMin(text) {
+    const m = /^(\d{2}):(\d{2})$/.exec(text);
+    return (+m[1]) * 60 + (+m[2]);
+  }
+
+  // Prossima chiusura forzata (istante UTC) dopo utcMs, data l'ora locale del fuso.
+  function nextForcedClose(fc, utcMs) {
+    const target = hhmmToMin(fc.at);
+    for (let k = 0; k < 3; k++) {
+      const dayStart = Math.floor((utcMs + k * 86400000) / 86400000) * 86400000;
+      const off = I.zonedOffsetHours(fc.zone, dayStart + 12 * 3600000);
+      const candidate = dayStart + target * 60000 - off * 3600000;
+      if (candidate > utcMs) return candidate;
+    }
+    return null;
   }
 
   function referenceFor(levels, at) {
@@ -184,7 +215,7 @@
     }
   }
 
-  const api = { DEFAULTS, scan, findSweep, lastBefore };
+  const api = { DEFAULTS, scan, findSweep, lastBefore, nextForcedClose, localMinutes };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.TradeXTokyoSweep = api;
 })();
