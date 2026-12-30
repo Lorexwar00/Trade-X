@@ -214,7 +214,10 @@ async function exercise(browser, viewport) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  // TX_CHROMIUM_PATH permette di usare un browser già installato, senza scaricarne uno nuovo.
+  const browser = await chromium.launch(
+    process.env.TX_CHROMIUM_PATH ? { executablePath: process.env.TX_CHROMIUM_PATH } : {}
+  );
   try {
     for (const viewport of sizes) await exercise(browser, viewport);
   } finally {
