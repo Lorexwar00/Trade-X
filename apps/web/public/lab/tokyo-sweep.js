@@ -14,6 +14,7 @@
     zoneHigh: 0.75, zoneLow: 0.786,
     emaPeriods: [8, 18, 50, 200], // EMA di XAUKILLER (Lorenzo, 30 dic 2026): chiusura sopra (sotto) tutte e quattro
     maxPerDay: 1,
+    minR: 0,                   // R minimo per aprire (0 = nessun filtro); R = distanza entrata-RL / distanza entrata-stop
     costPips: 0,               // spread e costi per operazione: parametro da definire (0 = lordo)
     requireBias: true,         // long solo con bias H4 rialzista, short solo con ribassista
     boxSession: { name: 'Tokyo', start: '23:00', end: '05:00', zone: 0 },              // fissa in UTC, nessuna ora legale
@@ -115,8 +116,14 @@
           const entry = closes[i];
           const rightSide = target === null || (setup.dir === 'long' ? target > entry : target < entry);
           if (!rightSide) stats.rejectedRL++;
-          if (rightSide) {
-            signals.push({ t: at, dir: setup.dir, entry: entry, stop: setup.sweep.dir === 'long' ? setup.sweep.low : setup.sweep.high,
+          // R minimo per aprire: distanza entrata-target divisa per distanza entrata-stop. Senza target non si può misurare.
+          const stopPrice = setup.sweep.dir === 'long' ? setup.sweep.low : setup.sweep.high;
+          const riskDist = Math.abs(entry - stopPrice);
+          const rr = target !== null && riskDist > 0 ? Math.abs(target - entry) / riskDist : null;
+          const meetsMinR = !(p.minR > 0) || (rr !== null && rr >= p.minR);
+          if (rightSide && !meetsMinR) stats.rejectedMinR = (stats.rejectedMinR || 0) + 1;
+          if (rightSide && meetsMinR) {
+            signals.push({ t: at, dir: setup.dir, entry: entry, stop: stopPrice, rr: rr,
               target: target, zone: setup.zone, sweepType: setup.sweep.type, box: { high: setup.box.high, low: setup.box.low },
               forcedCloseAt: nextForcedClose(p.forcedClose, at) });
             dayTrades++;
