@@ -5,7 +5,10 @@
   const R = TXResearch,
     D = TXData,
     P = TXPlot,
-    E = TXEngine;
+    E = TXEngine,
+    IN = window.TradeXIntraday,
+    TS = window.TradeXTokyoSweep,
+    CAT = window.TradeXCatalogo;
   const h = (s) =>
     String(s ?? '').replace(
       /[<>&"']/g,
@@ -95,6 +98,19 @@
     busy = false;
   let archive = read('archive', []);
   if (!Array.isArray(archive)) archive = [];
+  // Costruttore intraday (M1): impostazioni, file scelto e ultimo risultato. Il file M1 resta nel browser.
+  const IB_SESSIONS = [
+    { on: true, name: 'Tokyo', start: '08:00', end: '14:00', zone: 'Asia/Tokyo' },
+    { on: true, name: 'Londra', start: '08:00', end: '16:30', zone: 'Europe/London' },
+    { on: true, name: 'New York', start: '09:30', end: '16:00', zone: 'America/New_York' },
+    { on: false, name: 'Libera', start: '22:00', end: '23:59', zone: 'UTC' },
+  ];
+  let mode = 'daily',
+    ib = { structTf: 5, biasTf: 240, biasOn: true, sweepType: 'both', touch: 3, zHigh: 0.75, zLow: 0.786,
+      emas: '8, 18, 50, 200', role: 'TP', signal: 'Rottura', tol: 2, minR: 3, cost: 0,
+      boxIdx: 0, rlIdx: 0, rlMode: 'beforeBox', sessions: IB_SESSIONS.map((x) => ({ ...x })) },
+    intraday = null,
+    pendingIntraday = null;
   const money = (v) =>
     Number.isFinite(v) ? num(v) + ' ' + (currency === 'EUR' ? '€' : currency === 'USD' ? '$' : '£') : 'n.d.';
   const split = () => R.bounds(bars.length, ratio, 'train').end;
@@ -186,7 +202,7 @@
   }
   function render() {
     // Un cambio di grafico o di scheda non deve cancellare modifiche non applicate.
-    const unsubmitted = page === 'lab' && $('#dirty') && !$('#dirty').hidden ? $('#setup') : null;
+    const unsubmitted = mode === 'daily' && page === 'lab' && $('#dirty') && !$('#dirty').hidden ? $('#setup') : null;
     const tabs = [
       ['lab', 'Laboratorio', 'chart'],
       ['compare', 'Confronto', 'grid'],
@@ -204,7 +220,7 @@
     $('#footer').innerHTML =
       `<span>${sourceType()} · ${bars.length} sedute · ${currency} · Nessun ordine reale</span>${location.protocol === 'file:' ? '' : '<a href="/preview">Anteprima delle altre aree ↗</a>'}${button('help', 'Metodo e limiti', 'help', 'ghost')}`;
     if (unsubmitted) $('#setup').replaceWith(unsubmitted);
-    if (page === 'lab') P.mount($('#plot'), run, view, currency, benchmark);
+    if (page === 'lab' && mode === 'daily') P.mount($('#plot'), run, view, currency, benchmark);
   }
   function move(id) {
     if (modal.open) modal.close();
@@ -243,9 +259,157 @@
       return `Entra sopra il massimo delle ${c.slow} sedute precedenti. Esce sotto il minimo delle ultime ${c.fast}.`;
     return `Entra quando la media a ${c.fast} sedute supera quella a ${c.slow}. Esce all’incrocio opposto.`;
   }
+  const MODES = { daily: 'Regole giornaliere', intraday: 'Costruttore intraday (M1)' };
+  const modeField = () => `<label>Tipo di prova<select name="mode" id="mode">${select(MODES, mode)}</select></label>`;
   function controls() {
+    return mode === 'intraday' ? controlsIntraday() : controlsDaily();
+  }
+  const IB_ZONES = { 'Europe/Rome': 'Roma', 'Europe/London': 'Londra', 'America/New_York': 'New York', 'Asia/Tokyo': 'Tokyo', UTC: 'UTC' };
+  const IB_ZONE_ENGINE = { 'Asia/Tokyo': 9, UTC: 0 };
+  const ibZone = (z) => (z in IB_ZONE_ENGINE ? IB_ZONE_ENGINE[z] : z);
+  const IB_SLOTS = { 0: 'Sessione 1', 1: 'Sessione 2', 2: 'Sessione 3', 3: 'Sessione 4' };
+  function controlsIntraday() {
+    const sessions = ib.sessions
+      .map(
+        (s, i) => `<tr><td><input type="checkbox" name="s${i}on" aria-label="Attiva sessione ${i + 1}" ${s.on ? 'checked' : ''}></td>
+        <td><input type="text" name="s${i}name" aria-label="Nome sessione ${i + 1}" value="${h(s.name)}" size="9"></td>
+        <td><input type="text" name="s${i}start" aria-label="Inizio sessione ${i + 1}" value="${h(s.start)}" size="5"></td>
+        <td><input type="text" name="s${i}end" aria-label="Fine sessione ${i + 1}" value="${h(s.end)}" size="5"></td>
+        <td><select name="s${i}zone" aria-label="Fuso sessione ${i + 1}">${select(IB_ZONES, s.zone)}</select></td></tr>`
+      )
+      .join('');
+    return `<form id="setup" class="panel setup">
+    <div class="line"><h2>${ico('sliders')}Costruttore intraday</h2></div>
+    ${modeField()}
+    <div class="division"></div>
+    <label>Timeframe di struttura<select name="structTf">${select({ 5: 'M5', 10: 'M10', 15: 'M15', 30: 'M30', 60: 'H1' }, ib.structTf)}</select></label>
+    <label>Timeframe di bias<select name="biasTf">${select({ 30: 'M30', 60: 'H1', 240: 'H4', 1440: 'D1' }, ib.biasTf)}</select></label>
+    <small>Entrata: M1 (fissa).</small>
+    <div class="division"></div>
+    <h3>Sessioni (fino a 4)</h3>
+    <table class="ib-sessions"><tr><th>Attiva</th><th>Nome</th><th>Inizio</th><th>Fine</th><th>Fuso</th></tr>${sessions}</table>
+    <label>Box<select name="boxIdx">${select(IB_SLOTS, ib.boxIdx)}</select></label>
+    <label>RL dalla sessione<select name="rlIdx">${select(IB_SLOTS, ib.rlIdx)}</select></label>
+    <label>Scelta RL<select name="rlMode">${select({ beforeBox: 'Ultima finita prima della box', lastCompleted: 'Ultima completata prima dell’entrata (come nel Pine)' }, ib.rlMode)}</select></label>
+    <div class="division"></div>
+    <label><input type="checkbox" name="biasOn" ${ib.biasOn ? 'checked' : ''}> 1. Bias: long solo se rialzista, short solo se ribassista</label>
+    <label>2. Sweep<select name="sweepType">${select({ both: 'A e B', A: 'solo A (rottura e recupero)', B: 'solo B (tocco senza rottura)' }, ib.sweepType)}</select></label>
+    <label>Tocco entro (pip)<input name="touch" type="number" step="0.5" min="0" value="${ib.touch}"></label>
+    <small>Chiusura nel terzo estremo: 2/3 (confermato).</small>
+    <label>4. Zona dal<input name="zHigh" type="number" step="0.001" min="0" max="1" value="${ib.zHigh}"> a <input name="zLow" type="number" step="0.001" min="0" max="1" value="${ib.zLow}"></label>
+    <label>5. Medie EMA (M1)<input name="emas" type="text" value="${h(ib.emas)}"></label>
+    <label>6. RL come<select name="role">${select({ TP: 'obiettivo (TP)', Pivot: 'pivot' }, ib.role)}</select></label>
+    <label>Segnale pivot<select name="signal">${select({ Rottura: 'Rottura', Rimbalzo: 'Rimbalzo', Sweep: 'Sweep' }, ib.signal)}</select></label>
+    <label>Tolleranza pivot (pip)<input name="tol" type="number" step="0.5" min="0" value="${ib.tol}"></label>
+    <small>Segnali pivot: bozza provvisoria, da confermare.</small>
+    <label>7. R minimo per aprire (solo con RL come TP)<input name="minR" type="number" step="0.5" min="0" value="${ib.minR}"></label>
+    <label>Costi per operazione (pip)<input name="cost" type="number" step="0.1" min="0" value="${ib.cost}"></label>
+    <p id="inline-error" class="warning" role="alert" hidden></p>
+    <button class="primary" type="submit">${ico('play')}Scegli file e esegui backtest</button>
+  </form>`;
+  }
+  function ibFromForm(form) {
+    const f = new FormData(form);
+    const n = (k) => Number(f.get(k));
+    return {
+      structTf: n('structTf'), biasTf: n('biasTf'), biasOn: f.get('biasOn') === 'on',
+      sweepType: String(f.get('sweepType')), touch: n('touch'), zHigh: n('zHigh'), zLow: n('zLow'),
+      emas: String(f.get('emas')), role: String(f.get('role')), signal: String(f.get('signal')),
+      tol: n('tol'), minR: n('minR'), cost: n('cost'), boxIdx: n('boxIdx'), rlIdx: n('rlIdx'),
+      rlMode: String(f.get('rlMode')),
+      sessions: [0, 1, 2, 3].map((i) => ({
+        on: f.get('s' + i + 'on') === 'on', name: String(f.get('s' + i + 'name')).trim(),
+        start: String(f.get('s' + i + 'start')).trim(), end: String(f.get('s' + i + 'end')).trim(),
+        zone: String(f.get('s' + i + 'zone')),
+      })),
+    };
+  }
+  // Opzioni del motore dal modulo: controlli e traduzione in parametri di tokyo-sweep.js.
+  const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+  function ibOptions(v) {
+    if (![v.structTf, v.biasTf, v.touch, v.zHigh, v.zLow, v.tol, v.minR, v.cost].every(Number.isFinite)) throw Error('Controlla i valori numerici.');
+    v.sessions.forEach((s, i) => {
+      if (s.on && (!HHMM.test(s.start) || !HHMM.test(s.end) || s.start === s.end)) throw Error('Sessione ' + (i + 1) + ': orari non validi (HH:MM).');
+    });
+    if (!v.sessions[v.boxIdx]?.on || !v.sessions[v.rlIdx]?.on) throw Error('La box e la sessione RL devono essere sessioni attive.');
+    const ema = v.emas.split(',').map((x) => Number(x.trim())).filter((x) => x > 0);
+    if (!ema.length) throw Error('Inserisci almeno una media EMA.');
+    const sd = (s) => ({ name: s.name || 'Sessione', start: s.start, end: s.end, zone: ibZone(s.zone) });
+    const pivot = v.role === 'Pivot';
+    return {
+      structureMinutes: v.structTf, biasMinutes: v.biasTf, requireBias: v.biasOn, sweepType: v.sweepType,
+      touchPips: v.touch, zoneHigh: v.zHigh, zoneLow: v.zLow, emaPeriods: ema,
+      rlRole: v.role, rlSignal: v.signal, tolPips: v.tol, minR: pivot ? 0 : v.minR, refMode: v.rlMode,
+      boxSession: sd(v.sessions[v.boxIdx]), refSession: sd(v.sessions[v.rlIdx]), costPips: v.cost,
+    };
+  }
+  async function readText(file) {
+    if (file.name.endsWith('.gz')) {
+      const ds = new DecompressionStream('gzip');
+      return new Response(file.stream().pipeThrough(ds)).text();
+    }
+    return file.text();
+  }
+  async function runIntraday(file, v) {
+    const opts = ibOptions(v);
+    const parsed = IN.parseM1(await readText(file));
+    const signals = TS.scan(parsed, opts);
+    const trades = TS.simulate(signals, parsed, { costPips: opts.costPips });
+    return { file: file.name, bars: parsed.length, from: parsed[0].t, to: parsed.at(-1).t, opts, summary: TS.summarize(trades), trades, stats: signals.stats };
+  }
+  const isoUtc = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16);
+  function openIntradayPicker(v) {
+    pendingIntraday = v;
+    show('Scegli il file M1', `<form id="intraday-form" class="ib-picker">
+      <p>Il file resta in questo browser: non viene inviato né salvato. Formato CSV o CSV compresso .gz (time_utc,open,high,low,close,volume).</p>
+      <input type="file" name="file" accept=".csv,.gz,.txt" required>
+      <button class="primary" type="submit">${ico('play')}Avvia backtest</button>
+    </form>`);
+  }
+  function intradayResults() {
+    if (!intraday) {
+      return `<section class="panel"><h2>${ico('chart')}Nessun risultato</h2><p>Imposta sessioni e livelli a sinistra, poi premi “Scegli file e esegui backtest”. Si apre la finestra per scegliere il file M1.</p></section>`;
+    }
+    const s = intraday.summary, o = intraday.opts;
+    const pivot = o.rlRole === 'Pivot';
+    const reasons = Object.entries(s.byReason).map(([k, n]) => h(k) + ' ' + n).join(' · ') || '—';
+    const stat2 = (label, val, detail, icon, cls = '') => stat(label, val, detail, icon, cls);
+    const rows = intraday.trades
+      .slice()
+      .sort((a, b) => a.t - b.t)
+      .map(
+        (tr) => `<tr><td>${isoUtc(tr.t)}</td><td>${tr.dir === 'long' ? 'long' : 'short'}</td><td>${num(tr.entry, 5)}</td><td>${num(tr.stop, 5)}</td><td>${tr.target === null ? '—' : num(tr.target, 5)}</td><td>${num(tr.riskPips, 1)}</td><td>${num(tr.exit, 5)}</td><td>${h(tr.reason)}</td><td class="${color(tr.netR)}">${num(tr.netR, 2)}</td></tr>`
+      )
+      .join('');
+    return `<section class="panel">
+      <div class="line"><h2>${ico('chart')}Risultati · ${h(intraday.file)}</h2></div>
+      <p class="ib-note">${intraday.bars.toLocaleString('it-IT')} barre M1 · struttura ${o.structureMinutes} min · bias ${o.biasMinutes} min · box ${h(o.boxSession.name)} · RL ${h(o.refSession.name)} ${pivot ? 'come pivot (' + h(o.rlSignal) + ')' : 'come TP'} · R minimo ${pivot ? '—' : o.minR} · costi ${o.costPips} pip${pivot ? ' · segnali pivot ' + (intraday.stats.pivotOk || 0) : ''}</p>
+      <div class="ib-stats">
+        ${stat2('Operazioni', s.trades, 'Tokyo sweep · in R', 'chart')}
+        ${stat2('Cicli in utile', s.wins + ' su ' + s.trades, s.losses + ' in perdita', 'swap')}
+        ${stat2('R totale', num(s.totalR) + ' R', 'R medio ' + num(s.avgR, 3), 'chart', color(s.totalR))}
+        ${stat2('Profit factor', s.profitFactor === null ? 'Nessuna perdita' : num(s.profitFactor), 'win rate ' + num(s.winRate * 100, 1) + '%', 'bolt')}
+        ${stat2('Calo massimo', num(s.maxDrawdownR) + ' R', 'dal picco delle operazioni', 'down', 'neg')}
+        ${stat2('Uscite', reasons, 'stop · target · chiusura alle 22:00 Roma', 'clock')}
+      </div>
+      <table class="ib-table"><thead><tr><th>Entrata (UTC)</th><th>Lato</th><th>Entrata</th><th>Stop</th><th>Target</th><th>Rischio pip</th><th>Uscita</th><th>Motivo</th><th>R netto</th></tr></thead><tbody>${rows}</tbody></table>
+    </section>`;
+  }
+  function ibCatalog() {
+    const tfs = CAT.TIMEFRAMES.map((t) => h(t.id)).join(' · ');
+    const items = CAT.INDICATORS.map((x) => `<dt>${h(x.name)} <small>${h(x.kind)}</small></dt><dd>${h(x.description)}</dd>`).join('');
+    return `<section class="panel ib-catalog"><h2>${ico('layers')}Timeframe e indicatori</h2><p>Timeframe ricavati dal M1: ${tfs}</p><dl>${items}</dl></section>`;
+  }
+  function intradayPage() {
+    return (
+      title('Strategy Lab', '<span class="tag">Costruttore intraday</span>EURUSD M1 · file locale<span class="sep">/</span>Tokyo sweep', '') +
+      `<div class="layout">${controls()}<div class="workspace">${intradayResults()}${ibCatalog()}</div></div>`
+    );
+  }
+  function controlsDaily() {
     return `<form id="setup" class="panel setup">
     <div class="line"><h2>${ico('sliders')}Configurazione</h2>${mini('restore', 'reset', 'Ripristina parametri')}</div>
+    ${modeField()}
     <label>Serie storica<select id="dataset">${select({ ...R.presets, ...(dataset === 'csv' ? { csv: source } : {}) }, dataset)}<option value="new">Importa CSV…</option></select></label>
     <div class="subline"><span>${sourceType()} · 1 giorno</span>${button('data', 'Dettagli', '', 'link')}</div>
     <div class="division"></div>
@@ -279,6 +443,7 @@
     return `<div class="stat"><div>${ico(icon, 16)}${label}</div><strong class="${cls}">${val}</strong><small>${detail}</small></div>`;
   }
   function labView() {
+    if (mode === 'intraday') return intradayPage();
     const m = run.metrics,
       checking = section === 'check',
       warnings = run.gaps.length || run.skipped.length;
@@ -743,7 +908,11 @@
     }
   });
   document.addEventListener('input', (e) => {
-    if (e.target.closest('#setup') && e.target.id !== 'dataset') {
+    if (e.target.closest('#setup') && mode === 'intraday') {
+      ib = ibFromForm($('#setup'));
+      return;
+    }
+    if (e.target.closest('#setup') && e.target.id !== 'dataset' && e.target.id !== 'mode') {
       $('#dirty').hidden = false;
       if (e.target.name === 'kind') $('#params').innerHTML = params({ ...cfg, kind: e.target.value });
       const v = Object.fromEntries(new FormData($('#setup')));
@@ -753,6 +922,11 @@
   document.addEventListener('change', async (e) => {
     const { id, value } = e.target;
     try {
+      if (id === 'mode') {
+        mode = value === 'intraday' ? 'intraday' : 'daily';
+        render();
+        return;
+      }
       if (id === 'dataset') {
         e.target.value = dataset;
         if (value === 'new') move('data');
@@ -781,10 +955,26 @@
       id = form.id;
     const data = Object.fromEntries(new FormData(form));
     try {
-      if (id === 'setup') {
+      if (id === 'setup' && mode === 'intraday') {
+        const v = ibFromForm(form);
+        ibOptions(v);
+        ib = v;
+        openIntradayPicker(v);
+      }
+      if (id === 'setup' && mode === 'daily') {
         applyForm();
         notify('Backtest completato');
         if (innerWidth < 901) window.scrollTo(0, 0);
+      }
+      if (id === 'intraday-form') {
+        const file = form.querySelector('input[type=file]').files[0];
+        if (!file) throw Error('Scegli un file M1.');
+        notify('Calcolo in corso…');
+        intraday = await runIntraday(file, pendingIntraday);
+        pendingIntraday = null;
+        modal.close();
+        render();
+        notify('Backtest completato · ' + intraday.summary.trades + ' operazioni');
       }
       if (id === 'rules-form') {
         const v = draft(),

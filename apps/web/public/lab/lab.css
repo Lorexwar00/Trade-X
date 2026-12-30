@@ -1460,3 +1460,20 @@ dialog h2 {
     display: none;
   }
 }
+
+/* Costruttore intraday (M1) */
+.ib-sessions { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 10px; }
+.ib-sessions th, .ib-sessions td { padding: 3px 4px; text-align: left; vertical-align: middle; }
+.ib-sessions input[type='text'] { width: 100%; min-width: 0; }
+.ib-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin: 12px 0; }
+.ib-table { width: 100%; border-collapse: collapse; font-size: 13px; display: block; overflow-x: auto; }
+.ib-table th, .ib-table td { padding: 5px 8px; text-align: right; border-bottom: 1px solid rgba(127, 127, 127, 0.25); white-space: nowrap; }
+.ib-table th:nth-child(-n + 2), .ib-table td:nth-child(-n + 2), .ib-table th:nth-child(8), .ib-table td:nth-child(8) { text-align: left; }
+.ib-note { font-size: 12px; opacity: 0.7; margin: 4px 0 8px; }
+.ib-catalog dl { display: block; margin: 0; }
+.ib-catalog dt { display: block; font-weight: 600; margin-top: 10px; }
+.ib-catalog dt small { font-weight: 400; opacity: 0.6; margin-left: 6px; }
+.ib-catalog dd { display: block; margin: 3px 0 0; opacity: 0.85; line-height: 1.45; }
+.ib-picker { display: grid; gap: 12px; }
+.ib-sessions input[type='text'], .ib-sessions select { padding: 4px 5px; font-size: 12px; }
+.ib-sessions input[type='checkbox'] { width: 16px; height: 16px; margin: 0; }
