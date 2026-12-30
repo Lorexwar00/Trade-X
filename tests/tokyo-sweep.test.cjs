@@ -128,3 +128,57 @@ test('Sessione RL selezionabile: Tokyo di default, sessione precedente alla box;
   assert.equal(ts.REF_SESSIONS['Tokyo'].start, '08:00');
   assert.equal(ts.REF_SESSIONS['Tokyo'].zone, 9);
 });
+
+test('Segnali pivot RL: rottura, rimbalzo e sweep, long e short', () => {
+  const ref = { high: 1.1000, low: 1.0900 };
+  const tol = 0.0002;
+  const bar = (o, h, l, c) => ({ o, h, l, c });
+  // long rottura: chiusura sopra il massimo, precedente sotto
+  assert.equal(ts.rlPivotSignal('Rottura', 'long', ref, bar(1.099, 1.1005, 1.0985, 1.1002), bar(1, 1, 1, 1.0995), tol), true);
+  assert.equal(ts.rlPivotSignal('Rottura', 'long', ref, bar(1.1, 1.1005, 1.0985, 1.1002), bar(1, 1, 1, 1.1002), tol), false);
+  // long rimbalzo: minimo entro tol dal minimo di RL e chiusura sopra
+  assert.equal(ts.rlPivotSignal('Rimbalzo', 'long', ref, bar(1.0905, 1.091, 1.0901, 1.0915), bar(1, 1, 1, 1), tol), true);
+  assert.equal(ts.rlPivotSignal('Rimbalzo', 'long', ref, bar(1.0905, 1.091, 1.0911, 1.0915), bar(1, 1, 1, 1), tol), false);
+  // long sweep: minimo sotto RL basso meno tol, chiusura che rientra sopra
+  assert.equal(ts.rlPivotSignal('Sweep', 'long', ref, bar(1.0905, 1.0915, 1.0890, 1.0908), bar(1, 1, 1, 1), tol), true);
+  assert.equal(ts.rlPivotSignal('Sweep', 'long', ref, bar(1.0905, 1.0915, 1.0899, 1.0908), bar(1, 1, 1, 1), tol), false);
+  // short specchio: rottura sotto il minimo
+  assert.equal(ts.rlPivotSignal('Rottura', 'short', ref, bar(1.0905, 1.0908, 1.0895, 1.0898), bar(1, 1, 1, 1.0905), tol), true);
+  assert.equal(ts.rlPivotSignal('Sweep', 'short', ref, bar(1.0995, 1.1003, 1.0990, 1.0992), bar(1, 1, 1, 1), tol), true);
+  assert.equal(ts.rlPivotSignal('Rimbalzo', 'short', ref, bar(1.0995, 1.0999, 1.0990, 1.0992), bar(1, 1, 1, 1), tol), true);
+});
+
+test('Ruolo Pivot: nessun target, quindi nessun filtro R minimo; i timeframe sono parametri', () => {
+  const fs = require('fs'), zlib = require('zlib');
+  const I = require('../apps/web/public/lab/intraday.js');
+  const txt = zlib.gunzipSync(fs.readFileSync('/mnt/project-files/trade-x/histdata-out/merged/EURUSD_M1_2023_2025_utc.csv.gz')).toString('utf8');
+  const m1 = I.parseM1(txt).filter((b) => b.t < Date.UTC(2023, 2, 1));
+  const tp = ts.scan(m1, { rlRole: 'TP', minR: 0 });
+  const pv = ts.scan(m1, { rlRole: 'Pivot', rlSignal: 'Rimbalzo', minR: 3 });
+  assert.ok(pv.every((s) => s.target === null), 'con Pivot il target è nullo');
+  assert.equal(pv.stats.rejectedMinR || 0, 0, 'il filtro R minimo non si applica con Pivot');
+  assert.ok(tp.length >= 0 && pv.stats.pivotOk >= 0);
+  const h1 = ts.scan(m1, { structureMinutes: 15, biasMinutes: 60, minR: 0 });
+  assert.ok(Array.isArray(h1));
+});
+
+test('Catalogo: timeframe da M5 a D1 e descrizioni per ogni voce', () => {
+  const cat = require('../apps/web/public/lab/catalogo.js');
+  assert.deepEqual(cat.TIMEFRAMES.map((t) => t.id), ['M1', 'M5', 'M10', 'M15', 'M30', 'H1', 'H4', 'D1']);
+  assert.equal(cat.TIMEFRAMES.find((t) => t.id === 'D1').minutes, 1440);
+  cat.INDICATORS.forEach((x) => {
+    assert.ok(x.name && x.description && x.kind, 'ogni voce ha nome, tipo e descrizione: ' + x.id);
+    assert.ok(x.description.length < 320, 'descrizione breve: ' + x.id);
+  });
+});
+
+test('Chiusura forzata senza barra esatta: si esce all\'ultima barra prima dell\'ora, non alla fine dei dati', () => {
+  const t = Date.UTC(2024, 0, 2, 10, 0);
+  const sig = { t, dir: 'long', entry: 1.1, stop: 1.099, target: null, forcedCloseAt: t + 5 * M };
+  // dati che saltano da t+M a t+10M: nessuna barra chiude esattamente alle t+5M
+  const bars = [mbar(t, 1.1, 1.1002, 1.0999, 1.1001), mbar(t + M, 1.1001, 1.1003, 1.1000, 1.1002), mbar(t + 10 * M, 1.1, 1.1, 1.1, 1.1500)];
+  const r = ts.simulate([sig], bars, {})[0];
+  assert.equal(r.reason, 'chiusura');
+  assert.ok(Math.abs(r.exit - 1.1002) < 1e-9, 'uscita sul close dell\'ultima barra prima dell\'ora');
+  assert.equal(r.exitAt, t + 5 * M);
+});

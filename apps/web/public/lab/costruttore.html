@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trade-X · Costruttore di strategie · prova locale</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; color: #1d1d1f; max-width: 1100px; }
+  h2 { margin: 22px 0 6px; font-size: 17px; border-bottom: 1px solid #e5e5e5; padding-bottom: 4px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+  label { display: flex; gap: 6px; align-items: center; }
+  input[type=number], input[type=text] { width: 80px; }
+  input[type=text].wide { width: 180px; }
+  table { border-collapse: collapse; margin-top: 8px; }
+  th, td { border-bottom: 1px solid #e5e5e5; padding: 4px 8px; text-align: right; font-variant-numeric: tabular-nums; }
+  th { background: #f5f5f7; }
+  td.l, th.l { text-align: left; }
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)); gap: 8px; margin: 10px 0; }
+  .stat { border: 1px solid #ddd; border-radius: 6px; padding: 8px 10px; }
+  .stat b { display: block; font-size: 18px; }
+  .neg { color: #a33; } .pos { color: #2a7a3a; }
+  #msg { color: #a33; min-height: 1.2em; }
+  .note { color: #666; font-size: 13px; }
+  .lvl { border-left: 3px solid #6b8fd6; padding: 4px 10px; margin: 6px 0; background: #fafafa; }
+  .lvl.off { opacity: 0.5; }
+  .lvl small { color: #666; display: block; }
+  .cat dt { font-weight: 600; margin-top: 8px; }
+  .cat dd { margin: 2px 0 0 0; color: #333; }
+  button { padding: 6px 14px; }
+</style>
+</head>
+<body>
+<h3 style="margin:0 0 4px">Costruttore di strategie · prova locale</h3>
+<p class="note">Il file M1 resta nel browser: non viene inviato né salvato. Formato: CSV o CSV compresso .gz (time_utc,open,high,low,close,volume). Nessuna dipendenza dal server.</p>
+
+<h2>1. Dati</h2>
+<div class="row"><input type="file" id="file" accept=".csv,.gz,.txt"></div>
+<div class="row"><span id="dataInfo" class="note">Nessun file caricato.</span></div>
+
+<h2>2. Timeframe</h2>
+<div class="row">
+  <label>Struttura (sweep, choc, pivot)
+    <select id="structTf">
+      <option value="5" selected>M5</option><option value="10">M10</option><option value="15">M15</option>
+      <option value="30">M30</option><option value="60">H1</option>
+    </select>
+  </label>
+  <label>Bias (pivot 2+2)
+    <select id="biasTf">
+      <option value="30">M30</option><option value="60">H1</option><option value="240" selected>H4</option><option value="1440">D1</option>
+    </select>
+  </label>
+  <span class="note">Entrata: M1 (fissa).</span>
+</div>
+
+<h2>3. Sessioni (fino a 4)</h2>
+<table id="sessTable">
+  <tr><th class="l">Attiva</th><th class="l">Nome</th><th>Inizio</th><th>Fine</th><th class="l">Fuso</th></tr>
+</table>
+<div class="row" style="margin-top:10px">
+  <label>Box <select id="boxIdx"><option value="0" selected>Sessione 1</option><option value="1">Sessione 2</option><option value="2">Sessione 3</option><option value="3">Sessione 4</option></select></label>
+  <label>RL dalla sessione <select id="rlIdx"><option value="0" selected>Sessione 1</option><option value="1">Sessione 2</option><option value="2">Sessione 3</option><option value="3">Sessione 4</option></select></label>
+  <label>Scelta RL
+    <select id="rlMode">
+      <option value="beforeBox" selected>Ultima finita prima della box</option>
+      <option value="lastCompleted">Ultima completata prima dell'entrata (come nel Pine)</option>
+    </select>
+  </label>
+</div>
+
+<h2>4. Livelli di filtro (in questo ordine: se un livello non passa, il setup si ferma)</h2>
+<div class="lvl" id="lvl1"><label><input type="checkbox" id="biasOn" checked> 1. Bias del timeframe di bias: long solo se rialzista, short solo se ribassista</label></div>
+<div class="lvl" id="lvl2"><label>2. Sweep della box
+  <select id="sweepType"><option value="both" selected>A e B</option><option value="A">solo A (rottura e recupero)</option><option value="B">solo B (tocco senza rottura)</option></select>
+</label>
+  <span class="note">Chiusura nel terzo estremo: 2/3 (confermato).</span>
+  <label>Tocco entro (pip) <input type="number" id="touch" value="3" step="0.5" min="0"></label>
+</div>
+<div class="lvl" id="lvl3"><label>3. Choc 1 e choc 2 sul timeframe di struttura (fissi)</label></div>
+<div class="lvl" id="lvl4"><label>4. Zona di ingresso dal
+  <input type="number" id="zHigh" value="0.75" step="0.001" min="0" max="1"> a
+  <input type="number" id="zLow" value="0.786" step="0.001" min="0" max="1"> dell'impulso</label></div>
+<div class="lvl" id="lvl5"><label>5. Medie EMA (M1): chiusura sopra (sotto) tutte <input type="text" id="emas" class="wide" value="8, 18, 50, 200"></label></div>
+<div class="lvl" id="lvl6">
+  <label>6. RL come
+    <select id="rlRole"><option value="TP" selected>obiettivo (TP)</option><option value="Pivot">pivot</option></select>
+  </label>
+  <label>Segnale pivot
+    <select id="rlSignal" disabled><option value="Rottura" selected>Rottura</option><option value="Rimbalzo">Rimbalzo</option><option value="Sweep">Sweep</option></select>
+  </label>
+  <label>Tolleranza (pip) <input type="number" id="tol" value="2" step="0.5" min="0"></label>
+  <small class="note">Bozza provvisoria dei segnali pivot, da confermare con Lorenzo.</small>
+</div>
+<div class="lvl" id="lvl7"><label>7. R minimo per aprire (solo con RL come TP) <input type="number" id="minR" value="3" step="0.5" min="0"></label></div>
+<div class="lvl" id="lvl8"><label>Costi per operazione (pip) <input type="number" id="cost" value="0" step="0.1" min="0"></label></div>
+
+<h2>5. Backtest</h2>
+<div class="row"><button id="go" disabled>Esegui backtest</button><span id="msg"></span></div>
+<div id="out"></div>
+
+<h2>6. Catalogo: timeframe e indicatori</h2>
+<div id="catalog"></div>
+
+<script src="cascade.js"></script>
+<script src="intraday.js"></script>
+<script src="catalogo.js"></script>
+<script src="tokyo-sweep.js"></script>
+<script>
+(function () {
+  'use strict';
+  const I = window.TradeXIntraday, T = window.TradeXTokyoSweep, K = window.TradeXCatalogo;
+  const PIP = 0.0001;
+  let m1 = null;
+  const $ = (id) => document.getElementById(id);
+  const msg = (t) => { $('msg').textContent = t || ''; };
+  const fmt = (x, d) => (x === null || x === undefined || Number.isNaN(x)) ? '—' : Number(x).toFixed(d);
+  const cls = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
+  const iso = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16);
+
+  // Sessioni: default come nel Pine (Tokyo 08–14 ora giapponese, Londra 08–16:30, New York 09:30–16:00, Libera spenta).
+  const ZONE_OPTIONS = [['Europe/Rome', 'Roma'], ['Europe/London', 'Londra'], ['America/New_York', 'New York'], ['Asia/Tokyo', 'Tokyo'], ['UTC', 'UTC']];
+  const SESSIONS = [
+    { on: true,  name: 'Tokyo',    start: '08:00', end: '14:00', zone: 'Asia/Tokyo' },
+    { on: true,  name: 'Londra',   start: '08:00', end: '16:30', zone: 'Europe/London' },
+    { on: true,  name: 'New York', start: '09:30', end: '16:00', zone: 'America/New_York' },
+    { on: false, name: 'Libera',   start: '22:00', end: '23:59', zone: 'UTC' }
+  ];
+  const ZONE_ENGINE = { 'Europe/Rome': 'Europe/Rome', 'Europe/London': 'Europe/London', 'America/New_York': 'America/New_York', 'Asia/Tokyo': 9, 'UTC': 0 };
+
+  function buildSessionTable() {
+    const tbl = $('sessTable');
+    SESSIONS.forEach((s, i) => {
+      const tr = document.createElement('tr');
+      const zoneSel = '<select data-k="zone" data-i="' + i + '">' + ZONE_OPTIONS.map(([v, l]) => '<option value="' + v + '"' + (v === s.zone ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>';
+      tr.innerHTML = '<td class="l"><input type="checkbox" data-k="on" data-i="' + i + '"' + (s.on ? ' checked' : '') + '></td>'
+        + '<td class="l"><input type="text" data-k="name" data-i="' + i + '" value="' + s.name + '" style="width:110px"></td>'
+        + '<td><input type="text" data-k="start" data-i="' + i + '" value="' + s.start + '" style="width:60px"></td>'
+        + '<td><input type="text" data-k="end" data-i="' + i + '" value="' + s.end + '" style="width:60px"></td>'
+        + '<td class="l">' + zoneSel + '</td>';
+      tbl.appendChild(tr);
+    });
+    tbl.addEventListener('input', (e) => readSessions(e.target));
+    tbl.addEventListener('change', (e) => readSessions(e.target));
+  }
+  function readSessions(el) {
+    const i = Number(el.dataset.i), k = el.dataset.k;
+    if (k === undefined || Number.isNaN(i)) return;
+    SESSIONS[i][k] = el.type === 'checkbox' ? el.checked : el.value;
+  }
+
+  function sessionDefOf(i) {
+    const s = SESSIONS[i];
+    return { name: s.name, start: s.start, end: s.end, zone: ZONE_ENGINE[s.zone] };
+  }
+
+  // Livello di bias, struttura e RL: abilitazione dei controlli dipendenti.
+  $('rlRole').addEventListener('change', () => {
+    const pivot = $('rlRole').value === 'Pivot';
+    $('rlSignal').disabled = !pivot;
+  });
+  $('biasOn').addEventListener('change', () => $('lvl1').classList.toggle('off', !$('biasOn').checked));
+
+  buildSessionTable();
+
+  async function readText(file) {
+    if (file.name.endsWith('.gz')) {
+      const ds = new DecompressionStream('gzip');
+      return new Response(file.stream().pipeThrough(ds)).text();
+    }
+    return file.text();
+  }
+
+  $('file').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    $('go').disabled = true;
+    msg('Lettura in corso…');
+    try {
+      m1 = I.parseM1(await readText(f));
+      $('dataInfo').textContent = m1.length.toLocaleString('it-IT') + ' barre M1 dal ' + iso(m1[0].t) + ' al ' + iso(m1[m1.length - 1].t) + ' (UTC).';
+      msg('');
+      $('go').disabled = false;
+    } catch (err) { msg(String(err.message || err)); }
+  });
+
+  function options() {
+    const ema = $('emas').value.split(',').map((x) => Number(x.trim())).filter((x) => x > 0);
+    const boxI = Number($('boxIdx').value), rlI = Number($('rlIdx').value);
+    const enabled = SESSIONS.map((s, i) => s.on);
+    if (!enabled[boxI] || !enabled[rlI]) throw new Error('La box e la sessione RL devono essere sessioni attive.');
+    const pivot = $('rlRole').value === 'Pivot';
+    return {
+      structureMinutes: Number($('structTf').value),
+      biasMinutes: Number($('biasTf').value),
+      requireBias: $('biasOn').checked,
+      sweepType: $('sweepType').value,
+      touchPips: Number($('touch').value),
+      zoneHigh: Number($('zHigh').value), zoneLow: Number($('zLow').value),
+      emaPeriods: ema,
+      rlRole: $('rlRole').value,
+      rlSignal: $('rlSignal').value,
+      tolPips: Number($('tol').value),
+      minR: pivot ? 0 : Number($('minR').value),
+      refMode: $('rlMode').value,
+      boxSession: sessionDefOf(boxI),
+      refSession: sessionDefOf(rlI),
+      costPips: Number($('cost').value) || 0
+    };
+  }
+
+  function run() {
+    if (!m1) { msg('Scegli prima un file.'); return; }
+    msg('Calcolo in corso…');
+    setTimeout(() => {
+      try {
+        const o = options();
+        const signals = T.scan(m1, o);
+        const trades = T.simulate(signals, m1, { costPips: o.costPips });
+        render(T.summarize(trades), trades, signals.stats, o);
+        msg('Fatto: ' + trades.length + ' operazioni.');
+      } catch (err) { msg(String(err.message || err)); }
+    }, 10);
+  }
+
+  function render(s, trades, st, o) {
+    const reasons = Object.keys(s.byReason).map((k) => k + ' ' + s.byReason[k]).join(' · ') || '—';
+    const stat = (label, value, c) => '<div class="stat">' + label + '<b class="' + (c || '') + '">' + value + '</b></div>';
+    const pivot = o.rlRole === 'Pivot';
+    const html = [
+      '<div class="note">Struttura ' + o.structureMinutes + ' min · bias ' + o.biasMinutes + ' min · box ' + o.boxSession.name + ' · RL ' + o.refSession.name
+        + (pivot ? ' come pivot (' + o.rlSignal + ')' : ' come TP') + ' · R minimo ' + (pivot ? '— (non si applica con pivot)' : o.minR)
+        + ' · costi ' + o.costPips + ' pip · setup scartati: R basso ' + (st.rejectedMinR || 0) + ', RL dalla parte sbagliata ' + (st.rejectedRL || 0)
+        + (pivot ? ' · segnali pivot ' + (st.pivotOk || 0) : '') + '</div>',
+      '<div class="stats">',
+      stat('Operazioni', s.trades),
+      stat('Vincenti / perdenti', s.wins + ' / ' + s.losses),
+      stat('Win rate', fmt(s.winRate * 100, 1) + '%'),
+      stat('R totale', fmt(s.totalR, 2), cls(s.totalR)),
+      stat('R medio', fmt(s.avgR, 3), cls(s.avgR)),
+      stat('Profit factor', fmt(s.profitFactor, 2)),
+      stat('Drawdown massimo', fmt(s.maxDrawdownR, 2) + ' R', 'neg'),
+      stat('Uscite', reasons),
+      '</div>'
+    ];
+    if (trades.length) {
+      const rows = trades.slice().sort((a, b) => a.t - b.t).map((tr) =>
+        '<tr><td class="l">' + iso(tr.t) + '</td><td class="l">' + tr.dir + '</td>'
+        + '<td>' + fmt(tr.entry, 5) + '</td><td>' + fmt(tr.stop, 5) + '</td><td>' + (tr.target === null ? '—' : fmt(tr.target, 5)) + '</td>'
+        + '<td>' + fmt(tr.riskPips, 1) + '</td><td>' + fmt(tr.exit, 5) + '</td>'
+        + '<td class="l">' + tr.reason + '</td><td class="' + cls(tr.netR) + '">' + fmt(tr.netR, 2) + '</td></tr>').join('');
+      html.push('<table><tr><th class="l">Entrata (UTC)</th><th class="l">Lato</th><th>Entrata</th><th>Stop</th><th>Target RL</th>'
+        + '<th>Rischio pip</th><th>Uscita</th><th class="l">Motivo</th><th>R netto</th></tr>' + rows + '</table>');
+    }
+    $('out').innerHTML = html.join('');
+  }
+
+  // Catalogo: timeframe e descrizioni.
+  function renderCatalog() {
+    const tfs = K.TIMEFRAMES.map((t) => '<b>' + t.id + '</b>').join(' · ');
+    const items = K.INDICATORS.map((x) => '<dt>' + escapeHtml(x.name) + ' <span class="note">(' + escapeHtml(x.kind) + ')</span></dt><dd>' + escapeHtml(x.description) + '</dd>').join('');
+    $('catalog').innerHTML = '<p>Timeframe ricavati dal M1: ' + tfs + '</p><dl class="cat">' + items + '</dl>';
+  }
+  function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  renderCatalog();
+
+  $('go').addEventListener('click', run);
+})();
+</script>
+</body>
+</html>

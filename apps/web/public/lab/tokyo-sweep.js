@@ -14,6 +14,11 @@
     zoneHigh: 0.75, zoneLow: 0.786,
     emaPeriods: [8, 18, 50, 200], // EMA di XAUKILLER (Lorenzo, 30 dic 2026): chiusura sopra (sotto) tutte e quattro
     maxPerDay: 1,
+    structureMinutes: 5,       // timeframe della struttura (sweep, choc, pivot): M5 di default
+    biasMinutes: 240,          // timeframe del bias (pivot 2+2): H4 di default
+    rlRole: 'TP',              // ruolo di RL: 'TP' (obiettivo) oppure 'Pivot' (segnale prima dell'entrata)
+    rlSignal: 'Rottura',       // segnale del pivot: 'Rottura', 'Rimbalzo' o 'Sweep' (bozza provvisoria, regole del file)
+    tolPips: 2,                // tolleranza dei segnali pivot in pip (default del file delle regole)
     minR: 3,                   // R minimo per aprire, confermato da Lorenzo (30 dic 2026): R >= 3 apre (0 = nessun filtro); R = distanza entrata-RL / distanza entrata-stop
     costPips: 0,               // spread e costi per operazione: parametro da definire (0 = lordo)
     requireBias: true,         // long solo con bias H4 rialzista, short solo con ribassista
@@ -51,8 +56,8 @@
   // Scansione causale. m1: barre M1 chiuse (t, o, h, l, c, closeAt). Restituisce i segnali per direzione.
   function scan(m1, opts) {
     const p = Object.assign({}, DEFAULTS, opts || {});
-    const m5 = I.aggregate(m1, 5);
-    const h4 = I.aggregate(m1, 240);
+    const m5 = I.aggregate(m1, p.structureMinutes); // nome storico: è il timeframe di struttura scelto
+    const h4 = I.aggregate(m1, p.biasMinutes);      // nome storico: è il timeframe di bias scelto
     const closes = m1.map(b => b.c);
     const emas = p.emaPeriods.map(n => C.ema(closes, n));
     const boxLevels = levelsOf(m1, p.boxSession);
@@ -117,22 +122,29 @@
       }
       // Chiusura forzata: un setup non entra dopo l'ora di chiusura del giorno in cui è nato.
       if (setup.forcedAt !== null && at >= setup.forcedAt) { stats.expired = (stats.expired || 0) + 1; setup = null; continue; }
-      if (setup.touched) {
+      const isPivot = p.rlRole === 'Pivot';
+      // RL: 'beforeBox' = ultima sessione di riferimento finita prima dell'inizio della box (es. Tokyo del giorno prima);
+      // 'lastCompleted' = ultima occorrenza completata prima dell'entrata, come nel Pine.
+      const refNow = p.refMode === 'lastCompleted' ? referenceFor(refLevels, at) : lastBefore(refLevels, setup.box.startAt);
+      // Con ruolo Pivot, il segnale di RL deve avvenire mentre il setup è in zona, prima dell'entrata (stadio 3).
+      if (setup.touched && isPivot && !setup.pivotOk && i > 0 && rlPivotSignal(p.rlSignal, setup.dir, refNow, bar, m1[i - 1], p.tolPips * PIP)) {
+        setup.pivotOk = true; stats.pivotOk = (stats.pivotOk || 0) + 1;
+      }
+      if (setup.touched && (!isPivot || setup.pivotOk)) {
         const emaOk = emas.every(e => (setup.dir === 'long' ? closes[i] > e[i] : closes[i] < e[i]));
         if (emaOk) {
           stats.emaOk++;
-          // RL: 'beforeBox' = ultima sessione di riferimento finita prima dell'inizio della box (es. Tokyo del giorno prima);
-          // 'lastCompleted' = ultima occorrenza completata prima dell'entrata, come nel Pine.
-          const ref = p.refMode === 'lastCompleted' ? referenceFor(refLevels, at) : lastBefore(refLevels, setup.box.startAt);
-          const target = ref ? (setup.dir === 'long' ? ref.high : ref.low) : null;
+          const ref = refNow;
+          // Con ruolo Pivot non c'è un TP: l'uscita è lo stop oppure la chiusura forzata.
+          const target = isPivot ? null : (ref ? (setup.dir === 'long' ? ref.high : ref.low) : null);
           const entry = closes[i];
-          const rightSide = target === null || (setup.dir === 'long' ? target > entry : target < entry);
+          const rightSide = isPivot || target === null || (setup.dir === 'long' ? target > entry : target < entry);
           if (!rightSide) stats.rejectedRL++;
           // R minimo per aprire: distanza entrata-target divisa per distanza entrata-stop. Senza target non si può misurare.
           const stopPrice = setup.sweep.dir === 'long' ? setup.sweep.low : setup.sweep.high;
           const riskDist = Math.abs(entry - stopPrice);
           const rr = target !== null && riskDist > 0 ? Math.abs(target - entry) / riskDist : null;
-          const meetsMinR = !(p.minR > 0) || (rr !== null && rr >= p.minR);
+          const meetsMinR = isPivot || !(p.minR > 0) || (rr !== null && rr >= p.minR);
           if (rightSide && !meetsMinR) stats.rejectedMinR = (stats.rejectedMinR || 0) + 1;
           if (rightSide && meetsMinR) {
             signals.push({ t: at, dir: setup.dir, entry: entry, stop: stopPrice, rr: rr,
@@ -146,6 +158,23 @@
     }
     signals.stats = stats;
     return signals;
+  }
+
+  // Segnali di RL come pivot (bozza da strategia-2-tokyo-sweep-regole.md, da confermare con Lorenzo).
+  // ref: { high, low } della sessione di riferimento. bar e prev: ultima barra M1 chiusa e la precedente. tol: tolleranza in prezzo.
+  function rlPivotSignal(kind, dir, ref, bar, prev, tol) {
+    if (!ref || !bar || !prev) return false;
+    const hi = ref.high, lo = ref.low;
+    if (dir === 'long') {
+      if (kind === 'Rottura') return bar.c > hi && prev.c < hi;
+      if (kind === 'Rimbalzo') return bar.l <= lo + tol && bar.c > lo;
+      if (kind === 'Sweep') return bar.l < lo - tol && bar.c > lo;
+    } else {
+      if (kind === 'Rottura') return bar.c < lo && prev.c > lo;
+      if (kind === 'Rimbalzo') return bar.h >= hi - tol && bar.c < hi;
+      if (kind === 'Sweep') return bar.h > hi + tol && bar.c < hi;
+    }
+    return false;
   }
 
   // Minuti del giorno in un fuso, per un istante. Usata per la finestra di ricerca e la chiusura forzata.
@@ -248,10 +277,15 @@
       // primo indice con closeAt > sg.t (barra successiva all'entrata)
       let lo = 0, hi = m1.length;
       while (lo < hi) { const mid = (lo + hi) >> 1; if (m1[mid].closeAt <= sg.t) lo = mid + 1; else hi = mid; }
-      let exit = null, reason = null, exitAt = null;
+      let exit = null, reason = null, exitAt = null, lastInside = null;
       for (let i = lo; i < m1.length; i++) {
         const b = m1[i];
-        if (sg.forcedCloseAt !== null && b.closeAt > sg.forcedCloseAt) break;
+        if (sg.forcedCloseAt !== null && b.closeAt > sg.forcedCloseAt) {
+          // Chiusura forzata senza barra esatta (buco nei dati): si esce all'ultima barra prima dell'ora.
+          if (lastInside) { exit = lastInside.c; reason = 'chiusura'; exitAt = sg.forcedCloseAt; }
+          break;
+        }
+        lastInside = b;
         const hitStop = dir > 0 ? b.l <= sg.stop : b.h >= sg.stop;
         const hitTgt = sg.target !== null && (dir > 0 ? b.h >= sg.target : b.l <= sg.target);
         if (hitStop) {
@@ -266,6 +300,7 @@
           exit = b.c; reason = 'chiusura'; exitAt = b.closeAt; break;
         }
       }
+      if (exit === null && lastInside === null) { exit = sg.entry; reason = 'nessun dato'; exitAt = sg.t; }
       if (exit === null) {
         // dati finiti prima dell'uscita: chiusura all'ultima barra disponibile
         const last = m1[m1.length - 1];
@@ -298,7 +333,7 @@
       profitFactor: loss > 0 ? win / loss : null, maxDrawdownR: maxDD, byReason: byReason };
   }
 
-  const api = { DEFAULTS, REF_SESSIONS, scan, findSweep, lastBefore, nextForcedClose, localMinutes, simulate, summarize };
+  const api = { DEFAULTS, REF_SESSIONS, rlPivotSignal, scan, findSweep, lastBefore, nextForcedClose, localMinutes, simulate, summarize };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.TradeXTokyoSweep = api;
 })();
