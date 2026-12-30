@@ -119,3 +119,11 @@ test('Esiti: target, stop e chiusura forzata con costi sottratti', () => {
 test('R minimo: di default è 3', () => {
   assert.equal(ts.DEFAULTS.minR, 3);
 });
+
+test('Sessione RL selezionabile: New York di default, Londra e Tokyo come nel Pine', () => {
+  assert.equal(ts.DEFAULTS.refSessionName, 'New York');
+  assert.deepEqual(Object.keys(ts.REF_SESSIONS).sort(), ['Londra', 'New York', 'Tokyo']);
+  assert.equal(ts.REF_SESSIONS['Londra'].zone, 'Europe/London');
+  assert.equal(ts.REF_SESSIONS['Tokyo'].start, '08:00');
+  assert.equal(ts.REF_SESSIONS['Tokyo'].zone, 9);
+});

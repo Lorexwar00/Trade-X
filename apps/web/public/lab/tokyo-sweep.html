@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trade-X · Tokyo sweep · backtest locale</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; color: #1d1d1f; }
+  .row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  label { display: flex; gap: 6px; align-items: center; }
+  input[type=number] { width: 70px; }
+  table { border-collapse: collapse; margin-top: 8px; }
+  th, td { border-bottom: 1px solid #e5e5e5; padding: 4px 8px; text-align: right; font-variant-numeric: tabular-nums; }
+  th { background: #f5f5f7; }
+  td.l, th.l { text-align: left; }
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 8px; margin: 10px 0; }
+  .stat { border: 1px solid #ddd; border-radius: 6px; padding: 8px 10px; }
+  .stat b { display: block; font-size: 18px; }
+  .neg { color: #a33; } .pos { color: #2a7a3a; }
+  #msg { color: #a33; min-height: 1.2em; }
+  .note { color: #666; font-size: 13px; }
+</style>
+</head>
+<body>
+<h3>Tokyo sweep · backtest locale</h3>
+<p class="note">Il file M1 resta nel browser: non viene inviato né salvato. Formato: CSV o CSV compresso .gz (time_utc,open,high,low,close,volume).</p>
+<div class="row">
+  <input type="file" id="file" accept=".csv,.gz,.txt">
+</div>
+<div class="row">
+  <label>Sessione RL
+    <select id="ref">
+      <option value="New York" selected>New York</option>
+      <option value="Londra">Londra</option>
+      <option value="Tokyo">Tokyo</option>
+    </select>
+  </label>
+  <label>R minimo per aprire <input type="number" id="minR" value="3" min="0" step="0.5"></label>
+  <label>Costi per operazione (pip) <input type="number" id="cost" value="0" min="0" step="0.1"></label>
+  <button id="go" disabled>Esegui backtest</button>
+</div>
+<div id="msg"></div>
+<div id="out"></div>
+
+<script src="cascade.js"></script>
+<script src="intraday.js"></script>
+<script src="tokyo-sweep.js"></script>
+<script>
+(function () {
+  'use strict';
+  const I = window.TradeXIntraday, T = window.TradeXTokyoSweep;
+  let m1 = null;
+  const $ = (id) => document.getElementById(id);
+  const msg = (t) => { $('msg').textContent = t || ''; };
+  const fmt = (x, d) => (x === null || x === undefined || Number.isNaN(x)) ? '—' : Number(x).toFixed(d);
+  const cls = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
+
+  async function readText(file) {
+    if (file.name.endsWith('.gz')) {
+      const ds = new DecompressionStream('gzip');
+      return new Response(file.stream().pipeThrough(ds)).text();
+    }
+    return file.text();
+  }
+
+  $('file').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    $('go').disabled = true;
+    msg('Lettura in corso…');
+    try {
+      m1 = I.parseM1(await readText(f));
+      msg('File letto: ' + m1.length.toLocaleString('it-IT') + ' barre M1.');
+      $('go').disabled = false;
+    } catch (err) { msg(String(err.message || err)); }
+  });
+
+  function run() {
+    if (!m1) { msg('Scegli prima un file.'); return; }
+    msg('Calcolo in corso…');
+    setTimeout(() => {
+      try {
+        const opts = {
+          refSessionName: $('ref').value,
+          minR: Number($('minR').value) || 0
+        };
+        const costPips = Number($('cost').value) || 0;
+        const signals = T.scan(m1, opts);
+        const trades = T.simulate(signals, m1, { costPips: costPips });
+        const s = T.summarize(trades);
+        render(s, trades, signals.stats, opts, costPips);
+        msg('Fatto: ' + trades.length + ' operazioni.');
+      } catch (err) { msg(String(err.message || err)); }
+    }, 10);
+  }
+
+  function render(s, trades, st, opts, costPips) {
+    const reasons = Object.keys(s.byReason).map((k) => k + ' ' + s.byReason[k]).join(' · ') || '—';
+    const stat = (label, value, c) => '<div class="stat">' + label + '<b class="' + (c || '') + '">' + value + '</b></div>';
+    const html = [
+      '<div class="note">RL da ' + opts.refSessionName + ' · R minimo ' + opts.minR + ' · costi ' + costPips + ' pip · '
+        + 'setup scartati per R basso: ' + (st.rejectedMinR || 0) + ' · scartati per RL dalla parte sbagliata: ' + (st.rejectedRL || 0) + '</div>',
+      '<div class="stats">',
+      stat('Operazioni', s.trades),
+      stat('Vincenti / perdenti', s.wins + ' / ' + s.losses),
+      stat('Win rate', fmt(s.winRate * 100, 1) + '%'),
+      stat('R totale', fmt(s.totalR, 2), cls(s.totalR)),
+      stat('R medio', fmt(s.avgR, 3), cls(s.avgR)),
+      stat('Profit factor', fmt(s.profitFactor, 2)),
+      stat('Drawdown massimo', fmt(s.maxDrawdownR, 2) + ' R', 'neg'),
+      stat('Uscite', reasons),
+      '</div>'
+    ];
+    if (trades.length) {
+      const rows = trades.slice().sort((a, b) => a.t - b.t).map((tr) =>
+        '<tr><td class="l">' + new Date(tr.t).toISOString().replace('T', ' ').slice(0, 16) + '</td>'
+        + '<td class="l">' + (tr.dir === 'long' ? 'long' : 'short') + '</td>'
+        + '<td>' + fmt(tr.entry, 5) + '</td><td>' + fmt(tr.stop, 5) + '</td><td>' + fmt(tr.target, 5) + '</td>'
+        + '<td>' + fmt(tr.riskPips, 1) + '</td><td>' + fmt(tr.exit, 5) + '</td>'
+        + '<td class="l">' + tr.reason + '</td><td class="' + cls(tr.netR) + '">' + fmt(tr.netR, 2) + '</td></tr>').join('');
+      html.push('<table><tr><th class="l">Entrata (UTC)</th><th class="l">Lato</th><th>Entrata</th><th>Stop</th><th>Target RL</th>'
+        + '<th>Rischio pip</th><th>Uscita</th><th class="l">Motivo</th><th>R netto</th></tr>' + rows + '</table>');
+    }
+    $('out').innerHTML = html.join('');
+  }
+
+  $('go').addEventListener('click', run);
+})();
+</script>
+</body>
+</html>

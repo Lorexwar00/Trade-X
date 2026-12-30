@@ -18,9 +18,17 @@
     costPips: 0,               // spread e costi per operazione: parametro da definire (0 = lordo)
     requireBias: true,         // long solo con bias H4 rialzista, short solo con ribassista
     boxSession: { name: 'Tokyo', start: '23:00', end: '05:00', zone: 0 },              // fissa in UTC, nessuna ora legale
-    refSession: { name: 'New York', start: '09:30', end: '16:00', zone: 'America/New_York' }, // ora legale USA gestita
+    refSessionName: 'New York', // sessione da cui viene l'RL: New York, Londra o Tokyo (come nel Pine)
+    refSession: null,           // opzionale: definizione personalizzata {name,start,end,zone}; se null si usa refSessionName
     searchWindow: { zone: 'Europe/Rome', start: '09:00', end: '16:00' },             // ricerca dei setup, ora di Roma
     forcedClose: { zone: 'Europe/Rome', at: '22:00' }                                 // chiusura forzata, ora di Roma
+  };
+
+  // Sessioni selezionabili come riferimento RL. Orari e fusi come nell'indicatore Pine (sessioni-rl-indicatore.pine).
+  const REF_SESSIONS = {
+    'New York': { name: 'New York', start: '09:30', end: '16:00', zone: 'America/New_York' },
+    'Londra':   { name: 'Londra',   start: '08:00', end: '16:30', zone: 'Europe/London' },
+    'Tokyo':    { name: 'Tokyo',    start: '08:00', end: '14:00', zone: 9 }   // Giappone: fuso fisso +9, senza ora legale
   };
 
   // Livelli di sessione per giorno, ordinati per fine sessione.
@@ -47,7 +55,8 @@
     const closes = m1.map(b => b.c);
     const emas = p.emaPeriods.map(n => C.ema(closes, n));
     const boxLevels = levelsOf(m1, p.boxSession);
-    const refLevels = levelsOf(m1, p.refSession);
+    const refDef = p.refSession || REF_SESSIONS[p.refSessionName] || REF_SESSIONS['New York'];
+    const refLevels = levelsOf(m1, refDef);
     const signals = [];
     const stats = { setups: 0, choc1: 0, choc2: 0, zone: 0, touched: 0, invalidated: 0, emaOk: 0, rejectedRL: 0 };
 
@@ -286,7 +295,7 @@
       profitFactor: loss > 0 ? win / loss : null, maxDrawdownR: maxDD, byReason: byReason };
   }
 
-  const api = { DEFAULTS, scan, findSweep, lastBefore, nextForcedClose, localMinutes, simulate, summarize };
+  const api = { DEFAULTS, REF_SESSIONS, scan, findSweep, lastBefore, nextForcedClose, localMinutes, simulate, summarize };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.TradeXTokyoSweep = api;
 })();
