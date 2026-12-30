@@ -159,7 +159,657 @@
       "availability": "synthetic_or_caller_owned_multistream_closed_bars_and_quotes",
       "advanced_catalog": {
         "metrics": {
+          "hh": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "flag",
+            "formula": "new confirmed high > previous confirmed high; strict N/N pivots, latest confirmed in 6N+4 bars ending before event",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high",
+              "close"
+            ],
+            "period_min": 1,
+            "period_max": 20,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "hh",
+              "period": 1
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "event",
+              "threshold": [
+                "eq",
+                "gt",
+                "ge",
+                "lt",
+                "le"
+              ],
+              "values": {
+                "eq": [
+                  0,
+                  1
+                ],
+                "gt": [
+                  0
+                ],
+                "ge": [
+                  1
+                ],
+                "lt": [
+                  1
+                ],
+                "le": [
+                  0
+                ]
+              },
+              "series": [],
+              "previous_event": []
+            }
+          },
+          "lh": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "flag",
+            "formula": "new confirmed high < previous confirmed high; strict N/N pivots, latest confirmed in 6N+4 bars ending before event",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high",
+              "close"
+            ],
+            "period_min": 1,
+            "period_max": 20,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "lh",
+              "period": 1
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "event",
+              "threshold": [
+                "eq",
+                "gt",
+                "ge",
+                "lt",
+                "le"
+              ],
+              "values": {
+                "eq": [
+                  0,
+                  1
+                ],
+                "gt": [
+                  0
+                ],
+                "ge": [
+                  1
+                ],
+                "lt": [
+                  1
+                ],
+                "le": [
+                  0
+                ]
+              },
+              "series": [],
+              "previous_event": []
+            }
+          },
+          "hl": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "flag",
+            "formula": "new confirmed low > previous confirmed low; strict N/N pivots, latest confirmed in 6N+4 bars ending before event",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "low",
+              "close"
+            ],
+            "period_min": 1,
+            "period_max": 20,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "hl",
+              "period": 1
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "event",
+              "threshold": [
+                "eq",
+                "gt",
+                "ge",
+                "lt",
+                "le"
+              ],
+              "values": {
+                "eq": [
+                  0,
+                  1
+                ],
+                "gt": [
+                  0
+                ],
+                "ge": [
+                  1
+                ],
+                "lt": [
+                  1
+                ],
+                "le": [
+                  0
+                ]
+              },
+              "series": [],
+              "previous_event": []
+            }
+          },
+          "ll": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "flag",
+            "formula": "new confirmed low < previous confirmed low; strict N/N pivots, latest confirmed in 6N+4 bars ending before event",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "low",
+              "close"
+            ],
+            "period_min": 1,
+            "period_max": 20,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "ll",
+              "period": 1
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "event",
+              "threshold": [
+                "eq",
+                "gt",
+                "ge",
+                "lt",
+                "le"
+              ],
+              "values": {
+                "eq": [
+                  0,
+                  1
+                ],
+                "gt": [
+                  0
+                ],
+                "ge": [
+                  1
+                ],
+                "lt": [
+                  1
+                ],
+                "le": [
+                  0
+                ]
+              },
+              "series": [],
+              "previous_event": []
+            }
+          },
+          "bos_up": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "flag",
+            "formula": "prior close <= high and close > high; strict N/N pivots, latest confirmed in 6N+4 bars ending before event",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high",
+              "close"
+            ],
+            "period_min": 1,
+            "period_max": 20,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "bos_up",
+              "period": 1
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "event",
+              "threshold": [
+                "eq",
+                "gt",
+                "ge",
+                "lt",
+                "le"
+              ],
+              "values": {
+                "eq": [
+                  0,
+                  1
+                ],
+                "gt": [
+                  0
+                ],
+                "ge": [
+                  1
+                ],
+                "lt": [
+                  1
+                ],
+                "le": [
+                  0
+                ]
+              },
+              "series": [],
+              "previous_event": []
+            }
+          },
+          "bos_down": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "flag",
+            "formula": "prior close >= low and close < low; strict N/N pivots, latest confirmed in 6N+4 bars ending before event",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "low",
+              "close"
+            ],
+            "period_min": 1,
+            "period_max": 20,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "bos_down",
+              "period": 1
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "event",
+              "threshold": [
+                "eq",
+                "gt",
+                "ge",
+                "lt",
+                "le"
+              ],
+              "values": {
+                "eq": [
+                  0,
+                  1
+                ],
+                "gt": [
+                  0
+                ],
+                "ge": [
+                  1
+                ],
+                "lt": [
+                  1
+                ],
+                "le": [
+                  0
+                ]
+              },
+              "series": [],
+              "previous_event": []
+            }
+          },
+          "sweep_high": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "flag",
+            "formula": "prior close <= level, high > level and close < level; strict N/N pivots, latest confirmed in 6N+4 bars ending before event",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high",
+              "close"
+            ],
+            "period_min": 1,
+            "period_max": 20,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "sweep_high",
+              "period": 1
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "event",
+              "threshold": [
+                "eq",
+                "gt",
+                "ge",
+                "lt",
+                "le"
+              ],
+              "values": {
+                "eq": [
+                  0,
+                  1
+                ],
+                "gt": [
+                  0
+                ],
+                "ge": [
+                  1
+                ],
+                "lt": [
+                  1
+                ],
+                "le": [
+                  0
+                ]
+              },
+              "series": [],
+              "previous_event": []
+            }
+          },
+          "sweep_low": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "flag",
+            "formula": "prior close >= level, low < level and close > level; strict N/N pivots, latest confirmed in 6N+4 bars ending before event",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "low",
+              "close"
+            ],
+            "period_min": 1,
+            "period_max": 20,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "sweep_low",
+              "period": 1
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "event",
+              "threshold": [
+                "eq",
+                "gt",
+                "ge",
+                "lt",
+                "le"
+              ],
+              "values": {
+                "eq": [
+                  0,
+                  1
+                ],
+                "gt": [
+                  0
+                ],
+                "ge": [
+                  1
+                ],
+                "lt": [
+                  1
+                ],
+                "le": [
+                  0
+                ]
+              },
+              "series": [],
+              "previous_event": []
+            }
+          },
+          "confirmed_swing_high": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "flag",
+            "formula": "1 iff high N bars ago strictly above N highs on both sides, known at right edge",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high"
+            ],
+            "period_min": 1,
+            "period_max": 50,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "confirmed_swing_high",
+              "period": 1
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "event",
+              "threshold": [
+                "eq",
+                "gt",
+                "ge",
+                "lt",
+                "le"
+              ],
+              "values": {
+                "eq": [
+                  0,
+                  1
+                ],
+                "gt": [
+                  0
+                ],
+                "ge": [
+                  1
+                ],
+                "lt": [
+                  1
+                ],
+                "le": [
+                  0
+                ]
+              },
+              "series": [],
+              "previous_event": []
+            }
+          },
+          "rma": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "price",
+            "formula": "Wilder smoothing of closes, SMA seed N, alpha=1/N",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "close"
+            ],
+            "period_min": 2,
+            "period_max": 200,
+            "recursive": true,
+            "parameters": [],
+            "defaults": {
+              "metric": "rma",
+              "period": 20
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "level",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
+          },
+          "high": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "price",
+            "formula": "High of the closed bar",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "high"
+            ],
+            "period_min": 1,
+            "period_max": 1,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "high",
+              "period": 1
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "level",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
+          },
+          "low": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "price",
+            "formula": "Low of the closed bar",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "low"
+            ],
+            "period_min": 1,
+            "period_max": 1,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "low",
+              "period": 1
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "level",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
+          },
+          "confirmed_swing_low": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
+            "unit": "flag",
+            "formula": "1 iff low N bars ago strictly below all N lows on either side, available at right edge",
+            "formula_version": "advanced-indicators-v1",
+            "input_fields": [
+              "low"
+            ],
+            "period_min": 1,
+            "period_max": 50,
+            "recursive": false,
+            "parameters": [],
+            "defaults": {
+              "metric": "confirmed_swing_low",
+              "period": 20
+            },
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "event",
+              "threshold": [
+                "eq",
+                "gt",
+                "ge",
+                "lt",
+                "le"
+              ],
+              "values": {
+                "eq": [
+                  0,
+                  1
+                ],
+                "gt": [
+                  0
+                ],
+                "ge": [
+                  1
+                ],
+                "lt": [
+                  1
+                ],
+                "le": [
+                  0
+                ]
+              },
+              "series": [],
+              "previous_event": []
+            }
+          },
           "close": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
             "unit": "price",
             "formula": "Last closed bar close",
             "formula_version": "advanced-indicators-v1",
@@ -174,9 +824,42 @@
               "metric": "close",
               "period": 1
             },
-            "available_without_feed": true
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "level",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
           },
           "sma": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
             "unit": "price",
             "formula": "Arithmetic mean of last N closes",
             "formula_version": "advanced-indicators-v1",
@@ -191,9 +874,42 @@
               "metric": "sma",
               "period": 20
             },
-            "available_without_feed": true
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "level",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
           },
           "ema": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
             "unit": "price",
             "formula": "SMA seed N; alpha=2/(N+1)",
             "formula_version": "advanced-indicators-v1",
@@ -208,9 +924,42 @@
               "metric": "ema",
               "period": 20
             },
-            "available_without_feed": true
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "level",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
           },
           "close_vs_ema_pct": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "percent",
             "formula": "100*(close/EMA(N)-1)",
             "formula_version": "advanced-indicators-v1",
@@ -228,6 +977,8 @@
             "available_without_feed": true
           },
           "wma": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "price",
             "formula": "Linear weights 1..N oldest to newest",
             "formula_version": "advanced-indicators-v1",
@@ -245,6 +996,8 @@
             "available_without_feed": true
           },
           "rsi_wilder": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
             "unit": "oscillator_points",
             "formula": "Wilder gain/loss seed; flat=50",
             "formula_version": "advanced-indicators-v1",
@@ -259,9 +1012,42 @@
               "metric": "rsi_wilder",
               "period": 20
             },
-            "available_without_feed": true
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "oscillator",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
           },
           "roc_pct": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "percent",
             "formula": "100*(close/close[N previous]-1)",
             "formula_version": "advanced-indicators-v1",
@@ -279,6 +1065,8 @@
             "available_without_feed": true
           },
           "macd_line": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
             "unit": "price",
             "formula": "EMA(fast)-EMA(slow), each SMA seeded",
             "formula_version": "advanced-indicators-v1",
@@ -286,7 +1074,7 @@
               "close"
             ],
             "period_min": 2,
-            "period_max": 200,
+            "period_max": 199,
             "recursive": true,
             "parameters": [
               "slow_period"
@@ -296,9 +1084,42 @@
               "period": 12,
               "slow_period": 26
             },
-            "available_without_feed": true
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "macd",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
           },
           "macd_signal": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
             "unit": "price",
             "formula": "EMA(signal) of MACD line",
             "formula_version": "advanced-indicators-v1",
@@ -306,7 +1127,7 @@
               "close"
             ],
             "period_min": 2,
-            "period_max": 200,
+            "period_max": 199,
             "recursive": true,
             "parameters": [
               "slow_period",
@@ -318,9 +1139,42 @@
               "slow_period": 26,
               "signal_period": 9
             },
-            "available_without_feed": true
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "macd",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
           },
           "macd_histogram": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
             "unit": "price",
             "formula": "MACD line less its signal EMA",
             "formula_version": "advanced-indicators-v1",
@@ -328,7 +1182,7 @@
               "close"
             ],
             "period_min": 2,
-            "period_max": 200,
+            "period_max": 199,
             "recursive": true,
             "parameters": [
               "slow_period",
@@ -340,9 +1194,42 @@
               "slow_period": 26,
               "signal_period": 9
             },
-            "available_without_feed": true
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "macd",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
           },
           "adx_wilder": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "oscillator_points",
             "formula": "Wilder directional movements/TR then DX SMA seed and Wilder smoothing",
             "formula_version": "advanced-indicators-v1",
@@ -362,6 +1249,8 @@
             "available_without_feed": true
           },
           "stochastic_k": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "oscillator_points",
             "formula": "100*(close-min low)/(max high-min low) last N; flat unavailable",
             "formula_version": "advanced-indicators-v1",
@@ -381,6 +1270,8 @@
             "available_without_feed": true
           },
           "atr": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
             "unit": "price",
             "formula": "Wilder mean of true range (prior close required)",
             "formula_version": "advanced-indicators-v1",
@@ -397,9 +1288,42 @@
               "metric": "atr",
               "period": 20
             },
-            "available_without_feed": true
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "range",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
           },
           "atr_pct": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "percent",
             "formula": "100*ATR/current close",
             "formula_version": "advanced-indicators-v1",
@@ -419,6 +1343,8 @@
             "available_without_feed": true
           },
           "bollinger_upper": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "price",
             "formula": "SMA + multiplier * population standard deviation",
             "formula_version": "advanced-indicators-v1",
@@ -439,6 +1365,8 @@
             "available_without_feed": true
           },
           "bollinger_lower": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "price",
             "formula": "SMA - multiplier * population standard deviation",
             "formula_version": "advanced-indicators-v1",
@@ -459,6 +1387,8 @@
             "available_without_feed": true
           },
           "donchian_prior_high": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
             "unit": "price",
             "formula": "Highest high of N previous closed bars, excludes current",
             "formula_version": "advanced-indicators-v1",
@@ -473,9 +1403,42 @@
               "metric": "donchian_prior_high",
               "period": 20
             },
-            "available_without_feed": true
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "level",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
           },
           "donchian_prior_low": {
+            "workflow_v1": true,
+            "validity": "closed_at_cutoff_full_history",
             "unit": "price",
             "formula": "Lowest low of N previous closed bars, excludes current",
             "formula_version": "advanced-indicators-v1",
@@ -490,9 +1453,42 @@
               "metric": "donchian_prior_low",
               "period": 20
             },
-            "available_without_feed": true
+            "available_without_feed": true,
+            "workflow_policy": {
+              "family": "level",
+              "threshold": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "between",
+                "cross_up",
+                "cross_down",
+                "delta_gt",
+                "delta_lt"
+              ],
+              "series": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq",
+                "cross_up",
+                "cross_down"
+              ],
+              "previous_event": [
+                "gt",
+                "ge",
+                "lt",
+                "le",
+                "eq"
+              ]
+            }
           },
           "close_vs_prior_max_close_pct": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "percent",
             "formula": "100*(close/max prior N closes-1), not high",
             "formula_version": "advanced-indicators-v1",
@@ -510,6 +1506,8 @@
             "available_without_feed": true
           },
           "volume": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "volume",
             "formula": "Last closed bar volume, no substitution for missing",
             "formula_version": "advanced-indicators-v1",
@@ -527,6 +1525,8 @@
             "available_without_feed": true
           },
           "relative_volume": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "ratio",
             "formula": "Current volume / SMA of N previous volumes; zero denominator unavailable",
             "formula_version": "advanced-indicators-v1",
@@ -544,6 +1544,8 @@
             "available_without_feed": true
           },
           "session_bar_vwap_proxy": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "price",
             "formula": "Session anchored typical-price (H+L+C)/3 weighted by bar volumes; proxy, not trade VWAP",
             "formula_version": "advanced-indicators-v1",
@@ -564,6 +1566,8 @@
             "available_without_feed": true
           },
           "parkinson_volatility_pct": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "percent",
             "formula": "100*sqrt(mean ln(H/L)^2/(4 ln 2)); not annualized",
             "formula_version": "advanced-indicators-v1",
@@ -582,6 +1586,8 @@
             "available_without_feed": true
           },
           "theil_sen_time_slope": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "price_per_second",
             "formula": "Median pairwise time slope of N contiguous closes",
             "formula_version": "advanced-indicators-v1",
@@ -599,6 +1605,8 @@
             "available_without_feed": true
           },
           "l1_size_imbalance": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "ratio",
             "formula": "(bid size-ask size)/(bid size+ask size); requires uncrossed two-sided quote with both sizes>0",
             "formula_version": "advanced-indicators-v1",
@@ -622,6 +1630,8 @@
             "available_without_feed": false
           },
           "l2_depth_imbalance": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "ratio",
             "formula": "(sum bid quantity - sum ask quantity)/(sum both) at first N complete declared L2 levels per side; matching same-event BBO and max age required",
             "formula_version": "advanced-indicators-v1",
@@ -648,6 +1658,8 @@
             "available_without_feed": false
           },
           "trade_poc_price": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "price",
             "formula": "Price with greatest declared transaction quantity at exact tick; ties choose lower price; last N complete closed intervals",
             "formula_version": "advanced-indicators-v1",
@@ -668,6 +1680,8 @@
             "available_without_feed": false
           },
           "trade_vwap_price": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "price",
             "formula": "Sum trade price × quantity / quantity, last N declared complete closed intervals; no bar proxy",
             "formula_version": "advanced-indicators-v1",
@@ -687,6 +1701,8 @@
             "available_without_feed": false
           },
           "roll_trade_spread": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "price",
             "formula": "Roll spread estimate from ordered trade prices over N closed intervals; negative covariance only",
             "formula_version": "advanced-indicators-v1",
@@ -705,6 +1721,8 @@
             "available_without_feed": false
           },
           "theil_sen_benchmark_beta": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "ratio",
             "formula": "Theil–Sen slope of N prior paired close returns, excludes current return; same exact closed grid",
             "formula_version": "advanced-indicators-v1",
@@ -726,6 +1744,8 @@
             "available_without_feed": false
           },
           "benchmark_residual_zscore": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "ratio",
             "formula": "Current paired return residual z-score against N prior residuals, fit only prior returns",
             "formula_version": "advanced-indicators-v1",
@@ -747,6 +1767,8 @@
             "available_without_feed": false
           },
           "quote_spread_bps": {
+            "workflow_v1": false,
+            "validity": null,
             "unit": "bps",
             "formula": "10000*(ask-bid)/mid; uncrossed two-sided quote, no inferred sizes",
             "formula_version": "advanced-indicators-v1",
@@ -818,7 +1840,8 @@
         "daily_policy": "session_day: one bar per declared trading_day from first open through last close; latest completed declared day during active session only; no fallback if unavailable. fixed 86400 means actual 24-hour bar",
         "modes": [
           "same_close",
-          "then"
+          "then",
+          "workflow_v1"
         ],
         "operators": [
           "gt",
@@ -847,7 +1870,8 @@
         ],
         "stage_kinds": [
           "positive",
-          "not_within"
+          "not_within",
+          "long_retest"
         ],
         "max_streams": 8,
         "max_stages": 6,
@@ -1176,6 +2200,245 @@
                   "repeat": 1,
                   "window_bars": 4,
                   "kind": "positive",
+                  "max_elapsed_minutes": null
+                }
+              ],
+              "reset": null
+            }
+          },
+          {
+            "id": "workflow-zone",
+            "label": "F2 · bias 4h → swing 1h → breakout 15m → tre SMA e rimbalzo 5m",
+            "pipeline": {
+              "schema": "filter-pipeline-v2",
+              "primary": "fast",
+              "streams": [
+                {
+                  "id": "asset",
+                  "symbol": "DEMO",
+                  "mic": "SYNTHETIC",
+                  "feed": "caller",
+                  "currency": "USD",
+                  "interval_seconds": 900,
+                  "bar_mode": "fixed"
+                },
+                {
+                  "id": "hour",
+                  "symbol": "DEMO",
+                  "mic": "SYNTHETIC",
+                  "feed": "caller",
+                  "currency": "USD",
+                  "interval_seconds": 3600,
+                  "bar_mode": "fixed"
+                },
+                {
+                  "id": "bias",
+                  "symbol": "DEMO",
+                  "mic": "SYNTHETIC",
+                  "feed": "caller",
+                  "currency": "USD",
+                  "interval_seconds": 14400,
+                  "bar_mode": "fixed"
+                },
+                {
+                  "id": "fast",
+                  "symbol": "DEMO",
+                  "mic": "SYNTHETIC",
+                  "feed": "caller",
+                  "currency": "USD",
+                  "interval_seconds": 300,
+                  "bar_mode": "fixed"
+                }
+              ],
+              "mode": "workflow_v1",
+              "stages": [
+                {
+                  "group": {
+                    "mode": "all",
+                    "filters": [
+                      {
+                        "left": {
+                          "stream": "bias",
+                          "indicator": {
+                            "metric": "close",
+                            "period": 1
+                          }
+                        },
+                        "operator": "gt",
+                        "right": {
+                          "kind": "series",
+                          "ref": {
+                            "stream": "bias",
+                            "indicator": {
+                              "metric": "sma",
+                              "period": 2
+                            }
+                          }
+                        },
+                        "negate": false
+                      }
+                    ]
+                  },
+                  "transition": "start",
+                  "repeat": 1,
+                  "window_bars": 1,
+                  "kind": "positive",
+                  "max_elapsed_minutes": null
+                },
+                {
+                  "group": {
+                    "mode": "all",
+                    "filters": [
+                      {
+                        "left": {
+                          "stream": "hour",
+                          "indicator": {
+                            "metric": "confirmed_swing_low",
+                            "period": 1
+                          }
+                        },
+                        "operator": "eq",
+                        "right": {
+                          "kind": "threshold",
+                          "value": "1"
+                        },
+                        "negate": false
+                      }
+                    ]
+                  },
+                  "transition": "within",
+                  "repeat": 1,
+                  "window_bars": 3,
+                  "kind": "positive",
+                  "max_elapsed_minutes": null
+                },
+                {
+                  "group": {
+                    "mode": "all",
+                    "filters": [
+                      {
+                        "left": {
+                          "stream": "asset",
+                          "indicator": {
+                            "metric": "close",
+                            "period": 1
+                          }
+                        },
+                        "operator": "gt",
+                        "right": {
+                          "kind": "series",
+                          "ref": {
+                            "stream": "asset",
+                            "indicator": {
+                              "metric": "donchian_prior_high",
+                              "period": 2
+                            }
+                          }
+                        },
+                        "negate": false
+                      }
+                    ]
+                  },
+                  "transition": "within",
+                  "repeat": 1,
+                  "window_bars": 4,
+                  "kind": "positive",
+                  "max_elapsed_minutes": null
+                },
+                {
+                  "group": {
+                    "mode": "all",
+                    "filters": [
+                      {
+                        "left": {
+                          "stream": "fast",
+                          "indicator": {
+                            "metric": "sma",
+                            "period": 2
+                          }
+                        },
+                        "operator": "gt",
+                        "right": {
+                          "kind": "series",
+                          "ref": {
+                            "stream": "fast",
+                            "indicator": {
+                              "metric": "sma",
+                              "period": 3
+                            }
+                          }
+                        },
+                        "negate": false
+                      },
+                      {
+                        "left": {
+                          "stream": "fast",
+                          "indicator": {
+                            "metric": "sma",
+                            "period": 3
+                          }
+                        },
+                        "operator": "gt",
+                        "right": {
+                          "kind": "series",
+                          "ref": {
+                            "stream": "fast",
+                            "indicator": {
+                              "metric": "sma",
+                              "period": 5
+                            }
+                          }
+                        },
+                        "negate": false
+                      },
+                      {
+                        "left": {
+                          "stream": "fast",
+                          "indicator": {
+                            "metric": "low",
+                            "period": 1
+                          }
+                        },
+                        "operator": "le",
+                        "right": {
+                          "kind": "previous_event",
+                          "ref": {
+                            "stream": "asset",
+                            "indicator": {
+                              "metric": "high",
+                              "period": 1
+                            }
+                          }
+                        },
+                        "negate": false
+                      },
+                      {
+                        "left": {
+                          "stream": "fast",
+                          "indicator": {
+                            "metric": "close",
+                            "period": 1
+                          }
+                        },
+                        "operator": "gt",
+                        "right": {
+                          "kind": "previous_event",
+                          "ref": {
+                            "stream": "asset",
+                            "indicator": {
+                              "metric": "high",
+                              "period": 1
+                            }
+                          }
+                        },
+                        "negate": false
+                      }
+                    ]
+                  },
+                  "transition": "within",
+                  "repeat": 1,
+                  "window_bars": 6,
+                  "kind": "long_retest",
                   "max_elapsed_minutes": null
                 }
               ],

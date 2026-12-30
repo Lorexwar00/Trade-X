@@ -111,6 +111,22 @@ def _detailed_advanced_catalog() -> dict:
     first=stage([condition('hour','close_vs_ema_pct',50,'gt','0')]);second=stage([condition('asset','rsi_wilder',14,'between','30','70'),condition('asset','relative_volume',20,'ge','1')]);then=stage(second['group']['filters'],'within',1,4)
     doc['templates']=[{'id':'mtf-ema-rsi-volume','label':'EMA50 1h e RSI14/volume 15m allo stesso istante','pipeline':{'schema':doc['schema'],'primary':'asset','streams':streams,'mode':'same_close','stages':[first,second],'reset':None}},
         {'id':'then-ema-rsi-volume','label':'EMA50 1h, POI RSI/volume entro quattro barre 15m','pipeline':{'schema':doc['schema'],'primary':'asset','streams':streams,'mode':'then','stages':[first,then],'reset':None}}]
+    def compare(key,metric,n,op,target,m,source=None):
+        rule=condition(key,metric,n,op,'0')
+        rule['right']={'kind':'previous_event' if source else 'series',
+                       'ref':{'stream':source or key,'indicator':{'metric':target,'period':m}}}
+        return rule
+    stages=[
+        stage([compare('bias','close',1,'gt','sma',2)]),
+        stage([condition('hour','confirmed_swing_low',1,'eq','1')],'within',1,3),
+        stage([compare('asset','close',1,'gt','donchian_prior_high',2)],'within',1,4),
+        stage([compare('fast','sma',2,'gt','sma',3), compare('fast','sma',3,'gt','sma',5),
+               compare('fast','low',1,'le','high',1,'asset'),
+               compare('fast','close',1,'gt','high',1,'asset')],'within',1,6)]
+    stages[-1]['kind']='long_retest'
+    scopes=streams+[dict(streams[0],id=k,interval_seconds=t) for k,t in [('bias',14400),('fast',300)]]
+    doc['templates'].append({'id':'workflow-zone','label':'F2 · bias 4h → swing 1h → breakout 15m → tre SMA e rimbalzo 5m',
+        'pipeline':{'schema':doc['schema'],'primary':'fast','streams':scopes,'mode':'workflow_v1','stages':stages,'reset':None}})
     doc['available_test_modes']=['synthetic_signal_trace','caller_declared_retrospective_signal_trace'];doc['capital_backtest_available']=False;doc['capital_simulation_available']=True;doc['forward_available']=False
     return doc
 

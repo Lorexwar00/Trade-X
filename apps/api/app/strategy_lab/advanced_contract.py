@@ -15,6 +15,7 @@ from app.strategy_lab.trade_evidence import parse_tape,TRADE_METRICS,Tape,Trade,
 from app.strategy_lab.depth_evidence import parse_depth
 from app.strategy_lab.filter_pipeline import _shape,_parse_decimal,_decimal_text
 from app.strategy_lab.filter_pipeline_version import parse_simulation_json
+from app.strategy_lab.timestamp_input import parse_timestamp
 
 MAX_PREVIEW_BYTES=1_500_000
 
@@ -32,8 +33,7 @@ def canonical_parameters(parameters:Mapping[str,str])->dict[str,str]:
 
 
 def _timestamp(value:object)->datetime:
-    if type(value) is not str or len(value)>40:raise ValueError('bounded aware ISO timestamp required')
-    return _utc(datetime.fromisoformat(value.replace('Z','+00:00')))
+    return parse_timestamp(value)
 
 
 def _rows(value:object,limit:int):
@@ -95,7 +95,9 @@ def parse_preview_dataset(spec:AdvancedSpec,raw:object):
 def _obs(o):
     if o is None:return None
     r=o.reading
-    return {'stream':o.ref.stream,'metric':o.ref.indicator.metric,'cutoff':o.cutoff.isoformat(),'expected_end':None if o.expected_end is None else o.expected_end.isoformat(),'evidence_at':None if o.evidence_at is None else o.evidence_at.isoformat(),'available_at':None if o.available_at is None else o.available_at.isoformat(),'value':None if r.value is None else _decimal_text(r.value),'unit':r.unit,'samples':r.sample_count,'reason':r.reason,'warning':r.warning,'sensitivity':None if r.sensitivity is None else _decimal_text(r.sensitivity)}
+    anchors=[{'level':_decimal_text(x.level),'at':x.at.isoformat(),'confirmed':x.confirmed.isoformat(),
+              'available':x.available.isoformat()} for x in r.pivots]
+    return {**({'pivots':anchors} if anchors else {}),'stream':o.ref.stream,'metric':o.ref.indicator.metric,'cutoff':o.cutoff.isoformat(),'expected_end':None if o.expected_end is None else o.expected_end.isoformat(),'evidence_at':None if o.evidence_at is None else o.evidence_at.isoformat(),'available_at':None if o.available_at is None else o.available_at.isoformat(),'value':None if r.value is None else _decimal_text(r.value),'unit':r.unit,'samples':r.sample_count,'reason':r.reason,'warning':r.warning,'sensitivity':None if r.sensitivity is None else _decimal_text(r.sensitivity)}
 
 
 def _group(g,config):
@@ -115,19 +117,58 @@ def _payload(result:dict,spec:AdvancedSpec)->dict:
     out={k:v for k,v in result.items() if k!='decisions'}
     out['reset_configured']=spec.reset is not None
     out['decisions']=[{'cutoff':d.cutoff.isoformat(),'verdict':d.verdict.value,'stage_index':d.stage_index,'state':d.state,'reason':d.reason,'match_start':None if d.match_start is None else d.match_start.isoformat(),'previous_event':None if d.previous_event is None else d.previous_event.isoformat(),'streak':d.streak,'expiry_bar':d.expiry_bar,'groups':[_group(g,s.group) for g,s in zip(d.groups,spec.stages,strict=True)],'reset':_group(d.reset,spec.reset)} for d in result['decisions']]
-    if len(json.dumps(out,separators=(',',':'),ensure_ascii=True).encode())>MAX_PREVIEW_BYTES:raise ValueError('trace response budget exceeded; partition the decision window')
+    if spec.mode=='workflow_v1':
+        out['funnel']=[]
+        out['replay']={'decisions':len(result['decisions']),'complete':True,'state':'single_request'}
+        for row,d in zip(out['decisions'],result['decisions']):
+            if d.zone:
+                row['zone']={'stream':d.zone.stream,'at':d.zone.at.isoformat(),
+                             'known_at':d.zone.known_at.isoformat(),'expires':d.zone.expires.isoformat(),
+                             'high':str(d.zone.high),'low':str(d.zone.low)}
+        for i,stage in enumerate(spec.stages):
+            events=[d for d in result['decisions'] if d.stage_index==i]
+            checks=[d.groups[i].verdict.value for d in events if d.groups[i].verdict.value!='skipped']
+            out['funnel'].append({'stage':i+1,'stream':stage.group.filters[0].left.stream,
+                'reached':len(events),'pass':checks.count('pass'),
+                'checks':len(checks),'pass_rate':checks.count('pass')/len(checks) if checks else None,
+                'fail':checks.count('fail'),'unknown':checks.count('unknown'),
+                'completed':sum(d.reason in ('stage_matched_next_decision_only','sequence_complete') for d in events),
+                'expired':sum(d.reason=='sequence_expired' for d in events),
+                'pending':sum(d.state=='waiting' and d.reason!='stage_matched_next_decision_only' for d in events),
+                'blocked':sum(d.verdict.value=='unknown' and d.groups[i].verdict.value=='skipped' for d in events),
+                'invalidated':sum(d.reason in ('bias_invalidated','zone_invalidated','session_reset','explicit_reset') for d in events)})
+    if len(json.dumps(out,separators=(',',':'),ensure_ascii=True).encode())>MAX_PREVIEW_BYTES:raise ValueError('trace response budget exceeded; no partial result')
     return out
 
 
 def preview_manual(parameters:Mapping[str,str],raw:object)->dict:
     from app.strategy_lab.persistence import content_digest
-    spec,_=parse_version_parameters(parameters);e,start,end,description=parse_preview_dataset(spec,raw);result=_payload(evaluate(spec,e,requested_start=start,requested_end=end),spec)
+    spec,_=parse_version_parameters(parameters);e,start,end,description=parse_preview_dataset(spec,raw);result=_payload(evaluate(spec,e,requested_start=start,requested_end=end,preview_replay=True),spec)
     return {**result,**({'derived_streams':[{'target':t,'source':s} for t,s in e.derivations]} if e.derivations else {}),'valid':True,'source_description':description,'rights_asserted':True,'evidence_digest':content_digest({'normalized_evidence':_evidence_document(e),'source_description':description,'start':start,'end':end,'spec':spec.canonical_json()}),'test_kind':'signal_trace_only','capital_simulation':False,'data_readiness':'retrospective_caller_declared_not_verified'}
 
 
 def synthetic_inputs(parameters:Mapping[str,str]):
     """Deterministic, explicitly synthetic input shared by signal/capital fixtures."""
     spec,_=parse_version_parameters(parameters);cutoff=datetime(2026,3,10,21,tzinfo=timezone.utc);streams=[];nstreams=len(spec.streams);limit=min(600,MAX_INPUT_ROWS//(2*nstreams));max_days=min(100,max(2,limit//20+3))
+    if spec.mode=='workflow_v1':
+        # One synthetic path per instrument. Higher intervals derive from the same closed rows.
+        base=next(x for x in spec.streams if x.id==spec.primary)
+        session=Session(cutoff-timedelta(days=1),cutoff)
+        step=timedelta(seconds=base.interval_seconds)
+        ends=_grid((session,),base.interval_seconds)
+        for scope in spec.streams:
+            source=Stream(scope.id,scope.symbol,scope.mic,scope.feed,scope.currency,base.interval_seconds)
+            bars=[]
+            for j,t in enumerate(ends,1):
+                c=D(100)+D(j)/10
+                if j==190:c-=5
+                if j>=207:c+=2
+                bars.append(Bar(scope.symbol,t-step,t,t,c,c+D('.05'),c-(D('.25') if j in (208,209) else D('.05')),c,100))
+            lower=StreamEvidence(source,(session,),tuple(bars))
+            streams.append(lower if scope==source else resample_closed(lower,scope,as_of=cutoff))
+        primary=next(x for x in streams if x.stream.id==spec.primary)
+        start=max(0,len(ends)*2//3-1)
+        return spec,Evidence(tuple(streams),'synthetic',True),ends[start],ends[min(start+40,len(ends)-1)]+timedelta(microseconds=1),primary
     trade_streams={r.stream for g in [s.group for s in spec.stages]+([spec.reset] if spec.reset is not None else []) for f in g.filters for r in (f.left,f.right) if r is not None and r.indicator.metric in TRADE_METRICS}
     if trade_streams:limit=min(limit,MAX_INPUT_ROWS//(2*nstreams+5*len(trade_streams)))
     for i,scope in enumerate(spec.streams):
@@ -172,5 +213,5 @@ def preview_synthetic(parameters:Mapping[str,str])->dict:
     """Bounded deterministic bars and explicitly synthetic single BBO."""
     from app.strategy_lab.persistence import content_digest
     spec,e,start,end,primary=synthetic_inputs(parameters)
-    result=_payload(evaluate(spec,e,requested_start=start,requested_end=end),spec)
+    result=_payload(evaluate(spec,e,requested_start=start,requested_end=end,preview_replay=True),spec)
     return {**result,'valid':True,'source':'deterministic_synthetic_advanced_v1','test_kind':'signal_trace_only','capital_simulation':False,'data_readiness':'synthetic_only','evidence_digest':content_digest({'normalized_evidence':_evidence_document(e),'spec':spec.canonical_json()}),'chart':[{'at':b.bar_end.isoformat(),'close':_decimal_text(b.close)} for b in primary.bars[-32:]]}

@@ -1,20 +1,26 @@
 'use client';
+import {ManualRegistryPanel} from './manual-registry-panel';
+import {ManualAlertPanel} from './manual-alert-panel';
+import {alertAttemptAllows} from './manual-alert-policy-model';
 import {datasetWithDerivations,type Derivation} from './resample-model';
 
 import Link from 'next/link';
 import {useEffect, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
 import {SESSION_GENERATION_HEADER, StrategySessionGate, isTemporaryPreviewPath} from './session-gate';
+import {resolveVersionSelection,versionSelectionBlocked,versionPayloadAllowed,type VersionSelection} from './version-compatibility';
 import {verifiedVersion, versionBacktestPolicy, cloneVersionDraft, verifyPortfolioVersions, type VerifiedVersion} from './version-policy';
 import {PIPELINE_RULE,readFamilies,templateDraft,hydratePipeline,compileDraft,validateDraft,readExport,makeExport,type Family,type PipelineDraft} from './builder-model';
 import {BuilderEditor,BuilderPreview,PipelineRunSummary} from './builder';
 import {SESSION_ORB_RULE,validateSessionOrb} from './builder-model';
+import {PositionSizer} from './position-sizing/PositionSizer';
 import {SessionOrbEditor,SessionOrbResult,SessionOrbHistorical} from './session-orb';
 import {HistoricalWizard} from './historical-wizard';
 import {QuantImportWizard} from './quant-import-wizard';
 import type {GuidedQuantSource} from './guided-quant-source';
 import {ADVANCED_RULE,advancedTemplate,hydrateAdvanced,validateAdvanced,compileAdvanced,type AdvancedDraft} from './advanced-builder-model';
 import {AdvancedBuilder,AdvancedPreview} from './advanced-builder';
+import {hasManualDraft,MANUAL_DRAFT_BLOCK,manualNavigationTransition} from './manual-condition-draft';
 import {CapitalPanel,CapitalSummary} from './capital-panel';
 import {isTransientCapitalDetails} from './capital-preview-state';
 import {ResearchPanel} from './research-panel';
@@ -28,6 +34,7 @@ import {makeArchiveIntent, archiveRequest, type ArchiveIntent} from './archive-i
 import {RunDispositionPanel} from './run-disposition-panel';
 import {readRunRetention,runVisible,type RunRetention,type runDispositionRequest} from './run-retention-model';
 import {watchRetentionDeadlines,type RetentionDeadline} from './retention-expiry';
+import {DEFAULT_WORKSPACE_AREA, WORKSPACE_AREAS, workspacePanelVisible, needsQuantStatus, areaAfterSavedRun, type WorkspaceArea} from './workspace-navigation';
 
 type Obj = Record<string, unknown>;
 type Strategy = {id: string; name: string; revision: number; active_version_id: string | null; archived_at:string|null};
@@ -118,6 +125,10 @@ export default function StrategyLabClient() {
   const gate = useRef(new StrategySessionGate()).current;
   const needsExplicitLoad = useRef(false);
   const uncertainWrite = useRef(false);
+  const manualAttemptPending=useRef(false);
+  const [manualAttemptVisible,setManualAttemptVisible]=useState(false);
+  function markManualAttempt(value:boolean){manualAttemptPending.current=value;setManualAttemptVisible(value);}
+  const alertAttemptBody=useRef<string|null>(null); const [alertAttemptVisible,setAlertAttemptVisible]=useState(false); function markAlertAttempt(body:Obj|null){alertAttemptBody.current=body===null?null:JSON.stringify(body);setAlertAttemptVisible(body!==null);}
   const verifyPrevious = useRef(false);
   const archiveAttempt = useRef<ArchiveIntent|null>(null);
   const renameAttempt=useRef(false);
@@ -129,6 +140,8 @@ export default function StrategyLabClient() {
   const pending = useRef<{fingerprint: string; key: string} | null>(null);
   const [canWrite, setCanWrite] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [workspaceArea,setWorkspaceArea]=useState<WorkspaceArea>(DEFAULT_WORKSPACE_AREA);
+  const [advancedVisited,setAdvancedVisited]=useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -155,6 +168,8 @@ export default function StrategyLabClient() {
   const [families,setFamilies]=useState<Family[]>([]);
   const [pipelineDraft,setPipelineDraft]=useState<PipelineDraft|null>(null);
   const [advancedDraft,setAdvancedDraft]=useState<AdvancedDraft|null>(null);
+  const manualDraftBlocked=useRef(false);
+  const manualSelectionDepth=useRef(0);
   const [builderPreview,setBuilderPreview]=useState<Obj|null>(null);
   const [lintFeedback,setLintFeedback]=useState('');
   const [search,setSearch]=useState('');
@@ -163,6 +178,11 @@ export default function StrategyLabClient() {
   const [reason, setReason] = useState('');
   const [versionId, setVersionId] = useState('');
   const [selectedVersionInfo,setSelectedVersionInfo]=useState<VerifiedVersion|null>(null);
+  const [versionSelection,setVersionSelection]=useState<VersionSelection>({kind:'idle'});
+  const versionSelectionRef=useRef<VersionSelection>({kind:'idle'});
+  function updateVersionSelection(next:VersionSelection){versionSelectionRef.current=next;setVersionSelection(next);}
+  const historicalFallback=versionSelection.kind==='readonly'?versionSelection.fallback:null;
+  const selectionBlocked=versionSelectionBlocked(versionSelection);
   const [cloneBase,setCloneBase]=useState<ReturnType<typeof cloneVersionDraft>['base']|null>(null);
   const [promotionReason, setPromotionReason] = useState('');
   const [backtestInput, setBacktestInput] = useState('');
@@ -171,7 +191,7 @@ export default function StrategyLabClient() {
   function clearSelection() {
     setArchiveIntent(null);setRenameName('');setRunIntent(null);setViewedRun(null);setRunHistoryNeedsRead(false);
     setSelected(null); setVersions({items: [], next: null}); setRuns({items: [], next: null});
-    setVersionId(''); setSelectedVersionInfo(null); setCloneBase(null); setDetails(null); setQuantStatus(null); setGuidedQuant(null); setQuantImportInput(''); setQuantImportRights(false); setProviderImportInput(''); setPreviewKind('stock_bars'); setPreviewStart(''); setPreviewEnd('');
+    setVersionId(''); setSelectedVersionInfo(null); updateVersionSelection({kind:'idle'}); setCloneBase(null); setDetails(null); setQuantStatus(null); setGuidedQuant(null); setQuantImportInput(''); setQuantImportRights(false); setProviderImportInput(''); setPreviewKind('stock_bars'); setPreviewStart(''); setPreviewEnd('');
   }
   function activeTicket(): AbortController {
     const ticket = gate.current;
@@ -182,13 +202,14 @@ export default function StrategyLabClient() {
     if (!gate.isCurrent(ticket)) throw new Error('Operazione interrotta.');
   }
   function clearOwnerData(message: string) {
-    const previousMayHaveWritten = pending.current !== null || uncertainWrite.current || archiveAttempt.current !== null||renameAttempt.current||runAttempt.current!==null;
+    const previousMayHaveWritten = pending.current !== null || uncertainWrite.current || archiveAttempt.current !== null||renameAttempt.current||runAttempt.current!==null||manualAttemptPending.current||alertAttemptBody.current!==null;
+    markManualAttempt(false);markAlertAttempt(null);
     archiveAttempt.current=null;renameAttempt.current=false;runAttempt.current=null;
     gate.interrupt(true); needsExplicitLoad.current = true;
     csrf.current = null; setCanWrite(false); setSessionVisible(false); setBusy(false);
-    setLoaded(false); setStrategies({items: [], next: null}); clearSelection(); resetPending();
+    setLoaded(false); setWorkspaceArea(DEFAULT_WORKSPACE_AREA); setAdvancedVisited(false); setStrategies({items: [], next: null}); clearSelection(); resetPending();
     setName(''); setRule(PIPELINE_RULE); setParameters('{}'); setEngineVersion('filter-pipeline-v1');
-    setFamilies([]);setPipelineDraft(null);setAdvancedDraft(null);setBuilderPreview(null);setLintFeedback('');setSearch('');setShowArchived(false);setSourceInfo(null);runVisibilityEnabled.current=false;
+    setFamilies([]);setPipelineDraft(null);setAdvancedDraft(null);manualDraftBlocked.current=false;setBuilderPreview(null);setLintFeedback('');setSearch('');setShowArchived(false);setSourceInfo(null);runVisibilityEnabled.current=false;
     setBacktestInput(''); setReason(''); setPromotionReason(''); setNotice(''); setError(message);
     uncertainWrite.current = false;
     if (previousMayHaveWritten) { verifyPrevious.current = true; setTransitionWarning(true); }
@@ -200,7 +221,8 @@ export default function StrategyLabClient() {
   }
   function shieldOwnerData() {
     setArchiveIntent(null);setRunIntent(null);
-    if(archiveAttempt.current||renameAttempt.current||runAttempt.current){
+    if(archiveAttempt.current||renameAttempt.current||runAttempt.current||manualAttemptPending.current||alertAttemptBody.current!==null){
+      markManualAttempt(false);markAlertAttempt(null);
       archiveAttempt.current=null;renameAttempt.current=false;runAttempt.current=null;requireArchiveVerification();
     }else if(runVisibilityEnabled.current){
       // Another same-owner client can shorten/hide visibility while this tab
@@ -225,6 +247,10 @@ export default function StrategyLabClient() {
     else if (payload !== undefined || path !== ROOT + query(null)) throw new Error('Ricarica prima l’area riservata.');
     let body: string | undefined;
     if (payload !== undefined) {
+      if(manualDraftBlocked.current)throw Error(MANUAL_DRAFT_BLOCK);
+      if(!alertAttemptAllows(alertAttemptBody.current,path,ROOT,payload))throw Error('Verifica prima il tentativo di salvataggio Alert.');
+      if(manualAttemptPending.current && !(path===ROOT+'/manual-instruments'||/^\/[^/]+\/observations$/.test(path.slice((ROOT+'/manual-instruments').length))&&path.startsWith(ROOT+'/manual-instruments/')))throw Error('Verifica prima il tentativo nel registro manuale.');
+      if (!versionPayloadAllowed(versionSelectionRef.current,path,ROOT,selected?.id??null)) throw new Error('Versione non verificata o in sola lettura: richieste operative bloccate.');
       if (verifyPrevious.current) throw new Error('Verifica l’eventuale esito precedente prima di scrivere ancora.');
       if (!csrf.current || expected === null) throw new Error('Le scritture non sono abilitate per questa sessione.');
       body = JSON.stringify(payload);
@@ -233,6 +259,7 @@ export default function StrategyLabClient() {
       if (idempotent) {
         const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(path + '\n' + body));
         assertCurrent(ticket); // focus/session may have changed during digest
+        if(manualDraftBlocked.current)throw Error(MANUAL_DRAFT_BLOCK);
         const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
         if (pending.current && pending.current.fingerprint !== fingerprint) throw new Error('Una richiesta precedente ha esito incerto. Verifica prima lo storico, quindi ripeti la stessa richiesta o chiudi il tentativo.');
         if (!pending.current) { pending.current = {fingerprint, key: crypto.randomUUID()}; setHasPending(true); }
@@ -288,6 +315,7 @@ export default function StrategyLabClient() {
   }
   async function refreshList() {
     const ticket = activeTicket();
+    if(manualAttemptPending.current||alertAttemptBody.current!==null){markManualAttempt(false);markAlertAttempt(null);requireArchiveVerification();}
     setSessionVisible(false); setLoaded(false); setStrategies({items: [], next: null}); clearSelection();
     const result = page(await api(ROOT + query(null)), strategy, 'cursor');
     assertCurrent(ticket);
@@ -300,7 +328,9 @@ export default function StrategyLabClient() {
   }
   async function selectStrategy(strategyId: string) {
     const ticket = activeTicket();
-    clearSelection();
+    manualNavigationTransition(manualDraftBlocked.current,()=>clearSelection());
+    manualSelectionDepth.current++;
+    try {
     const path = `${ROOT}/${id(strategyId)}`;
     const row = strategy((await api(path)).strategy);
     assertCurrent(ticket);
@@ -309,22 +339,41 @@ export default function StrategyLabClient() {
     assertCurrent(ticket);
     const runPage = await loadRunPage(row.id,null);
     assertCurrent(ticket);
-    const quantitative = await api(path + '/quant-status');
+    if(needsQuantStatus(workspaceArea,true,false)) await loadQuantStatus(row.id);
+    setSelected(row); setName(row.name);setRenameName(row.name); setVersions(versionPage); setRuns({...runPage,items:runPage.items.filter(x=>!x.retention||runVisible(x.retention))});setRunHistoryNeedsRead(false);
+    const initial=versionPage.items.find(item => item.is_active) ?? versionPage.items[0];
+    if(initial) await chooseVersion(row.id,initial);
+    } finally {manualSelectionDepth.current--;}
+  }
+  async function loadQuantStatus(strategyId:string) {
+    const ticket=activeTicket();
+    const quantitative=await api(`${ROOT}/${id(strategyId)}/quant-status`);
     assertCurrent(ticket);
     setQuantStatus(quantitative);
     const compatible=object(quantitative.provider).compatible_entitlement_kinds;
     setPreviewKind(Array.isArray(compatible)&&typeof compatible[0]==='string'?compatible[0]:'');
-    setSelected(row); setName(row.name);setRenameName(row.name); setVersions(versionPage); setRuns({...runPage,items:runPage.items.filter(x=>!x.retention||runVisible(x.retention))});setRunHistoryNeedsRead(false);
-    const initial=versionPage.items.find(item => item.is_active) ?? versionPage.items[0];
-    if(initial) await chooseVersion(row.id,initial);
+  }
+  function openArea(area:WorkspaceArea){
+    if(busy||!loaded||!sessionVisible)return;
+    setArchiveIntent(null);setRunIntent(null);setWorkspaceArea(area);
+    if(area==='advanced'){
+      setAdvancedVisited(true);
+      if(selected&&needsQuantStatus(area,true,quantStatus!==null))void action(()=>loadQuantStatus(selected.id));
+    }
   }
   async function chooseVersion(strategyId:string,item:Version) {
-    const ticket=activeTicket();setArchiveIntent(null);setRunIntent(null);setViewedRun(null);setVersionId(item.version_id);setGuidedQuant(null);setSelectedVersionInfo(null);setCloneBase(null);setBuilderPreview(null);setLintFeedback('');setDetails(null);setBacktestInput('');
-    const raw=(await api(`${ROOT}/${strategyId}/versions/${item.version_id}`)).version;
-    assertCurrent(ticket);const v=verifiedVersion(raw,strategyId,item);setSelectedVersionInfo(v);
-    // Selecting an immutable version hydrates its fields exactly; appending
-    // remains disabled until its explicit clone, never silently change family.
-    loadVersionDraft(v,false);
+    const ticket=activeTicket();
+    manualNavigationTransition(manualDraftBlocked.current,()=>{setArchiveIntent(null);setRunIntent(null);setViewedRun(null);setVersionId(item.version_id);setGuidedQuant(null);setSelectedVersionInfo(null);updateVersionSelection({kind:'loading'});setCloneBase(null);setBuilderPreview(null);setLintFeedback('');setDetails(null);setBacktestInput('');});
+    manualSelectionDepth.current++;
+    try {
+    const outcome=await resolveVersionSelection(async()=>{
+      const raw=(await api(`${ROOT}/${strategyId}/versions/${item.version_id}`)).version;
+      assertCurrent(ticket);return verifiedVersion(raw,strategyId,item);
+    },v=>families.find(f=>f.rule===v.rule),v=>loadVersionDraft(v,false));
+    assertCurrent(ticket);
+    updateVersionSelection(outcome.state);
+    setSelectedVersionInfo(outcome.version);
+    } finally {manualSelectionDepth.current--;}
   }
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -446,7 +495,7 @@ export default function StrategyLabClient() {
       const v=inPage?{strategyId,runId:savedId,retention:inPage}:await getRunVisibility(strategyId,savedId);
       assertCurrent(ticket);if(!runVisible(v.retention)){forgetRuns([savedId]);throw Error('Test non più visibile.');}setViewedRun(v);
     }
-    setDetails({title,data:saved});
+    setDetails({title,data:saved}); setWorkspaceArea(areaAfterSavedRun(workspaceArea));
   }
   async function reloadRunHistory(){
     const ticket=activeTicket(),sid=selected?.id;
@@ -465,9 +514,25 @@ export default function StrategyLabClient() {
   }
   const family=families.find(f=>f.rule===rule),pipelineCatalog=family?.pipeline_catalog,advancedCatalog=family?.advanced_catalog;
   function changeDraft(d:PipelineDraft){setPipelineDraft(d);setBuilderPreview(null);setLintFeedback('');}
-  function changeAdvancedDraft(d:AdvancedDraft){setAdvancedDraft(d);setBuilderPreview(null);setLintFeedback('');}
-  function changeRule(next:string){const f=families.find(x=>x.rule===next);if(!f)throw new Error('Regola non disponibile nel catalogo.');setRule(next);setEngineVersion(f.engine_version);setParameters(JSON.stringify(f.defaults??{}));setCloneBase(null);setBuilderPreview(null);setLintFeedback('');if(f.pipeline_catalog)setPipelineDraft(templateDraft(f.pipeline_catalog));if(f.advanced_catalog)setAdvancedDraft(advancedTemplate(f.advanced_catalog));}
+  function changeAdvancedDraft(d:AdvancedDraft){if(manualSelectionDepth.current>0&&hasManualDraft(d))throw Error('Attendi il completamento della selezione.');manualDraftBlocked.current=hasManualDraft(d);setAdvancedDraft(d);setBuilderPreview(null);setLintFeedback('');}
+  const workflowCatalog=families.find(f=>f.rule===ADVANCED_RULE)?.advanced_catalog;
+  function startWorkflow(example:boolean){
+    if(!workflowCatalog)return;
+    const draft=advancedTemplate(workflowCatalog,'workflow-zone');
+    if(!example){
+      draft.streams=draft.streams.filter(x=>x.id===draft.primary);
+      draft.stages=draft.stages.slice(0,1);
+      const first=draft.stages[0].group.filters[0];
+      first.left.stream=draft.primary;
+      if(first.right.kind!=='threshold')first.right.ref.stream=draft.primary;
+    }
+    changeRule(ADVANCED_RULE);
+    changeAdvancedDraft(draft);
+  }
+  function changeRule(next:string){if(manualDraftBlocked.current)throw Error(MANUAL_DRAFT_BLOCK);const f=families.find(x=>x.rule===next);if(!f)throw new Error('Regola non disponibile nel catalogo.');setRule(next);setEngineVersion(f.engine_version);setParameters(JSON.stringify(f.defaults??{}));setCloneBase(null);setBuilderPreview(null);setLintFeedback('');if(f.pipeline_catalog)setPipelineDraft(templateDraft(f.pipeline_catalog));if(f.advanced_catalog)setAdvancedDraft(advancedTemplate(f.advanced_catalog));}
   function versionSpec():Obj{
+    if(manualDraftBlocked.current)throw Error(MANUAL_DRAFT_BLOCK);
+    if(versionSelectionBlocked(versionSelectionRef.current))throw new Error('Versione non verificata o in sola lettura. Seleziona una versione compatibile.');
     if(!family||engineVersion!==family.engine_version)throw new Error('Motore o famiglia non disponibili nel catalogo.');
     const values=rule===PIPELINE_RULE&&pipelineDraft&&pipelineCatalog?compileDraft(pipelineDraft,pipelineCatalog):rule===ADVANCED_RULE&&advancedDraft&&advancedCatalog?compileAdvanced(advancedDraft,advancedCatalog):jsonObject(parameters);
     if(Object.values(values).some(value=>typeof value!=='string'))throw new Error('Parametri non validi.');
@@ -483,8 +548,8 @@ export default function StrategyLabClient() {
     const file=makeExport(normalized,String(result.semantic_hash),original,String(spec.rule));const url=URL.createObjectURL(new Blob([JSON.stringify(file,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=spec.rule===SESSION_ORB_RULE?'Trade-X-configurazione-ORB.json':'Trade-X-configurazione-pipeline.json';a.click();URL.revokeObjectURL(url);setNotice('Esportata solo la configurazione, senza barre, fonti o risultati. Una nuova versione avrà una diversa identità/hash di versione.');}
   function loadVersionDraft(v:VerifiedVersion,clone:boolean){const f=families.find(x=>x.rule===v.rule);if(!f)throw new Error('Versione leggibile ma famiglia non disponibile nel catalogo.');const draft=cloneVersionDraft(v);if(v.rule===PIPELINE_RULE){if(!f.pipeline_catalog)throw new Error('Catalogo pipeline mancante.');setPipelineDraft(hydratePipeline(v.parameters,f.pipeline_catalog));}else if(v.rule===ADVANCED_RULE){if(!f.advanced_catalog)throw new Error('Catalogo avanzato mancante.');setAdvancedDraft(hydrateAdvanced(v.parameters,f.advanced_catalog));}setRule(v.rule);setEngineVersion(f.engine_version);setParameters(draft.parameters);setReason('');setBuilderPreview(null);setLintFeedback('');setCloneBase(clone?draft.base:null);}
   const draftErrors=rule===PIPELINE_RULE&&pipelineDraft&&pipelineCatalog?validateDraft(pipelineDraft,pipelineCatalog):{};
-  const writeBlock=busy?'Operazione in corso.':!canWrite?'Sessione in sola lettura; aggiorna e accedi.':transitionWarning?'Verifica l’esito precedente.':'';
-  const draftBlock=!family?'Catalogo server non disponibile.':rule===PIPELINE_RULE&&(!pipelineDraft||!pipelineCatalog||Object.keys(draftErrors).length>0)?'Completa o correggi i filtri e le assunzioni della pipeline.':rule===ADVANCED_RULE&&(!advancedDraft||!advancedCatalog||Object.keys(validateAdvanced(advancedDraft,advancedCatalog)).length>0)?'Completa o correggi i campi della pipeline avanzata.':rule===SESSION_ORB_RULE?validateSessionOrb(jsonObject(parameters)):'';
+  const writeBlock=hasManualDraft(advancedDraft)?MANUAL_DRAFT_BLOCK:busy?'Operazione in corso.':!canWrite?'Sessione in sola lettura; aggiorna e accedi.':transitionWarning?'Verifica l’esito precedente.':'';
+  const draftBlock=hasManualDraft(advancedDraft)?MANUAL_DRAFT_BLOCK:selectionBlocked?'Versione storica in sola lettura.':!family?'Catalogo server non disponibile.':rule===PIPELINE_RULE&&(!pipelineDraft||!pipelineCatalog||Object.keys(draftErrors).length>0)?'Completa o correggi i filtri e le assunzioni della pipeline.':rule===ADVANCED_RULE&&(!advancedDraft||!advancedCatalog||Object.keys(validateAdvanced(advancedDraft,advancedCatalog)).length>0)?'Completa o correggi i campi della pipeline avanzata.':rule===SESSION_ORB_RULE?validateSessionOrb(jsonObject(parameters)):'';
   const saveBlock=writeBlock||draftBlock||(!name.trim()?'Indica il nome della strategia.':'');
   async function saveStrategy(append: boolean) {
     const ticket = activeTicket();
@@ -685,14 +750,30 @@ export default function StrategyLabClient() {
   const selectedVersion = versions.items.find(item => item.version_id === versionId);
   const backtestPolicy=versionBacktestPolicy(selectedVersionInfo,versionId);
   const canAppend=selected!==null&&selected.archived_at===null&&cloneBase!==null&&cloneBase.strategy_id===selected.id&&cloneBase.version_id===versionId;
+  function leaveReadOnlyVersion(){
+    if(!versionSelectionBlocked(versionSelectionRef.current))return;
+    manualNavigationTransition(manualDraftBlocked.current,()=>{
+    setPipelineDraft(null);setAdvancedDraft(null);manualDraftBlocked.current=false;setParameters('{}');setReason('');setName('');setBuilderPreview(null);setLintFeedback('');setPromotionReason('');
+    clearSelection();
+    const initial=families.find(f=>f.rule===PIPELINE_RULE)??families[0];
+    if(initial)changeRule(initial.rule);
+    else {setRule('');setEngineVersion('');}
+    setWorkspaceArea('strategies');
+    });
+  }
   function cloneSelected() {
+    manualNavigationTransition(manualDraftBlocked.current,()=>{});
     if(!selectedVersionInfo||selectedVersionInfo.version_id!==versionId)throw new Error('Versione non verificata.');
     loadVersionDraft(selectedVersionInfo,true);
+    if(selectedVersionInfo.rule===ADVANCED_RULE&&workspaceArea!=='advanced'){
+      setWorkspaceArea('strategies');
+      requestAnimationFrame(()=>document.getElementById('sl-create-title')?.scrollIntoView());
+    }
   }
   return (
     <main className="strategy-live" aria-busy={busy}>
       <div className="sl-heading">
-        <div><p className="sl-kicker">TRADE-X · SOLO ANALISI E SIMULAZIONE</p><h1>Strategy Lab</h1><p>Le tue strategie, versioni e risultati effettivamente registrati. Nessun ordine o feed live.</p></div>
+        <div><p className="sl-kicker">TRADE-X · SOLO ANALISI E SIMULAZIONE</p><h1>Strategy Lab</h1><p>Crea una strategia, verifica i dati, simula il test e confronta i risultati. Nessun ordine o feed live.</p></div>
       </div>
       <div className="sl-toolbar">
         <button type="button" disabled={busy} onClick={() => { needsExplicitLoad.current = false; void action(refreshList); }}>Aggiorna elenco e sessione</button>
@@ -709,6 +790,18 @@ export default function StrategyLabClient() {
       </section>}
       {(!loaded || !sessionVisible) && !busy && <section className="sl-panel"><h2>Area riservata</h2><p>Accedi con l’account Google autorizzato. I tuoi dati non verranno mostrati prima che la sessione sia verificata.</p><Link href="/login">Accedi con Google →</Link></section>}
       {loaded && sessionVisible && <>
+        <nav className="sl-workflow" aria-label="Percorso Strategy Lab">
+          {WORKSPACE_AREAS.map(area=><button key={area.id} type="button" disabled={busy} aria-pressed={workspaceArea===area.id} onClick={()=>openArea(area.id)}>{area.label}</button>)}
+          <button type="button" className="sl-advanced-nav" disabled={busy} aria-pressed={workspaceArea==='manual'} onClick={()=>openArea('manual')}>Strumenti manuali</button>
+          <button type="button" className="sl-advanced-nav" disabled={busy} aria-pressed={workspaceArea==='alerts'} onClick={()=>openArea('alerts')}>Alert</button>
+          <button type="button" className="sl-advanced-nav" disabled={busy} aria-pressed={workspaceArea==='advanced'} onClick={()=>openArea('advanced')}>Vista completa · avanzate</button>
+        </nav>
+        <div hidden={workspaceArea!=='manual'} className="sl-workflow-view"><ManualRegistryPanel busy={busy} writeBlocked={writeBlock||(hasPending?'Verifica l’esito precedente.':'')||(alertAttemptVisible?'Verifica prima il tentativo Alert.':'')||(selectionBlocked?'Esci dalla versione in sola lettura prima di scrivere.':'')} request={(path,body)=>api(ROOT+path,body)} run={work=>void action(work)} onAttempt={markManualAttempt}/></div>
+        <div hidden={workspaceArea!=='alerts'} className="sl-workflow-view"><ManualAlertPanel busy={busy} writeBlocked={writeBlock||(hasPending?'Verifica l’esito precedente.':'')||(manualAttemptVisible?'Verifica il tentativo nel registro manuale.':'')||(selectionBlocked?'Esci dalla versione in sola lettura prima di creare una bozza.':'')} request={(path,body)=>api(ROOT+path,body)} run={work=>void action(work)} onAttempt={markAlertAttempt}/></div>
+        {alertAttemptVisible&&workspaceArea!=='alerts'&&<p role="alert" className="sl-warning">Verifica il tentativo di salvataggio in Alert prima di altre modifiche.</p>}
+        {manualAttemptVisible&&workspaceArea!=='manual'&&<p role="alert" className="sl-warning">Verifica il tentativo di scrittura in Strumenti manuali prima di altre modifiche.</p>}
+        {selected&&workspaceArea!=='manual'&&workspaceArea!=='alerts'&&<p className="sl-workflow-context" role="status"><strong>{selected.name}</strong> · {selectedVersionInfo?`v${selectedVersionInfo.version_number}`:'Versione da selezionare'}{selected.archived_at?' · Archiviata':''}</p>}
+        <div hidden={!workspacePanelVisible(workspaceArea,'strategies')} className="sl-workflow-view" aria-label="Strategie">
         <div className="sl-columns">
           <section className="sl-panel" aria-labelledby="sl-list-title">
             <h2 id="sl-list-title">Le mie strategie</h2>
@@ -716,7 +809,7 @@ export default function StrategyLabClient() {
             <label>Cerca tra le strategie caricate<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Nome strategia"/></label>
             <label className="sl-check"><input type="checkbox" checked={showArchived} onChange={e=>setShowArchived(e.target.checked)}/> Mostra archiviate (tra le strategie caricate)</label>
             <ul className="sl-list">{strategies.items.filter(item=>(item.archived_at!==null)===showArchived&&item.name.toLocaleLowerCase().includes(search.toLocaleLowerCase())).map(item => <li key={item.id}>
-              <button type="button" disabled={busy} aria-pressed={selected?.id === item.id} onClick={() => void action(() => selectStrategy(item.id))}>
+              <button type="button" disabled={busy||hasManualDraft(advancedDraft)} aria-pressed={selected?.id === item.id} onClick={() => void action(() => selectStrategy(item.id))}>
                 <strong>{item.name}</strong><small>Revisione {item.revision} · {item.archived_at?'Archiviata':item.active_version_id ? 'Ha una versione attiva' : 'Inattiva'}</small>
               </button>
             </li>)}</ul>
@@ -724,10 +817,24 @@ export default function StrategyLabClient() {
           </section>
           <section className="sl-panel" aria-labelledby="sl-create-title">
             <h2 id="sl-create-title">Crea strategia o nuova versione</h2>
-            <fieldset disabled={busy || !canWrite || transitionWarning}>
+            {hasManualDraft(advancedDraft)&&<p role="status">{MANUAL_DRAFT_BLOCK} Rimuovi i prerequisiti manuali se vuoi riprendere le operazioni precedenti. <button type="button" disabled={busy||!canWrite} onClick={()=>{if(advancedDraft)changeAdvancedDraft({...advancedDraft,stages:advancedDraft.stages.map(s=>({...s,manualConditions:[]}))});}}>Rimuovi tutti i prerequisiti manuali della bozza</button></p>}
+            <fieldset disabled={busy || !canWrite || transitionWarning || selectionBlocked}>
+              {workflowCatalog?.templates.some(t=>t.id==='workflow-zone')&&<section className="sl-stage">
+                <h3>Filtri multi-timeframe</h3>
+                <p>Parti da una regola modificabile o carica l’esempio. La scelta sostituisce la bozza corrente.</p>
+                <div className="sl-actions">
+                  <button type="button" disabled={hasPending||hasManualDraft(advancedDraft)} onClick={()=>startWorkflow(false)}>Configura filtri multi-timeframe</button>
+                  <button type="button" disabled={hasPending||hasManualDraft(advancedDraft)} onClick={()=>startWorkflow(true)}>Esempio 4h → 1h → 15m → 5m</button>
+                </div>
+                {rule===ADVANCED_RULE&&advancedDraft?.mode==='workflow_v1'&&<ol>
+                  <li>Indica il nome e aggiungi gli strumenti. Imposta il timeframe più breve come primario.</li>
+                  <li>Ordina gli stadi e scegli le regole. Prova i filtri sull’esempio sintetico o sullo storico guidato.</li>
+                  <li>{canAppend?'Indica il motivo e scegli Aggiungi versione alla selezionata.':'Scegli Crea nuova strategia. Per modificarne una salvata apri la versione e scegli Duplica questa versione e modifica.'}</li>
+                </ol>}
+              </section>}
               <label>Nome della strategia<input value={name} onChange={event => setName(event.target.value)} maxLength={160} /></label>
-              <label>Regola<select value={rule} onChange={event=>changeRule(event.target.value)}>{families.map(f=><option key={f.rule} value={f.rule}>{f.label}</option>)}</select></label>
-              {families.some(f=>f.rule===SESSION_ORB_RULE)&&<button type="button" disabled={hasPending} onClick={()=>{changeRule(SESSION_ORB_RULE);setName('NQ ORB · 08:30–09:00 Chicago');setReason('Tesi sperimentale: prima chiusura sopra il range locale, un ingresso massimo e uscita dopo cinque barre complete.');}}>Imposta tesi NQ ORB 5m</button>}
+              <label>Regola<select value={rule} disabled={hasManualDraft(advancedDraft)} onChange={event=>changeRule(event.target.value)}>{families.map(f=><option key={f.rule} value={f.rule}>{f.label}</option>)}</select></label>
+              {families.some(f=>f.rule===SESSION_ORB_RULE)&&<button type="button" disabled={hasPending||hasManualDraft(advancedDraft)} onClick={()=>{changeRule(SESSION_ORB_RULE);setName('NQ ORB · 08:30–09:00 Chicago');setReason('Tesi sperimentale: prima chiusura sopra il range locale, un ingresso massimo e uscita dopo cinque barre complete.');}}>Imposta tesi NQ ORB 5m</button>}
               {rule===SESSION_ORB_RULE&&family?<>
                 <SessionOrbEditor parameters={jsonObject(parameters)} onChange={values=>{setParameters(JSON.stringify(values));setBuilderPreview(null);setLintFeedback('');}}/>
                 <div className="sl-actions"><button type="button" disabled={Boolean(draftBlock)||hasPending} onClick={()=>void action(previewDraft)}>Prova ORB su esempio sintetico</button><button type="button" disabled={Boolean(draftBlock)||hasPending} onClick={()=>void action(exportSpec)}>Esporta configurazione ORB</button></div>
@@ -739,10 +846,10 @@ export default function StrategyLabClient() {
                 <label>Importa configurazione pipeline<input type="file" accept=".json,application/json" disabled={hasPending} onChange={e=>{const f=e.target.files?.[0];if(f)void action(()=>importSpec(f));e.target.value='';}}/></label>
                 <p className="sl-help">Import/export solo configurazione, non dati o risultati. Il file ha un’impronta semantica; una nuova versione avrà propria identità.</p>{builderPreview&&<BuilderPreview data={builderPreview}/>}
               </>:rule===ADVANCED_RULE&&advancedDraft&&advancedCatalog?<>
-                <label>Modello avanzato<select value="" onChange={e=>{if(e.target.value){changeAdvancedDraft(advancedTemplate(advancedCatalog,e.target.value));setCloneBase(null);}}}><option value="">Scegli un modello (sostituisce la bozza)</option>{advancedCatalog.templates.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}</select></label>
+                <label>Modello avanzato<select value="" disabled={hasManualDraft(advancedDraft)} onChange={e=>{if(e.target.value){changeAdvancedDraft(advancedTemplate(advancedCatalog,e.target.value));setCloneBase(null);}}}><option value="">Scegli un modello (sostituisce la bozza)</option>{advancedCatalog.templates.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}</select></label>
                 <AdvancedBuilder catalog={advancedCatalog} draft={advancedDraft} onChange={changeAdvancedDraft} manualPreview={(file,derivations)=>void action(()=>previewAdvancedFile(file,derivations))} readFile={readLocalFile} run={work=>void action(work)} onEvidenceChange={()=>setBuilderPreview(null)}/>
                 <div className="sl-actions"><button type="button" disabled={Boolean(draftBlock)||hasPending} onClick={()=>void action(previewDraft)}>Prova filtri avanzati su esempio sintetico</button><button type="button" disabled={Boolean(draftBlock)||hasPending} onClick={()=>void action(exportSpec)}>Esporta configurazione avanzata</button></div>
-                <label>Importa configurazione avanzata<input type="file" accept=".json,application/json" disabled={hasPending} onChange={e=>{const f=e.target.files?.[0];if(f)void action(()=>importSpec(f));e.target.value='';}}/></label><p className="sl-help">Import/export solo configurazione immutabile. Nessun dato o risultato incluso.</p>{builderPreview&&<AdvancedPreview data={builderPreview}/>}
+                <label>Importa configurazione avanzata<input type="file" accept=".json,application/json" disabled={hasPending||hasManualDraft(advancedDraft)} onChange={e=>{const f=e.target.files?.[0];if(f)void action(()=>importSpec(f));e.target.value='';}}/></label><p className="sl-help">Import/export solo configurazione immutabile. Nessun dato o risultato incluso.</p>{builderPreview&&<AdvancedPreview data={builderPreview}/>}
               </>:family&&rule!==PIPELINE_RULE&&rule!==ADVANCED_RULE?<div className="sl-form-grid">{[...family.required_parameters,...family.optional_parameters].map(key=>{const values=jsonObject(parameters);const value=typeof values[key]==='string'?String(values[key]):'';const change=(v:string)=>{const next={...values};if(!v&&family.optional_parameters.includes(key))delete next[key];else next[key]=v;setParameters(JSON.stringify(next));setLintFeedback('');};return <label key={key}>{PARAMETER_LABELS[key]??key}{family.optional_parameters.includes(key)?' (facoltativo)':''}{['timeframe','confirmation_timeframe'].includes(key)?<select value={value} onChange={e=>change(e.target.value)}>{(key==='confirmation_timeframe'?['none',...QUANT_FRAMES]:QUANT_FRAMES).map(v=><option key={v} value={v}>{v==='none'?'Nessuno':v}</option>)}</select>:<input value={value} inputMode={PARAMETER_INTS.has(key)?'numeric':PARAMETER_TEXT.has(key)?'text':'decimal'} maxLength={160} onChange={e=>change(e.target.value)}/>}</label>;})}</div>:<p className="sl-help">Regola non disponibile nel catalogo corrente.</p>}
               {lintFeedback&&<p className="sl-help" role="status">{lintFeedback}</p>}
               <label>Motore della nuova versione (server)<input readOnly value={engineVersion} maxLength={80} /></label>
@@ -756,13 +863,24 @@ export default function StrategyLabClient() {
             </fieldset>
           </section>
         </div>
+        </div>
+        <div hidden={!workspacePanelVisible(workspaceArea,'sources')} className="sl-workflow-view" aria-label="Dati">
+          <section className="sl-panel"><h2>Dati storici autorizzati</h2><p>Il dataset si convalida prima della simulazione guidata. Puoi utilizzare il tuo CSV o JSON autorizzato; non serve un collegamento live.</p>{!selectedVersionInfo&&<p>Seleziona prima una strategia e una versione nell’area Strategie.</p>}</section>
         {sourceInfo&&<section className="sl-panel"><h2>Fonti e disponibilità dati</h2><p>Calendari, mapping e strumenti di esempio sono fixture, non una conferma di copertura reale. Accesso privato alle sole anteprime già autorizzate; raccolta continua e persistenza provider non abilitate.</p><details><summary>Stato tecnico delle fonti</summary><pre className="sl-json">{JSON.stringify(sourceInfo,null,2)}</pre></details></section>}
+        </div>
+        {advancedVisited&&<div hidden={!workspacePanelVisible(workspaceArea,'advanced')} className="sl-workflow-view" aria-label="Strumenti avanzati">
+          <section className="sl-panel"><h2>Strumenti avanzati</h2><p>Ricerca sperimentale, portafogli, watchlist, monitoraggio e dati quantitativi. Non fanno parte del percorso essenziale e non avviano ordini o acquisizione automatica.</p></section>
         {sourceInfo&&object(sourceInfo.portfolio_research_history??{}).available===true&&<PortfolioHistoryPanel busy={busy} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} list={loadPortfolioHistory} detail={loadPortfolioRecord} dispose={disposePortfolioRecord}/>}
         {sourceInfo&&object(sourceInfo.research_preview??{}).adjustment_preview===true&&<AdjustmentPanel blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} request={async body=>{const ticket=activeTicket();const out=await api(ROOT+'/adjustment-preview',body);assertCurrent(ticket);return out;}}/>}
         {sourceInfo&&object(sourceInfo.research_preview??{}).watchlist_manager===true&&<WatchlistPanel selected={selectedVersionInfo} activeVersion={selected?.active_version_id??null} archived={!!selected?.archived_at} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} request={monitoringRequest}/>}
         {sourceInfo&&object(sourceInfo.research_preview??{}).monitoring_dashboard===true&&<MonitoringPanel selected={selectedVersionInfo} activeVersion={selected?.active_version_id??null} archived={!!selected?.archived_at} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} request={monitoringRequest}/>}
         {sourceInfo&&object(sourceInfo.research_preview??{}).screening===true&&<ResearchPanel savedWatchlistEnabled={object(sourceInfo.research_preview??{}).watchlist_manager===true} strategies={strategies.items} selected={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':'')} run={work=>void action(work)} readFile={readLocalFile} request={researchPreview} loadVersion={loadResearchVersion} loadSaved={loadResearchWatchlist}/>}
+        </div>}
+        <section hidden={!workspacePanelVisible(workspaceArea,'guided')} className="sl-panel" aria-label="Calcolatore manuale">
+          <PositionSizer/>
+        </section>
         {selected && <>
+          <div hidden={!workspacePanelVisible(workspaceArea,'strategies')} className="sl-workflow-view" aria-label="Versioni della strategia">
           <section className="sl-panel">
             <h2>{selected.name}</h2><p>Revisione {selected.revision} · {selected.archived_at?'Archiviata · ultima versione attiva conservata:':'Versione attiva:'} {selected.active_version_id ?? 'nessuna'}</p>
             <fieldset disabled={Boolean(writeBlock)||hasPending||archiveIntent!==null}><label>Nuovo nome della strategia (solo metadati)<input value={renameName} maxLength={160} onChange={e=>setRenameName(e.target.value)}/></label><button type="button" disabled={!renameName.trim()||renameName.trim()===selected.name} onClick={()=>void action(renameSelected)}>Salva nuovo nome strategia</button><p className="sl-help">Non modifica versioni, nome storico, motore o risultati. Revisione attesa {selected.revision}.</p></fieldset><button type="button" disabled={Boolean(writeBlock)||hasPending||archiveIntent!==null} onClick={prepareArchive}>{selected.archived_at?'Ripristina strategia':'Archivia strategia'}</button>
@@ -780,26 +898,34 @@ export default function StrategyLabClient() {
               </button>
             </li>)}</ul>
             {versions.next && <button type="button" disabled={busy} onClick={() => void action(moreVersions)}>Carica altre versioni</button>}
-            <label>Versione da utilizzare<select disabled={busy || !versions.items.length} value={versionId} onChange={event => {const item=versions.items.find(v=>v.version_id===event.target.value);if(item)void action(()=>chooseVersion(selected.id,item));}}>
+            <label>Versione da utilizzare<select disabled={busy || !versions.items.length || hasManualDraft(advancedDraft)} value={versionId} onChange={event => {const item=versions.items.find(v=>v.version_id===event.target.value);if(item)void action(()=>chooseVersion(selected.id,item));}}>
               <option value="" disabled>Seleziona una versione</option>
               {versions.items.map(item => <option value={item.version_id} key={item.version_id}>v{item.version_number} {item.is_active ? '· Attiva' : ''}</option>)}
             </select></label>
+            {versionSelection.kind==='error'&&<p role="alert">{versionSelection.reason}</p>}
+            {selectionBlocked&&<button type="button" disabled={busy||hasManualDraft(advancedDraft)} onClick={leaveReadOnlyVersion}>Torna alle strategie e avvia una nuova bozza</button>}
+            {historicalFallback&&<section aria-label="Versione storica in sola lettura"><h3>Versione storica in sola lettura</h3><p role="status">{historicalFallback.reason} Nessuna modifica o simulazione da questa versione. Seleziona un’altra versione compatibile per duplicarla.</p><pre>{JSON.stringify(historicalFallback.version,null,2)}</pre></section>}
             {selectedVersionInfo&&<p className="sl-help">Specifica selezionata v{selectedVersionInfo.version_number} · {selectedVersionInfo.rule} · motore storico {selectedVersionInfo.engine_version}. Per aggiungere una nuova versione occorre duplicarla.</p>}
-            <button type='button' disabled={busy||!canWrite||!selectedVersionInfo||transitionWarning} onClick={()=>void action(async()=>cloneSelected())}>Duplica questa versione e modifica</button>
+            <button type='button' disabled={busy||!canWrite||!selectedVersionInfo||transitionWarning||hasManualDraft(advancedDraft)} onClick={()=>void action(async()=>cloneSelected())}>Duplica questa versione e modifica</button>
             <fieldset disabled={busy || !canWrite || transitionWarning || Boolean(selected.archived_at)}>
               <label>Motivo della promozione<input value={promotionReason} onChange={event => setPromotionReason(event.target.value)} maxLength={1000} /></label>
               <button type="button" disabled={!selectedVersion || !selectedVersionInfo || selectedVersion.is_active || !promotionReason.trim()} onClick={() => void action(promote)}>Attiva versione selezionata</button>
             </fieldset>
             {selectedVersion?.is_active?<p className="sl-help">Versione già attiva.</p>:!promotionReason.trim()?<p className="sl-help">Per attivare una versione, selezionala e indica il motivo.</p>:null}
           </section>
+          </div>
+          <div hidden={!workspacePanelVisible(workspaceArea,'guided')} className="sl-workflow-view" aria-label="Importazione e simulazione guidate">
           {selectedVersionInfo?.rule===SESSION_ORB_RULE&&selectedVersionInfo.version_id===versionId&&<SessionOrbHistorical key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} run={work=>void action(work)} readFile={readLocalFile} submit={async dataset=>{const ticket=activeTicket(),v=selectedVersionInfo;const result=await api(`${ROOT}/${selected.id}/session-orb-preview`,{version_id:v.version_id,dataset});assertCurrent(ticket);if(result.valid!==true||result.persisted!==false||result.synthetic!==false||result.version_id!==v.version_id||result.version_hash!==v.content_hash)throw new Error('Risultato ORB non corrispondente alla versione selezionata.');return result;}}/>}
           {selectedVersionInfo?.rule===ADVANCED_RULE&&selectedVersionInfo.version_id===versionId&&families.find(f=>f.rule===ADVANCED_RULE)?.advanced_catalog?.capital_simulation_available===true&&<CapitalPanel key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} others={strategies.items.map(s=>s.id===selected.id?selected:s)} run={work=>void action(work)} readFile={readLocalFile} loadOther={loadCapitalOther} submit={executeCapital} onPreviewInvalidated={()=>setDetails(current=>isTransientCapitalDetails(current)?null:current)} portfolioHistoryAvailable={!!sourceInfo&&object(sourceInfo.portfolio_research_history??{}).available===true} research={sourceInfo&&object(sourceInfo.research_preview??{}).chronological_study===true?studyPreview:undefined} researchSave={sourceInfo&&object(sourceInfo.derived_research_history??{}).available===true?input=>saveResearch('chronological_study',input):undefined} compareVersions={versions.items.map(v=>({id:v.version_id,label:`v${v.version_number} · ${v.content_hash.slice(0,12)}`}))}/>}
           {selectedVersionInfo&&(selectedVersionInfo.rule===PIPELINE_RULE||versionBacktestPolicy(selectedVersionInfo,versionId).allowed)&&selectedVersionInfo.version_id===versionId&&<HistoricalWizard key={selectedVersionInfo.version_id} version={selectedVersionInfo} blocked={writeBlock||(selected.archived_at?'Strategia archiviata: ripristina prima di collaudare.':'')} run={work=>void action(work)} readFile={readLocalFile} validate={dataset=>api(`${ROOT}/${selected.id}/import-validate`,{version_id:versionId,dataset})} save={executePipelineBacktest}/>}
+          </div>
+          {advancedVisited&&<div hidden={!workspacePanelVisible(workspaceArea,'advanced')} className="sl-workflow-view" aria-label="Ricerca quantitativa della strategia">
           {sourceInfo&&object(sourceInfo.research_preview??{}).adaptive_model===true&&selectedVersionInfo?.rule==='quant_l1_residual_v1'&&selectedVersionInfo.version_id===versionId&&<AdaptivePanel key={selectedVersionInfo.version_id} version={selectedVersionInfo} guided={guidedQuant} blocked={writeBlock||(hasPending?'Verifica l’operazione precedente.':selected.archived_at?'Strategia archiviata: ripristina prima di studiare.':selected.active_version_id!==versionId?'Attiva prima la versione quantitativa selezionata.':'')} run={work=>void action(work)} readFile={readLocalFile} request={adaptivePreview} save={sourceInfo&&object(sourceInfo.derived_research_history??{}).available===true?input=>saveResearch('offline_model',input):undefined}/> }
           {sourceInfo&&object(sourceInfo.derived_research_history??{}).available===true&&<ResearchHistoryPanel key={selected.id} busy={busy||!sessionVisible} run={work=>void action(work)} list={loadResearchHistory} detail={loadResearchRecord} rank={rankResearch} dispose={disposeResearch} versions={versions.items.map(v=>({id:v.version_id,label:`v${v.version_number}`}))}/> }
           <section className="sl-panel" aria-labelledby="sl-quant-title">
             <h2 id="sl-quant-title">Motore quantitativo · L1 + residuo</h2>
             <p>Rilevazione sperimentale, con lookback e orizzonte distinti, conferma a timeframe superiore, calibrazione sui soli esiti precedenti, stime di probabilità, costo e rischio. Nessun ordine reale.</p>
+            {!quantStatus&&<button type="button" disabled={busy} onClick={()=>void action(()=>loadQuantStatus(selected.id))}>Leggi stato motore quantitativo</button>}
             {quantStatus && <>
               <p>Scenario sintetico: {quantStatus.fixture_available===true ? 'disponibile per la versione attiva' : 'attiva una versione quantitativa'}.</p>
               {quantStatus.fixture_available!==true&&<p className="sl-help" role="status">Seleziona e attiva una versione L1 + residuo non archiviata per usare questi controlli.</p>}
@@ -835,13 +961,15 @@ export default function StrategyLabClient() {
               <p className="sl-help">Le osservazioni sono generate sul server, etichettate come sintetiche e salvate nello storico. Le serie insufficienti non producono valori inventati. Il numero di campioni è limitato dal costo computazionale. Timeframe/orizzonti o lookback lunghi possono lasciare evidenza insufficiente.</p>
             </>}
           </section>
-          <div className="sl-columns">
+          </div>}
+          <div hidden={!workspacePanelVisible(workspaceArea,'technical-backtest')} className="sl-workflow-view" aria-label="Compatibilità backtest">
             <section className="sl-panel" aria-labelledby="sl-backtest-title">
+              <details open={workspaceArea==='advanced'?true:undefined}><summary>Backtest JSON (compatibilità tecnica)</summary>
               <h2 id="sl-backtest-title">Backtest simulato</h2>
               <p>Versione selezionata: {selectedVersion ? `v${selectedVersion.version_number}` : 'nessuna'}. Importa i dati normalizzati di cui disponi; nessun dato esterno viene scaricato.</p>
               <p className="sl-help">Il JSON contiene tre sezioni: <code>manifest</code> (intervallo, as_of, expected_interval_seconds, dataset_snapshot_hash SHA-256, calendar_version, trade_spec ed execution_policy), <code>bars</code> (array symbol, bar_start, bar_end, available_at, open, high, low, close, volume), <code>cost_model</code> (versione e costi). I prezzi e costi decimali vanno come stringhe; hash e disponibilità temporale sono verificati dal motore. Non è una previsione finanziaria.</p>
               {!backtestPolicy.allowed&&<p className='sl-help' role='status'>{backtestPolicy.reason}</p>}
-              <fieldset disabled={busy || !canWrite || transitionWarning || Boolean(selected.archived_at) || !backtestPolicy.allowed}>
+              <fieldset disabled={busy || !canWrite || transitionWarning || hasManualDraft(advancedDraft) || Boolean(selected.archived_at) || !backtestPolicy.allowed}>
                 <label>Importa file JSON<input type="file" accept="application/json,.json" onChange={event => {
                   const file = event.target.files?.[0]; if (!file) return;
                   void action(async () => { if (file.size > MAX_INPUT_BYTES) throw new Error('Il file supera il limite consentito.'); const ticket = activeTicket(); const text = await file.text(); assertCurrent(ticket); setBacktestInput(text); });
@@ -849,7 +977,10 @@ export default function StrategyLabClient() {
                 <label>Dati JSON del test<textarea rows={10} value={backtestInput} onChange={event => setBacktestInput(event.target.value)} placeholder={'{"manifest": {...}, "bars": [...], "cost_model": {...}}'} /></label>
                 <button type="button" disabled={!selectedVersion || !backtestPolicy.allowed || !backtestInput.trim()} onClick={() => void action(executeBacktest)}>Esegui backtest</button>
               </fieldset>
+              </details>
             </section>
+          </div>
+          <div hidden={!workspacePanelVisible(workspaceArea,'results')} className="sl-workflow-view" aria-label="Risultati">
             <section className="sl-panel" aria-labelledby="sl-history-title">
               <h2 id="sl-history-title">Storico dei test</h2>
               {runHistoryNeedsRead?<><p role="status">Visibilità dello storico da rileggere: i risultati in memoria sono stati rimossi.</p><button type="button" disabled={busy} onClick={()=>void action(reloadRunHistory)}>Ricarica storico test</button></>:!runs.items.length&&<p>Nessun test registrato.</p>}
@@ -861,8 +992,9 @@ export default function StrategyLabClient() {
               <p className="sl-help">I forward test registrati appaiono qui; questa pagina non avvia un processo automatico.</p>
             </section>
           </div>
-          {details && <section className="sl-panel"><div className="sl-toolbar"><h2>{details.title}</h2><button type="button" onClick={() => {setViewedRun(null);setDetails(null);}}>Chiudi dettagli</button></div><QuantResearchSummary data={details.data}/><PipelineRunSummary data={details.data}/><CapitalSummary data={details.data}/><details><summary>Dati tecnici (facoltativi)</summary><pre className="sl-json">{JSON.stringify(details.data, null, 2)}</pre></details></section>}
+          {details && <section className="sl-panel" aria-label="Dettaglio selezionato"><div className="sl-toolbar"><h2>{details.title}</h2><button type="button" onClick={() => {setViewedRun(null);setDetails(null);}}>Chiudi dettagli</button></div><QuantResearchSummary data={details.data}/><PipelineRunSummary data={details.data}/><CapitalSummary data={details.data}/><details><summary>Dati tecnici (facoltativi)</summary><pre className="sl-json">{JSON.stringify(details.data, null, 2)}</pre></details></section>}
         </>}
+        {!selected&&(workspaceArea==='backtest'||workspaceArea==='results')&&<section className="sl-panel"><h2>{workspaceArea==='backtest'?'Backtest':'Risultati'}</h2><p>Seleziona prima una strategia nell’area Strategie.</p><button type="button" onClick={()=>openArea('strategies')}>Vai alle strategie</button></section>}
       </>}
     </main>
   );

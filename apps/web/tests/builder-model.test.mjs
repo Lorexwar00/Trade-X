@@ -74,3 +74,48 @@ test('recurring ORB typed defaults and canonical spec-only roundtrip, legacy exp
  const version={rule:SESSION_ORB_RULE,engine_version:SESSION_ORB_ENGINE,version_id:'x',version_number:1,strategy_id:'s',content_hash:'a'.repeat(64),parameters:p};
  assert.deepEqual(JSON.parse(cloneVersionDraft(version).parameters),p);assert.equal(versionBacktestPolicy(version,'x').allowed,false);
 });
+test('F2 template roundtrip and mixed timeframe rejected',()=>{
+ const d=advancedTemplate(ac,'workflow-zone'),p=compileAdvanced(d,ac);
+ assert.deepEqual(compileAdvanced(hydrateAdvanced(p,ac),ac),p);
+ assert.equal(d.stages[3].group.filters.length,4);
+ d.stages[3].group.filters[1].left.stream='hour';
+ assert.throws(()=>compileAdvanced(d,ac));
+});
+test('F2C rejects malformed wire fields, invalid retest and contrary flags',()=>{
+ const params=compileAdvanced(advancedTemplate(ac,'workflow-zone'),ac);
+ for(const mutate of [
+  p=>p.stages[0].repeat='1',p=>p.stages[0].window_bars=true,p=>p.stages[0].kind=['positive'],
+  p=>p.stages[0].group.filters[0].right.spare=1,p=>p.stages[0].group.filters[0].left.extra=true,
+  p=>p.stages[1].group.filters[0].right.value='2',p=>p.stages[1].group.filters[0].right.value=1,
+  p=>p.stages[1].group.filters[0].operator='cross_up',p=>p.stages[3].group.mode='any',
+  p=>p.stages[3].group.filters[3].negate=true,p=>p.streams[0].symbol='OTHER',
+  p=>p.stages[1].max_elapsed_minutes=1441,p=>p.stages[2].repeat=17,
+  p=>p.stages[3].group.filters[1].left.stream='hour',
+  p=>p.stages[3].group.filters[3].right.ref.stream='bias'
+ ]){
+  const p=JSON.parse(params.pipeline);mutate(p);
+  assert.throws(()=>hydrateAdvanced({...params,pipeline:JSON.stringify(p)},ac));
+ }
+});
+test('F2C enabled fields min, max, type and MACD dependencies',()=>{
+ for(const [metric,m] of Object.entries(ac.metrics).filter(([,x])=>x.workflow_v1)){
+  const d=advancedTemplate(ac,'workflow-zone');
+  d.stages=d.stages.slice(0,1);
+  const f=d.stages[0].group.filters[0];
+  f.right={kind:'threshold',value:'0'};
+  for(const period of [m.period_min,m.period_max,m.period_min-1,m.period_max+1,1.5,'2',true]){
+   f.left.indicator={...m.defaults,period};
+   if(m.parameters.includes('slow_period'))f.left.indicator.slow_period=200;
+   const valid=Number.isInteger(period)&&period>=m.period_min&&period<=m.period_max;
+   assert.equal(Object.keys(validateAdvanced(d,ac)).length===0,valid,metric+' '+period);
+  }
+  if(metric.startsWith('macd_')){
+   f.left.indicator={...m.defaults,slow_period:m.defaults.period};
+   assert.throws(()=>compileAdvanced(d,ac));
+   if(metric!=='macd_line'){
+    f.left.indicator={...m.defaults,signal_period:201};
+    assert.throws(()=>compileAdvanced(d,ac));
+   }
+  }
+ }
+});

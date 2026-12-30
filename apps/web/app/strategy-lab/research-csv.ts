@@ -1,4 +1,5 @@
 /** Exact typed caller metadata envelopes, no provider fetching or inference. */
+import {strictCsvInstant} from './strict-instant.ts';
 import type {Obj} from './builder-model';
 import type {CsvRow} from './normalized-csv';
 import type {VerifiedVersion} from './version-policy';
@@ -8,7 +9,6 @@ export const NEWS_SOURCE_COLUMNS=['id','description','rights_reference','rights_
 export const NEWS_EVENT_COLUMNS=['story_id','item_id','revision','source_id','published_at','available_at','headline','url','market_mics','countries','instrument_ids','categories','event_type','status','scheduled_at','released_at'] as const;
 export const NEWS_EVENT_NULLABLE=['url','instrument_ids','scheduled_at','released_at'];
 const TOKEN=/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}$/;
-const MICRO=/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/;
 const MARKETS=/^[A-Z0-9][A-Z0-9._:-]{0,31}$/;
 const SYMBOL=/^[A-Z0-9][A-Z0-9._:/-]{0,31}$/;
 const ASSET_CLASSES=['equity','etf','crypto','forex','commodity','index','future','other'];
@@ -19,7 +19,7 @@ function exact(row:CsvRow,keys:readonly string[]){if(!row||Object.keys(row).leng
 function text(x:string|null,max:number){if(typeof x!=='string'||!x.trim()||x.length>max||/[\x00-\x1f]/.test(x))throw Error('Testo obbligatorio e limitato.');return x.trim();}
 function token(x:string|null){if(typeof x!=='string'||!TOKEN.test(x))throw Error('Identità esplicita non valida.');return x;}
 function matches(x:string|null,p:RegExp){if(typeof x!=='string'||!p.test(x))throw Error('Identità/valuta/paese non validi.');return x;}
-export function researchInstant(x:string|null){if(typeof x!=='string'||!MICRO.test(x)||!Number.isFinite(Date.parse(x)))throw Error('Timestamp ISO con fuso esplicito, massimo sei decimali.');return x;}
+export function researchInstant(x:string|null){return strictCsvInstant(x);}
 function revision(x:string|null){if(typeof x!=='string'||!/^[1-9]\d{0,6}$/.test(x)||Number(x)>1_000_000)throw Error('Revisione intera positiva richiesta.');return Number(x);}
 function boolean(x:string|null){if(x!=='true'&&x!=='false')throw Error('Booleano esplicito true/false richiesto.');return x==='true';}
 function choice<T extends string>(x:string|null,allowed:readonly T[]):T{if(x===null||!allowed.includes(x as T))throw Error('Valore enumerato non valido.');return x as T;}

@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {prepareAlertDraft,readAlertPreview} from '../app/strategy-lab/manual-alert-model.ts';
+import {workspacePanelVisible} from '../app/strategy-lab/workspace-navigation.ts';
+import {isTemporaryPreviewPath} from '../app/strategy-lab/session-gate.ts';
+const id='11111111-1111-4111-8111-111111111111';
+const instrument={id,label:'COT',group_label:'Settimanali',cadence_unit:'week',cadence_every:1,fields:[{key:'net',label:'Net',unit:'contracts'}],created_at:'2026-07-14T20:00:00Z'};
+const draft={target_id:id,cadence_unit:'week',cadence_every:1,timezone:'Europe/Rome',wall_time:'09:00',anchor_date:'2026-07-15'};
+const body=prepareAlertDraft(draft,[instrument]);
+const cutoff='2026-07-18T19:30:00+00:00';
+const snapshot={instrument,cutoff,current:null,previous:null,provenance_kind:'owner_declared',history_is_verified_feed:false};
+const result={snapshot,historical_replay_verified:false,manual_execution_enabled:false,alert_preview:{target_kind:'manual_instrument',target_id:id,anchor_date:draft.anchor_date,schedule:body.draft,cutoff,previous_due_at:'2026-07-15T07:00:00+00:00',next_due_at:'2026-07-22T07:00:00+00:00',status:'pending_update',persisted:false,dispatch_enabled:false,actual_alerts_enabled:false}};
+test('typed target and custom anchored recurrence',()=>{assert.equal(body.draft.local_weekday,3);const monthly=prepareAlertDraft({...draft,cadence_unit:'month',cadence_every:3},[instrument]);assert.equal(monthly.draft.local_day,15);assert.equal(monthly.draft.local_weekday,null);assert.throws(()=>prepareAlertDraft({...draft,target_id:'other'},[instrument]));assert.throws(()=>prepareAlertDraft({...draft,cadence_unit:'month',anchor_date:'2026-07-31'},[instrument]));assert.throws(()=>prepareAlertDraft({...draft,anchor_date:'2026-02-30'},[instrument]));});
+test('response exact draft, owner-scoped snapshot and truthful non-dispatch flags',()=>{assert.equal(readAlertPreview(result,body).status,'pending_update');for(const patch of [{persisted:true},{dispatch_enabled:true},{actual_alerts_enabled:true},{target_id:'wrong'},{status:'receipt_since_slot'},{next_due_at:cutoff},{schedule:{...body.draft,cadence_every:2}}])assert.throws(()=>readAlertPreview({...result,alert_preview:{...result.alert_preview,...patch}},body));});
+test('separate workspace and transient path only',()=>{for(const panel of ['strategies','sources','guided','technical-backtest','results','advanced'])assert.equal(workspacePanelVisible('alerts',panel),false);const root='/api/strategy-lab/strategies';assert.equal(isTemporaryPreviewPath(root+'/manual-instruments/'+id+'/alert-preview',root),true);for(const path of [root+'/manual-instruments/'+id+'/observations',root+'/manual-instruments/bad/alert-preview',root+'/manual-instruments/'+id+'/alert-preview?x=1',root+'/manual-instruments/'+id+'/alert-preview/extra'])assert.equal(isTemporaryPreviewPath(path,root),false);});

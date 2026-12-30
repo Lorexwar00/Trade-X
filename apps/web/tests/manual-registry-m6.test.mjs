@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {prepareInstrument,prepareObservation,readSnapshot,readList,newObservation,explicitInstant} from '../app/strategy-lab/manual-registry-model.ts';
+import {workspacePanelVisible} from '../app/strategy-lab/workspace-navigation.ts';
+const id='11111111-1111-4111-8111-111111111111',oid='22222222-2222-4222-8222-222222222222',pid='33333333-3333-4333-8333-333333333333',next='44444444-4444-4444-8444-444444444444';
+const draft={label:'COT',group_label:'Trimestrali',cadence_unit:'month',cadence_every:3,fields:[{key:'net',label:'Net',unit:'contracts'}]};
+const instrument={id,...draft,created_at:'2026-01-01T00:00:00Z'};
+const current={id:oid,instrument_id:id,reference_at:'2026-12-20T12:00:00.123456Z',external_available_at:'2026-12-21T12:00:00Z',recorded_at:'2026-12-21T13:00:00Z',revision:2,quality:'accepted',provenance:'manual',field_values:{net:'1234567890123456789.123456789012'}};
+const previous={...current,id:pid,reference_at:'2026-12-13T12:00:00Z',revision:1};
+const envelope={manual_execution_enabled:false,historical_replay_verified:false,snapshot:{instrument,cutoff:'2026-12-22T00:00:00Z',current,previous,provenance_kind:'owner_declared',history_is_verified_feed:false}};
+test('registry grouping and custom cadence with bounded typed fields',()=>{assert.equal(prepareInstrument(draft,id).cadence_every,3);assert.equal(readList({instruments:[instrument],groups:['Trimestrali'],manual_execution_enabled:false})[0].fields[0].unit,'contracts');assert.throws(()=>prepareInstrument({...draft,fields:[...draft.fields,...draft.fields]},id));assert.throws(()=>readList({instruments:[instrument],groups:['Falso'],manual_execution_enabled:false}));});
+test('current and previous snapshot identities and exact decimals; no claims of replay',()=>{const s=readSnapshot(envelope,id);assert.equal(s.current.field_values.net,current.field_values.net);assert.equal(s.previous.id,pid);assert.throws(()=>readSnapshot(envelope,next));assert.throws(()=>readSnapshot({...envelope,manual_execution_enabled:true},id));assert.throws(()=>readSnapshot({...envelope,snapshot:{...envelope.snapshot,previous:{...previous,reference_at:current.reference_at}}},id));});
+test('CAS only known current/previous references; new reference is strictly newer, exact micros',()=>{const s=readSnapshot(envelope,id),d={...newObservation(s.instrument),external_available_at:'2026-12-23T12:00:00+01:00',provenance:'CFTC',values:{net:'1234567890123456789.123456789012'}};let a=prepareObservation(s,{...d,referenceMode:'current'},next);assert.equal(a.expected_revision,2);assert.equal(a.reference_at,current.reference_at);assert.equal(a.values.net,current.field_values.net);a=prepareObservation(s,{...d,referenceMode:'previous'},next);assert.equal(a.expected_revision,1);a=prepareObservation(s,{...d,reference_at:'2026-12-20T13:00:00.123457+01:00'},next);assert.equal(a.expected_revision,0);assert.throws(()=>prepareObservation(s,{...d,reference_at:'2026-12-20T13:00:00.123456+01:00'},next));assert.throws(()=>prepareObservation(s,{...d,referenceMode:'current',values:{net:'1e2'}},next));assert.equal(prepareObservation(s,{...d,quality:'unverified',referenceMode:'current',values:{net:''}},next).values.net,null);assert.throws(()=>explicitInstant('2026-12-20T12:00:00'));assert.throws(()=>explicitInstant('2026-12-20T12:00:00-00:00'));});
+test('manual registry is not an implicit strategy or advanced panel',()=>{for(const panel of ['strategies','sources','guided','technical-backtest','results','advanced'])assert.equal(workspacePanelVisible('manual',panel),false);});
+test('source guards: snapshot re-read resets draft; session shield remembers uncertain manual write without payload',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const panel=readFileSync(new URL('../app/strategy-lab/manual-registry-panel.tsx',import.meta.url),'utf8');
+ const client=readFileSync(new URL('../app/strategy-lab/client.tsx',import.meta.url),'utf8');
+ assert.match(panel,/async function refreshSnapshot\(id:string\)\{[^}]*setObservation\(newObservation\(s.instrument\)\)/);
+ assert.match(panel,/setAttempt\(a\);onAttempt\(true\);setReceipt\(''\);await submit\(a\)/);
+ assert.match(panel,/setAttempt\(null\);onAttempt\(false\)/);
+ assert.match(client,/const manualAttemptPending=useRef\(false\)/);
+ assert.match(client,/if\(archiveAttempt.current\|\|renameAttempt.current\|\|runAttempt.current\|\|manualAttemptPending.current\|\|alertAttemptBody\.current!==null\)\{\s*markManualAttempt\(false\);markAlertAttempt\(null\);[\s\S]*?requireArchiveVerification\(\)/);
+ assert.match(client,/if\(manualAttemptPending.current && [^\n]*throw Error\('Verifica prima il tentativo nel registro manuale\.'/);
+ assert.match(client,/if\(manualAttemptPending.current\|\|alertAttemptBody\.current!==null\)\{markManualAttempt\(false\);markAlertAttempt\(null\);requireArchiveVerification\(\);\}/);
+});

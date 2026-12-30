@@ -1,4 +1,5 @@
 /** Caller-declared advanced evidence; no clock, source, quantity or gap inference. */
+import {strictCsvInstant,strictTradingDay} from './strict-instant.ts';
 import type {StreamDoc} from './advanced-builder-model';
 import type {CsvRow} from './normalized-csv';
 import type {Derivation} from './resample-model';
@@ -25,8 +26,8 @@ export const blankAdvancedSession=():AdvancedSessionInput=>({open:'',close:'',tr
 const emptyRows=()=>({name:'',rows:[]});
 export function blankAdvancedStream(id:string):AdvancedStreamInput{return {id,sessions:[blankAdvancedSession()],sessionName:'',files:{bars:emptyRows(),quotes:emptyRows(),trades:emptyRows(),complete:emptyRows(),depth:emptyRows()},volumeUnit:'unknown_or_ticks',quoteUnit:'unknown',quantitiesAsserted:false,tapeEnabled:false,tapeBasisAsserted:false,tick:'',depthEnabled:false,depthBasisAsserted:false,depthTick:''};}
 export function nullableAdvancedColumns(kind:AdvancedRowsKind):string[]{return kind==='bars'?['volume']:kind==='quotes'?['bid_size','ask_size']:[];}
-const instant=(s:string)=>{if(typeof s!=='string'||!/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(s)||!Number.isFinite(Date.parse(s)))throw Error('Timestamp ISO con fuso esplicito, massimo sei decimali; nessun troncamento.');return s;};
-const day=(s:string)=>{if(!/^\d{4}-\d\d-\d\d$/.test(s)||!Number.isFinite(Date.parse(s+'T00:00:00Z')))throw Error('Trading day ISO richiesto.');return s;};
+const instant=strictCsvInstant;
+const day=strictTradingDay;
 const decimal=(x:string|null,zero=false)=>{if(x===null||!/^\d+(?:\.\d{1,12})?$/.test(x)||x.length>40||(!zero&&!/[1-9]/.test(x)))throw Error('Decimale non negativo/positivo con punto richiesto.');return x;};
 const integer=(x:string|null,max:number,minimum=0)=>{if(x===null||!/^\d+$/.test(x)||x.length>15)throw Error('Intero non negativo richiesto.');const n=Number(x);if(!Number.isSafeInteger(n)||n<minimum||n>max)throw Error('Intero oltre limite consentito.');return n;};
 const checkRows=(rows:CsvRow[],kind:AdvancedRowsKind)=>{

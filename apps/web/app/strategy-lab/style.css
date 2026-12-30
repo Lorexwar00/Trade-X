@@ -45,3 +45,54 @@
 .strategy-live .sl-trace {overflow-wrap:anywhere;line-height:1.5;border-top:1px solid #355046;margin-top:8px;padding:5px 0;}
 .strategy-live .sl-trace ol,.strategy-live .sl-trace ul {padding-inline-start:1.3rem;}
 @media (max-width:520px){.strategy-live .sl-panel{padding:12px}.strategy-live .sl-form-grid{grid-template-columns:minmax(0,1fr)}.strategy-live button{min-height:44px}.strategy-live .sl-toolbar{align-items:flex-start}.strategy-live .sl-stage,.strategy-live .sl-filter{padding:8px}}
+
+/* Workspace navigation is presentation only; authorization remains server-side. */
+.strategy-live .sl-workflow {display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:20px 0 12px;padding:12px;border:1px solid #293b35;border-radius:8px;background:#10191b;}
+.strategy-live .sl-workflow button {flex:1 1 124px;text-align:center;}
+.strategy-live .sl-workflow .sl-advanced-nav {flex:0 1 auto;border-style:dashed;font-size:12px;}
+.strategy-live .sl-workflow-context {padding:8px 12px;background:#13221e;border-radius:5px;}
+.strategy-live .sl-workflow-view[hidden] {display:none!important;}
+.strategy-live details summary {cursor:pointer;color:#b9f6d0;}
+
+/* Compact analytical surfaces; shared tokens from app/style.css. */
+.strategy-live { max-width:1600px; padding:24px clamp(14px,3vw,32px) 48px; }
+.strategy-live .sl-heading { gap:14px; margin-bottom:12px; }
+.strategy-live h1 { font-size:clamp(24px,3vw,34px); letter-spacing:-.7px; color:var(--tx-text); }
+.strategy-live h2 { font-size:17px; color:var(--tx-text); margin-bottom:10px; }
+.strategy-live h3,.strategy-live h4 { font-size:14px; color:var(--tx-text); }
+.strategy-live p,.strategy-live .sl-help,.strategy-live .sl-list small { color:var(--tx-muted); }
+.strategy-live .sl-kicker,.strategy-live a,.strategy-live .sl-help code,.strategy-live details summary { color:var(--tx-accent); }
+.strategy-live .sl-toolbar,.strategy-live .sl-actions { gap:8px; }
+.strategy-live .sl-columns { gap:12px; }
+.strategy-live .sl-panel,.strategy-live .sl-workflow { background:var(--tx-panel); border:1px solid var(--tx-border); border-radius:8px; padding:14px; margin:10px 0; }
+.strategy-live .sl-workflow { display:flex; flex-wrap:wrap; gap:6px; padding:6px; margin:14px 0 10px; }
+.strategy-live .sl-workflow button { flex:1 1 124px; }
+.strategy-live .sl-workflow-context { background:var(--tx-sub); color:var(--tx-muted); }
+.strategy-live button { background:var(--tx-sub); color:var(--tx-text); border:1px solid var(--tx-border); border-radius:6px; min-height:32px; padding:6px 10px; }
+.strategy-live button:not(:disabled):hover { border-color:var(--tx-accent); }
+.strategy-live button[aria-pressed='true'] { background:var(--tx-sub); color:var(--tx-accent); border-color:var(--tx-accent); box-shadow:inset 0 -2px var(--tx-accent); }
+.strategy-live label { gap:4px; margin:8px 0; color:var(--tx-text); font-size:11.5px; }
+.strategy-live input,.strategy-live select,.strategy-live textarea { background:var(--tx-bg); color:var(--tx-text); border:1px solid var(--tx-border); border-radius:5px; padding:7px; font-size:12.5px; }
+.strategy-live input[aria-invalid=true],.strategy-live select[aria-invalid=true] { border-color:var(--tx-negative); }
+.strategy-live .sl-check input[type=checkbox] { accent-color:var(--tx-accent); }
+.strategy-live .sl-help { font-size:12px; }
+.strategy-live .sl-error,.strategy-live .sl-field-error { color:var(--tx-negative); }
+.strategy-live .sl-error { border-color:var(--tx-negative); }
+.strategy-live .sl-notice { color:var(--tx-positive); border-color:var(--tx-positive); }
+.strategy-live .sl-warning { border-color:var(--tx-warning); }
+.strategy-live .sl-json { background:var(--tx-bg); color:var(--tx-text); border-color:var(--tx-border); }
+.strategy-live .sl-stage,.strategy-live .sl-filter { background:var(--tx-sub); border-color:var(--tx-border); border-radius:7px; padding:10px; }
+.strategy-live .sl-filter { background:var(--tx-panel); }
+.strategy-live .sl-flow-viewport,.strategy-live .sl-trace { border-color:var(--tx-border); }
+.strategy-live .sl-flow-node { background:var(--tx-sub); color:var(--tx-text); border-color:var(--tx-accent); }
+.strategy-live .sl-flow-node:not(:last-child)::after { color:var(--tx-accent); }
+.strategy-live .sl-preview svg { color:var(--tx-accent); background:var(--tx-bg); border-color:var(--tx-border); }
+.strategy-live table { border-collapse:collapse; font-variant-numeric:tabular-nums; color:var(--tx-text); }
+.strategy-live th,.strategy-live td { border-bottom:1px solid var(--tx-border); padding:7px 8px; }
+.strategy-live th { color:var(--tx-muted); background:var(--tx-sub); font-size:11.5px; }
+.strategy-live :focus-visible { outline:2px solid var(--tx-accent); outline-offset:3px; }
+@media (max-width:620px) { .strategy-live { padding:16px 14px 32px; } .strategy-live .sl-panel,.strategy-live .sl-stage,.strategy-live .sl-filter { padding:10px; } .strategy-live button { min-height:44px; } .strategy-live input:not([type=checkbox]),.strategy-live textarea,.strategy-live select { min-height:44px; font-size:16px; } .strategy-live .sl-workflow { padding:4px; } }
+
+.strategy-live button,.strategy-live input,.strategy-live select,.strategy-live textarea { border-color:var(--tx-control-border); }
+.strategy-live button[aria-pressed='true'],.strategy-live button:not(:disabled):hover { border-color:var(--tx-accent); }
+.strategy-live input[aria-invalid=true],.strategy-live select[aria-invalid=true] { border-color:var(--tx-negative); }

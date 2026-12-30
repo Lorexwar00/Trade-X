@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal as D, DecimalException, localcontext
 from typing import Mapping, Sequence
+from datetime import datetime
 import re
 from app.strategy_lab.core import Bar, _decimal_context, _wilder_rsi
 from app.strategy_lab.filter_pipeline import _decimal_text, _parse_decimal, _shape
@@ -23,7 +24,25 @@ class Definition:
     unit:str; formula:str; fields:tuple[str,...]; period_min:int=2;period_max:int=200;recursive:bool=False
     extra:tuple[str,...]=()
 
+# Structure events use a bounded reference set, never future candles.
+STRUCTURE={
+ 'hh':('high','new confirmed high > previous confirmed high'),
+ 'lh':('high','new confirmed high < previous confirmed high'),
+ 'hl':('low','new confirmed low > previous confirmed low'),
+ 'll':('low','new confirmed low < previous confirmed low'),
+ 'bos_up':('high','prior close <= high and close > high'),
+ 'bos_down':('low','prior close >= low and close < low'),
+ 'sweep_high':('high','prior close <= level, high > level and close < level'),
+ 'sweep_low':('low','prior close >= level, low < level and close > level'),
+}
 DEF:Mapping[str,Definition]={
+ **{key:Definition('flag',rule+'; strict N/N pivots, latest confirmed in 6N+4 bars ending before event',
+                  (side,'close'),1,20) for key,(side,rule) in STRUCTURE.items()},
+ 'confirmed_swing_high':Definition('flag','1 iff high N bars ago strictly above N highs on both sides, known at right edge',('high',),1,50),
+ 'rma':Definition('price','Wilder smoothing of closes, SMA seed N, alpha=1/N',('close',),recursive=True),
+ 'high':Definition('price','High of the closed bar',('high',),1,1),
+ 'low':Definition('price','Low of the closed bar',('low',),1,1),
+ 'confirmed_swing_low':Definition('flag','1 iff low N bars ago strictly below all N lows on either side, available at right edge',('low',),1,50),
  'close':Definition('price','Last closed bar close',('close',),1,1),
  'sma':Definition('price','Arithmetic mean of last N closes',('close',)),
  'ema':Definition('price','SMA seed N; alpha=2/(N+1)',('close',),recursive=True),
@@ -31,9 +50,9 @@ DEF:Mapping[str,Definition]={
  'wma':Definition('price','Linear weights 1..N oldest to newest',('close',)),
  'rsi_wilder':Definition('oscillator_points','Wilder gain/loss seed; flat=50',('close',),recursive=True),
  'roc_pct':Definition('percent','100*(close/close[N previous]-1)',('close',)),
- 'macd_line':Definition('price','EMA(fast)-EMA(slow), each SMA seeded',('close',),recursive=True,extra=('slow_period',)),
- 'macd_signal':Definition('price','EMA(signal) of MACD line',('close',),recursive=True,extra=('slow_period','signal_period')),
- 'macd_histogram':Definition('price','MACD line less its signal EMA',('close',),recursive=True,extra=('slow_period','signal_period')),
+ 'macd_line':Definition('price','EMA(fast)-EMA(slow), each SMA seeded',('close',),period_max=199,recursive=True,extra=('slow_period',)),
+ 'macd_signal':Definition('price','EMA(signal) of MACD line',('close',),period_max=199,recursive=True,extra=('slow_period','signal_period')),
+ 'macd_histogram':Definition('price','MACD line less its signal EMA',('close',),period_max=199,recursive=True,extra=('slow_period','signal_period')),
  'adx_wilder':Definition('oscillator_points','Wilder directional movements/TR then DX SMA seed and Wilder smoothing',('high','low','close'),recursive=True),
  'stochastic_k':Definition('oscillator_points','100*(close-min low)/(max high-min low) last N; flat unavailable',('high','low','close')),
  'atr':Definition('price','Wilder mean of true range (prior close required)',('high','low','close'),recursive=True),
@@ -85,6 +104,8 @@ class Indicator:
     @property
     def minimum_bars(self):
         k,p=self.metric,self.period
+        if k in STRUCTURE:return 6*p+5
+        if k in ('confirmed_swing_low','confirmed_swing_high'):return 2*p+1
         if k.startswith('macd_'):return self.slow_period if k=='macd_line' else self.slow_period+self.signal_period-1
         if k=='adx_wilder':return 2*p
         if k in ('rsi_wilder','roc_pct','atr','atr_pct','donchian_prior_high','donchian_prior_low','close_vs_prior_max_close_pct','relative_volume'):return p+1
@@ -108,22 +129,33 @@ def parse_indicator(raw:object)->Indicator:
     return Indicator(f['metric'],f['period'],**kw)
 
 
+# Registry opt-in. The stage owns the clock, never an individual indicator.
+WORKFLOW_KEYS=frozenset((*STRUCTURE,'confirmed_swing_high','rma','ema','rsi_wilder','atr','macd_line','macd_signal','macd_histogram','close','high','low','confirmed_swing_low','sma','donchian_prior_high','donchian_prior_low'))
+
 def catalog()->dict:
     metrics={}
     for key,d in DEF.items():
         defaults={'metric':key,'period':min(20,d.period_max)}
+        if key in STRUCTURE or key=='confirmed_swing_high':defaults['period']=1
         if 'slow_period' in d.extra:defaults.update(period=12,slow_period=26)
         if 'signal_period' in d.extra:defaults['signal_period']=9
         if 'multiplier' in d.extra:defaults['multiplier']='2'
         if 'max_age_seconds' in d.extra:defaults['max_age_seconds']=10
         if key==DEPTH_METRIC:defaults['period']=5
         if 'benchmark_stream' in d.extra:defaults['benchmark_stream']='benchmark'
-        metrics[key]={'unit':d.unit,'formula':d.formula,'formula_version':FORMULA,'input_fields':list(d.fields),'period_min':d.period_min,'period_max':d.period_max,'recursive':d.recursive,'parameters':list(d.extra),'defaults':defaults,'available_without_feed':not key.startswith('quote_') and not key.startswith('l1_') and key not in TRADE_METRICS and key!=DEPTH_METRIC and 'benchmark_stream' not in d.extra}
+        metrics[key]={'workflow_v1':key in WORKFLOW_KEYS,'validity':'closed_at_cutoff_full_history' if key in WORKFLOW_KEYS else None,'unit':d.unit,'formula':d.formula,'formula_version':FORMULA,'input_fields':list(d.fields),'period_min':d.period_min,'period_max':d.period_max,'recursive':d.recursive,'parameters':list(d.extra),'defaults':defaults,'available_without_feed':not key.startswith('quote_') and not key.startswith('l1_') and key not in TRADE_METRICS and key!=DEPTH_METRIC and 'benchmark_stream' not in d.extra}
     return {'metrics':metrics,'gated_research':{k:dict(v) for k,v in RESEARCH_GATES.items()},'recursive_history':'up_to_4x_minimum; SMA/Wilder seeds; sensitivity at 2x minimum; no automatic performance claim'}
 
 @dataclass(frozen=True,slots=True)
+class Pivot:
+    level:D
+    at:datetime
+    confirmed:datetime
+    available:datetime
+
+@dataclass(frozen=True,slots=True)
 class Reading:
-    value:D|None;unit:str;sample_count:int;reason:str|None=None;sensitivity:D|None=None;warning:str|None=None
+    value:D|None;unit:str;sample_count:int;reason:str|None=None;sensitivity:D|None=None;warning:str|None=None;pivots:tuple[Pivot,...]=()
 
 
 def _mean(seq):return sum(seq,D(0))/D(len(seq))
@@ -141,8 +173,47 @@ def _wilder(values:Sequence[D],p:int)->list[D]:
 
 def _true_range(rows:Sequence[Bar]):return [max(r.high-r.low,abs(r.high-prev.close),abs(r.low-prev.close)) for prev,r in zip(rows,rows[1:])]
 
+def _pivot(rows,side,n,right):
+    center=right-n
+    level=getattr(rows[center],side)
+    for j in range(center-n,right+1):
+        if j==center:continue
+        value=getattr(rows[j],side)
+        if (value>=level if side=='high' else value<=level):return None
+    return Pivot(level,rows[center].bar_end,rows[right].bar_end,
+                 max(b.available_at for b in rows[center-n:right+1]))
+
+def _structure(i,rows):
+    key,n=i.metric,i.period
+    side=STRUCTURE[key][0] if key in STRUCTURE else key.split('_')[-1]
+    end=len(rows)-1
+    def result(hit,*anchors):
+        return Reading(D(int(hit)),i.unit,len(rows),pivots=anchors)
+    if key.startswith('confirmed_swing_') or len(key)==2:
+        current=_pivot(rows,side,n,end)
+        if current is None:return result(False)
+        if key.startswith('confirmed_swing_'):return result(True,current)
+    # A breakout cannot reference a level first confirmed on the breakout bar.
+    for right in range(end-1,2*n-1,-1):
+        prior=_pivot(rows,side,n,right)
+        if prior is not None:break
+    else:return Reading(None,i.unit,len(rows),'confirmed_reference_missing')
+    if prior.available>rows[-1].bar_start:
+        return Reading(None,i.unit,len(rows),'reference_not_known_at_open',pivots=(prior,))
+    level=prior.level
+    if len(key)==2:
+        hit=current.level>level if key[0]=='h' else current.level<level
+        return result(hit,prior,current)
+    old,bar=rows[-2].close,rows[-1]
+    hit={'bos_up':old<=level<bar.close,'bos_down':old>=level>bar.close,
+         'sweep_high':old<=level and bar.high>level>bar.close,
+         'sweep_low':old>=level and bar.low<level<bar.close}[key]
+    return result(hit,prior)
+
 def _compute(i:Indicator,rows:Sequence[Bar])->tuple[D|None,str|None]:
     k,p=i.metric,i.period;cl=[r.close for r in rows];c=cl[-1]
+    if k in ('high','low'):return getattr(rows[-1],k),None
+    if k=='rma':return _wilder(cl,p)[-1],None
     if k=='close':return c,None
     if k=='sma':return _mean(cl[-p:]),None
     if k in ('ema','close_vs_ema_pct'):
@@ -207,6 +278,8 @@ def read_bars(i:Indicator,rows:Sequence[Bar],*,complete_session:bool=False)->Rea
     window=tuple(rows) if session else tuple(rows[-i.required_history:]);n=len(window)
     try:
         with localcontext(_decimal_context()):
+            if i.metric in STRUCTURE or i.metric.startswith('confirmed_swing_'):
+                return _structure(i,window)
             v,reason=_compute(i,window)
             if v is None or not v.is_finite():return Reading(None,i.unit,n,reason or 'metric_unavailable')
             sensitivity=None;warning=None

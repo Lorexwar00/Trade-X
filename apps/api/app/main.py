@@ -22,6 +22,8 @@ from app.auth_boundary import (
     sanitized_validation_errors,
 )
 from app.google_auth import GOOGLE_ISSUER, router as google_auth_router
+from app.strategy_lab import manual_registry, manual_alert_policy
+from app.strategy_lab.manual_alert_preview import ManualAlertPreviewInput, preview_manual_alert
 from app.session_adapter import TrustedSessionMiddleware
 from app.request_limits import StrategyLabBodyLimitMiddleware
 from app.database import (
@@ -658,6 +660,124 @@ def source_registry_route(principal:AuthenticatedPrincipal=Depends(require_princ
     data={'run_disposition':{'available':True,'backtest_only':True,'physical_erasure_verified':False},'research_preview':{'screening':True,'news_context':True,'chronological_study':True,'watchlist_manager':True,'monitoring_dashboard':True,'adaptive_model':True,'adjustment_preview':True,'source_modes':['synthetic','caller_declared'],'scanner_max_versions':8,'scanner_max_members':32,'scanner_max_datasets':64,'news_max_items':200,'persisted':False,'provider_verified':False},'portfolio_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'raw_retained':False,'provider_verified':False},'derived_research_history':{'available':True,'explicit_retention_required':True,'max_owner_records':64,'max_owner_registrations':128,'raw_retained':False,'provider_verified':False,'real_inference_enabled':False},'sources':source_policy_status(provider_status()),'markets':[{'mic':x.mic,'timezone':x.timezone,'currency':x.currency,'synthetic':True,'calendar_verified':False} for x in MARKETS.values()],
           'instruments':[{'instrument_id':x.instrument_id,'mic':x.mic,'symbol':x.symbol,'currency':x.currency,'tick_size':str(x.tick_size),'lot_size':str(x.lot_size),'synthetic':True} for x in INSTRUMENTS.values()]}
     return JSONResponse(content=data,headers={'Cache-Control':'no-store'})
+
+
+_MANUAL_ROOT='/api/v1/me/strategies/manual-instruments'
+_MANUAL_KEYS={
+    'instrument':{'id','label','group_label','cadence_unit','cadence_every','fields','created_at'},
+    'observation':{'id','instrument_id','reference_at','external_available_at','recorded_at','revision','quality','provenance','field_values'},
+}
+
+def _manual_checked(row,kind,*,expected=None,instrument_id=None):
+    """Validate the entire JSONB result before it crosses the owner boundary."""
+    try:
+        if type(row) is not dict or set(row)!=_MANUAL_KEYS[kind] or type(row['id']) is not str:
+            raise ValueError()
+        rid=UUID(row['id'])
+        if expected is not None and rid!=expected:
+            raise ValueError()
+        if kind=='instrument':
+            if type(row['fields']) is not list:
+                raise ValueError()
+            manual_registry.ManualInstrumentInput.model_validate({k:v for k,v in row.items() if k!='created_at'})
+            manual_registry.parse_timestamp(row['created_at'])
+        else:
+            if type(row['instrument_id']) is not str or UUID(row['instrument_id'])!=instrument_id or type(row['revision']) is not int or not 1<=row['revision']<=1000000000 or type(row['field_values']) is not dict:
+                raise ValueError()
+            manual_registry.ManualObservationInput.model_validate({
+                'id':row['id'],'reference_at':row['reference_at'],'external_available_at':row['external_available_at'],
+                'expected_revision':row['revision']-1,'quality':row['quality'],'provenance':row['provenance'],'values':row['field_values'],
+            })
+            times=[manual_registry.parse_timestamp(row[k]) for k in ('reference_at','external_available_at','recorded_at')]
+            if not times[0]<=times[1]<=times[2]:
+                raise ValueError()
+        return row
+    except (ValueError,TypeError,KeyError,AttributeError):
+        raise StoreUnavailable from None
+
+def _manual_call(request,run):
+    if request.query_params:
+        return _store_error(request,StoreInvalidInput())
+    try:
+        return JSONResponse(content=jsonable_encoder(run()),headers={'Cache-Control':'no-store'})
+    except (StoreUnavailable,StoreUnauthenticated,StoreNotFound,StoreRevisionConflict,StoreInvalidInput,StoreArchived) as exc:
+        return _store_error(request,exc)
+    except (ValueError,TypeError,KeyError):
+        return _store_error(request,StoreInvalidInput())
+
+@api.get(_MANUAL_ROOT,include_in_schema=False)
+def manual_instruments_route(request:Request,principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
+    def run():
+        rows=manual_registry.list_instruments(principal)
+        if type(rows) is not list or len(rows)>32:
+            raise StoreUnavailable()
+        rows=[_manual_checked(r,'instrument') for r in rows]
+        if len({r['id'] for r in rows})!=len(rows):
+            raise StoreUnavailable()
+        return {'instruments':rows,'groups':sorted({r['group_label'] for r in rows}),'manual_execution_enabled':False}
+    return _manual_call(request,run)
+
+@api.post(_MANUAL_ROOT,include_in_schema=False)
+def manual_create_route(body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    def run():
+        expected=manual_registry.ManualInstrumentInput.model_validate(body).id
+        doc=manual_registry.create_instrument(principal,body)
+        return {'instrument':_manual_checked(doc,'instrument',expected=expected)}
+    return _manual_call(request,run)
+
+@api.post(_MANUAL_ROOT+'/{instrument_id}/observations',include_in_schema=False)
+def manual_append_route(instrument_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    def run():
+        expected=manual_registry.ManualObservationInput.model_validate(body).id
+        doc=manual_registry.append_observation(principal,instrument_id,body)
+        return {'observation':_manual_checked(doc,'observation',expected=expected,instrument_id=instrument_id)}
+    return _manual_call(request,run)
+
+def _manual_snapshot_document(principal:AuthenticatedPrincipal,instrument_id:UUID)->dict:
+    doc=manual_registry.get_snapshot(principal,instrument_id,None)
+    if type(doc) is not dict or set(doc)!={'instrument','cutoff','current','previous','provenance_kind','history_is_verified_feed'} or doc['provenance_kind']!='owner_declared' or doc['history_is_verified_feed'] is not False:
+        raise StoreUnavailable()
+    _manual_checked(doc['instrument'],'instrument',expected=instrument_id)
+    try:
+        cutoff=manual_registry.parse_timestamp(doc['cutoff'])
+        if manual_registry.parse_timestamp(doc['instrument']['created_at'])>cutoff:
+            raise ValueError()
+    except (ValueError,TypeError):
+        raise StoreUnavailable from None
+    for k in ('current','previous'):
+        row=doc[k]
+        if row is not None:
+            _manual_checked(row,'observation',instrument_id=instrument_id)
+            if manual_registry.parse_timestamp(row['recorded_at'])>cutoff:
+                raise StoreUnavailable()
+            if set(row['field_values']) != {f['key'] for f in doc['instrument']['fields']}:
+                raise StoreUnavailable()
+    if doc['previous'] is not None and (doc['current'] is None or manual_registry.parse_timestamp(doc['previous']['reference_at'])>=manual_registry.parse_timestamp(doc['current']['reference_at'])):
+        raise StoreUnavailable()
+    return doc
+
+@api.get(_MANUAL_ROOT+'/{instrument_id}/snapshot',include_in_schema=False)
+def manual_snapshot_route(instrument_id:UUID,request:Request,principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
+    return _manual_call(request,lambda:{'snapshot':_manual_snapshot_document(principal,instrument_id),'historical_replay_verified':False,'manual_execution_enabled':False})
+
+@api.post(_MANUAL_ROOT+'/{instrument_id}/alert-preview',include_in_schema=False)
+def manual_alert_preview_route(instrument_id:UUID,body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    def run():
+        model=ManualAlertPreviewInput.model_validate(body)
+        if model.draft.target_id!=instrument_id:raise ValueError('target mismatch')
+        doc=_manual_snapshot_document(principal,instrument_id)
+        return {'alert_preview':preview_manual_alert(model,doc),'snapshot':doc,'historical_replay_verified':False,'manual_execution_enabled':False}
+    return _manual_call(request,run)
+
+
+_MANUAL_ALERT_POLICY_ROOT='/api/v1/me/strategies/manual-alert-policies'
+@api.get(_MANUAL_ALERT_POLICY_ROOT,include_in_schema=False)
+def manual_alert_policy_list_route(request:Request,principal:AuthenticatedPrincipal=Depends(require_principal))->JSONResponse:
+    return _manual_call(request,lambda:{'policies':manual_alert_policy.list_policies(principal),**manual_alert_policy.policy_flags()})
+
+@api.post(_MANUAL_ALERT_POLICY_ROOT,include_in_schema=False)
+def manual_alert_policy_save_route(body:dict[str,Any],request:Request,principal:AuthenticatedPrincipal=Depends(require_strategy_write))->JSONResponse:
+    return _manual_call(request,lambda:{'policy':manual_alert_policy.save_policy(principal,body),**manual_alert_policy.policy_flags()})
 
 
 @api.get('/api/v1/me/strategies/watchlist',include_in_schema=False)

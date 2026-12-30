@@ -55,6 +55,10 @@ try{
   if(path===root+'/watchlist'){if(method==='GET')return watchlist??monitoringFixtures.empty;assert.equal(method,'POST');if(watchlist===null){assert.deepEqual(payload,monitoringFixtures.member);watchlist=monitoringFixtures.created;}else{assert.deepEqual(payload,{...monitoringFixtures.member,listed_at:monitoringFixtures.created.current[0].listed_at,expected_revision:1,member:false,watchlisted:false,blacklisted:false});watchlist=monitoringFixtures.removed;}return watchlist;}
   if(path===root+'/screen-preview'){assert.deepEqual(payload.versions,[{strategy_id:sid,version_id:vid2}]);assert.equal(payload.mode,'synthetic');assert.equal(payload.universe,null);assert.deepEqual(payload.datasets,[]);return researchFixtures.screen;}
   if(path===root+'/news-preview'){if(payload.mode==='caller_declared'){assert.deepEqual(payload.package,researchFixtures.news_manual_package);assert.equal(payload.as_of,researchFixtures.news_manual_cutoff);return researchFixtures.news_manual;}assert.equal(payload.package,null);return researchFixtures.news;}
+  if(path===root+'/builder-preview'&&payload.rule==='filter_pipeline_v2'&&JSON.parse(payload.parameters.pipeline).mode==='workflow_v1'){
+   const result=spawnSync('python',['-c','import json,sys; from app.strategy_lab.builder_preview import preview_document; print(json.dumps(preview_document(json.load(sys.stdin))))'],{cwd:'../api',input:JSON.stringify(payload),encoding:'utf8',maxBuffer:2000000});
+   assert.equal(result.status,0,result.stderr);return JSON.parse(result.stdout);
+  }
   if(path===root+'/builder-preview')return payload.rule==='session_orb_v1'?orbFixture.synthetic:payload.rule==='filter_pipeline_v2'?advancedFixtures.synthetic:preview;
   if(path===root+'/advanced-preview'){assert.equal(payload.version.rule,'filter_pipeline_v2');assert.equal(payload.dataset.rights_asserted,true);return advancedFixtures.manual;}
   if(path===root+'/validate')return {valid:true,rule:payload.rule,engine_version:payload.engine_version,normalized_parameters:payload.parameters,semantic_hash:payload.rule==='session_orb_v1'?orbFixture.synthetic.semantic_hash:payload.rule==='filter_pipeline_v2'?advancedFixtures.synthetic.semantic_hash:preview.semantic_hash,data_readiness:'not_evaluated'};
@@ -129,6 +133,23 @@ try{
   const ok=await evaluate(`(()=>{const e=${fieldQuery(label)};if(!e||e.matches(':disabled'))return false;const v=${JSON.stringify(value)};if(e.type==='checkbox'){if(e.checked!==v)e.click();return e.checked===v;}const setter=Object.getOwnPropertyDescriptor(e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype,'value').set;setter.call(e,v);e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));if(e.tagName!=='SELECT')e.dispatchEvent(new Event('change',{bubbles:true}));return e.value===v;})()`);assert.equal(ok,true,'field '+label);
  };
  await until(()=>visible('Configuratore') .then(x=>x||visible('Flusso visuale')),'builder hydration');assert.equal(await evaluate(`document.querySelector('[aria-labelledby=sl-create-title]').querySelectorAll('textarea').length`),0);
+ // F1: default essential workspace, four areas and no mounted research panel.
+ assert.equal(await evaluate("document.querySelector('.sl-workflow button[aria-pressed=true]').textContent"),'1. Strategie');
+ assert.equal(await visible('Fonti e disponibilità dati'),false);
+ assert.equal(await evaluate("document.querySelector('[aria-label=\"Strumenti avanzati\"]')!==null"),false);
+ const beforeNav=calls.length;
+ await clickReady('2. Dati');await until(()=>visible('Dati storici autorizzati'),'data area');assert.equal(await visible('Crea strategia o nuova versione'),false);
+ await clickReady('3. Backtest');await until(()=>visible('Seleziona prima una strategia nell’area Strategie.'),'empty backtest');
+ await evaluate(`document.querySelector('[aria-label="Calcolatore manuale"] summary').click()`);
+ for(const [key,value] of Object.entries({'Strumento (FX es. EUR/USD)':'EUR/USD','Valuta conto (ABC)':'USD','Valuta quotata (ABC)':'USD','Dati UTC (AAAA-MM-GGThh:mmZ)':'2025-01-01T10:00Z','Capitale · USD':'10000','Rischio · %':'1','Unità base per lotto':'100000','Ampiezza pip in prezzo':'0,0001','Stop · pip':'20','Minimo · lotto':'0.01','Incremento dal minimo · lotto':'0.01','Spread extra · pip':'0','Slippage totale · pip':'0','Commissioni A/R per lotto · USD':'0'}))await field(key,value);
+ await clickReady('Calcola simulazione');await until(()=>visible('Dimensione (lotto) · 0.5'),'pip size');
+ assert.ok(await visible('Rischio effettivo · 100 USD'));
+ await field('Stop · pip','0');await until(async()=>!await visible('Dimensione (lotto) · 0.5'),'stale size cleared');
+ await clickReady('Calcola simulazione');assert.ok(await evaluate(`!!document.querySelector('[aria-label="Calcolatore manuale"] [role=alert]')`));
+ console.log('Pip DOM PASS');
+ await clickReady('4. Risultati');await until(()=>evaluate("document.querySelector('.sl-workflow button[aria-pressed=true]').textContent==='4. Risultati'"),'results navigation');
+ await clickReady('1. Strategie');await until(()=>visible('Crea strategia o nuova versione'),'return strategy form');
+ assert.equal(calls.length,beforeNav,'essential navigation must send no API request');
  await field('Nome della strategia','Synthetic G03 browser');assert.ok(await clickReady('Prova filtri su esempio sintetico'));await until(()=>visible('Scenario sintetico · non salvato'),'synthetic trace');assert.equal(saved,null);
  // Actual spec-only user download and file import through the built UI.
  await cdp('Page.setDownloadBehavior',{behavior:'allow',downloadPath:temp});assert.ok(await clickReady('Esporta configurazione'));
@@ -140,7 +161,7 @@ try{
  await field('Periodo 1.1 (barre chiuse)','999');await until(()=>visible('Intero da 2 a 200.'),'inline validation');assert.equal(await click('Crea nuova strategia'),false);await field('Periodo 1.1 (barre chiuse)','20');
  assert.ok(await clickReady('Aggiungi stadio'));await field('Periodo 2.1 (barre chiuse)','3');assert.ok(await clickReady('Aggiungi filtro allo stadio 2'));await field('Filtro 2.2 attivo',false);assert.ok(await clickReady('Flusso visuale'));assert.ok(await clickReady('Aumenta zoom flusso'));assert.ok(await clickReady('Sposta stadio 2 prima'));await until(()=>visible('125%'),'canvas zoom');
  assert.ok(await clickReady('Crea nuova strategia'));await until(()=>visible('Versione salvata.'),'create version');assert.equal(JSON.parse(version.spec.parameters.pipeline).stages[0].filters.length,1);assert.equal(JSON.parse(version.spec.parameters.pipeline).stages[0].filters[0].period,3);
- await until(()=>visible('Test pipeline con i tuoi dati storici'),'selected pipeline wizard');assert.ok(await clickReady('Duplica questa versione e modifica'));await until(()=>visible('Base verificata v1'),'explicit immutable clone');
+ assert.equal(calls.filter(x=>x.path.endsWith('/quant-status')).length,0,'no quantitative request in default workflow');await clickReady('2. Dati');await until(()=>visible('Test pipeline con i tuoi dati storici'),'selected pipeline wizard');await clickReady('1. Strategie');assert.ok(await clickReady('Duplica questa versione e modifica'));await until(()=>visible('Base verificata v1'),'explicit immutable clone');
  // Actual mobile viewport and same keyboard-operable controls.
  await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});await delay(150);assert.ok(await evaluate('document.documentElement.scrollWidth <= window.innerWidth+3'),'mobile no page overflow');await evaluate(`document.querySelector('[aria-label="Anticipa stadio 2"]').focus()`);assert.equal(await evaluate(`document.activeElement.getAttribute('aria-label')`),'Anticipa stadio 2');
  await cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});await cdp('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
@@ -148,11 +169,15 @@ try{
 
  // Wizard: local synthetic file selection, mapped columns and explicit rights/save.
  const csv=join(temp,'synthetic.csv');await writeFile(csv,'symbol,start,open,high,low,close\nDEMO,2026-01-05T14:30:00Z,100,101,99,100\n');
- await putFile('section[aria-labelledby="sl-import-title"] input[type=file]',csv);await until(()=>visible('synthetic.csv'),'historical file loaded');
+ await clickReady('2. Dati');await putFile('section[aria-labelledby="sl-import-title"] input[type=file]',csv);await until(()=>visible('synthetic.csv'),'historical file loaded');await clickReady('3. Backtest');await until(()=>visible('synthetic.csv'),'data preserved in backtest area');
  assert.equal(await evaluate(`Array.from(document.querySelectorAll('option')).find(x=>x.textContent==='Tabulazione')?.value`),'\t');
  await field('Tipo fonte','caller_supplied_synthetic');await field('Descrizione fonte','synthetic browser fixture');await field('Fonte orari calendario','synthetic fixture');await field('Sessione 1 apertura UTC','2026-01-05T14:30');await field('Sessione 1 chiusura UTC','2026-01-05T14:35');await field('Inizio valutazione UTC','2026-01-05T14:34');await field('Fine esclusiva valutazione UTC','2026-01-05T14:36');await field('Istante recupero storico UTC','2026-01-05T14:36');
  assert.equal(await click('Valida dati senza salvare'),false);await field('Dichiaro di avere diritto a usare i dati e conservare i risultati derivati. Non costituisce una licenza del provider.',true);assert.ok(await clickReady('Valida dati senza salvare'));await until(()=>visible('Validazione completata · nessun salvataggio'),'dry run');assert.equal(lastDataset.format,'csv');assert.equal(lastDataset.rights_to_use_and_store_results,true);assert.equal(run,null);assert.equal(await click('Esegui e registra backtest pipeline'),false);await field('Confermo il salvataggio del risultato di simulazione (non delle barre raw), con questi dati e assunzioni.',true);assert.ok(await clickReady('Esegui e registra backtest pipeline'));await until(()=>visible('Risultato simulato registrato'),'explicit backtest save');assert.equal(run.version_id,vid2);assert.equal(calls.find(x=>x.path.endsWith('/backtests')).payload.version_id,vid2);
  const historyBefore={versions:structuredClone(versions),run:structuredClone(run)},revisionBefore=saved.revision;
+ await until(()=>evaluate("document.querySelector('.sl-workflow button[aria-pressed=true]').textContent==='4. Risultati'"),'saved run opens results');
+ assert.equal(await visible('Storico dei test'),true);
+ assert.equal(await visible('Crea strategia o nuova versione'),false);
+ await clickReady('Vista completa · avanzate');await until(()=>visible('Strumenti avanzati'),'explicit compatibility workspace');
  const archiveCalls=()=>calls.filter(x=>x.path===root+'/'+sid+'/archive');
  const containsButton=label=>evaluate(`!!(${buttonQuery(label)})`);
  async function openArchiveIntent(label,prompt,count){await physicalClick(label);await until(()=>visible(prompt),'inline confirm '+label);assert.equal(archiveCalls().length,count,'opening confirmation is not a write');assert.equal(dialogs.length,0,'no native confirm; no focus interruption from dialog');}
@@ -193,13 +218,61 @@ try{
  console.log('G03 Chromium actual DOM PASS: desktop/mobile, fields, stage order/zoom/keyboard, synthetic preview, create/clone/append/promote, spec export/import/tamper, wizard rights/save, inline archive/restore, CAS, cancel/focus/owner generation, interrupted archive no replay and explicit history verification. Mocked API; real PG and API separately tested.');
  // A new synthetic owner session, no old-owner objects reused, then the actual
  // advanced-v2 visual builder. Backend pure/ASGI/PG gates are separate.
- saved=null;version=null;versions=[];run=null;await clickReady('Aggiorna elenco e sessione');await until(()=>visible('Sessione autorizzata'),'fresh synthetic owner');
+ saved=null;version=null;versions=[];run=null;await clickReady('Aggiorna elenco e sessione');await until(()=>visible('Sessione autorizzata'),'fresh synthetic owner');assert.equal(await evaluate("document.querySelector('.sl-workflow button[aria-pressed=true]').textContent"),'1. Strategie','owner reset returns to essential workspace');await clickReady('Vista completa · avanzate');
  await field('Regola','filter_pipeline_v2');await until(()=>visible('Strategia avanzata · strumenti, timeframe e sequenze'),'advanced family hydration');
  assert.equal(await evaluate(`document.querySelector('[aria-labelledby=sl-create-title]').querySelectorAll('textarea').length`),0,'no JSON strategy editor for advanced family');
  assert.equal(await evaluate(`(${fieldQuery('Timeframe avanzato 1')}).value`),'900');assert.equal(await evaluate(`(${fieldQuery('Timeframe avanzato 2')}).value`),'3600');
  assert.ok(await clickReady('Prova filtri avanzati su esempio sintetico'));await until(()=>visible('Scenario avanzato sintetico · non salvato'),'advanced synthetic preview');assert.equal(saved,null);assert.equal(calls.filter(x=>x.path===root+'/builder-preview'&&x.payload.rule==='filter_pipeline_v2').length,1);
  const traceDetails='section[aria-label="Traccia avanzata"] details';assert.equal(await evaluate(`(()=>{const d=document.querySelector(${JSON.stringify(traceDetails)});if(!d)return false;d.open=true;return true})()`),true);
  assert.equal(await visible('periodo 50'),true,'canonical indicator period visible');assert.equal(await visible('soglia 0'),true,'configured threshold visible');assert.equal(await visible('intervallo 30 – 70'),true,'configured range visible');assert.equal(await visible('AND · tutti'),true,'configured group mode visible');assert.equal(await visible('cutoff 2026-03-10T15:15:00+00:00'),true,'actual observation cutoff visible');
+ const chooseTemplate=id=>evaluate(`(()=>{const e=${fieldQuery('Modello avanzato')};e.value=${JSON.stringify(id)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+ await clickReady('1. Strategie');
+ await clickReady('Configura filtri multi-timeframe');
+ await until(()=>visible('Ogni stadio è un filtro obbligatorio'),'workflow in Strategie');
+ const f2c='Stadio avanzato 1 filtro 1 ';
+ const opts=caption=>evaluate(`Array.from((${fieldQuery(f2c+caption)}).options).filter(x=>!x.disabled).map(x=>x.value)`);
+ const f2metrics=catalog.families.find(f=>f.advanced_catalog).advanced_catalog.metrics;
+ const enabled=Object.keys(f2metrics).filter(k=>f2metrics[k].workflow_v1);
+ assert.equal(enabled.length,23);
+ assert.deepEqual((await opts('sinistra indicatore')).sort(),enabled.sort());
+ for(const key of enabled){
+   await field(f2c+'sinistra indicatore',key);
+   const policy=f2metrics[key].workflow_policy;
+   assert.deepEqual(await opts('confronto'),policy.threshold);
+   if(policy.family==='event')assert.deepEqual(await opts('operando destro'),['threshold']);
+ }
+ await field(f2c+'sinistra indicatore','close');
+ await field(f2c+'confronto','delta_gt');
+ assert.deepEqual(await opts('operando destro'),['threshold']);
+ await clickReady('Prova filtri avanzati su esempio sintetico');
+ await until(()=>visible('Filtro 1 · fast'),'delta preview');
+ await field(f2c+'confronto','gt');
+ await field(f2c+'operando destro','series');
+ assert.ok(await visible('Scegli una serie o parametri diversi.'));
+ assert.equal(await click('Prova filtri avanzati su esempio sintetico'),false);
+ assert.deepEqual((await opts('destra indicatore')).sort(),enabled.filter(x=>f2metrics[x].workflow_policy.family==='level'));
+ console.log('F2C DOM 23 menus, delta, invalid self comparison blocked PASS');
+ await field('Stadio avanzato 1 filtro 1 destra indicatore','ema');
+ await field('Stadio avanzato 1 filtro 1 destra periodo (barre chiuse)','3');
+ await clickReady('Prova filtri avanzati su esempio sintetico');
+ await until(()=>visible('Filtro 1 · fast'),'free F2 preview');
+ assert.equal(await visible('Filtro 2 · hour'),false);
+ console.log('F2B DOM Strategie custom close > EMA3 PASS');
+ await field('Nome della strategia','Synthetic F2B custom EMA');
+ await clickReady('Crea nuova strategia');await until(()=>visible('Specifica selezionata v1'),'F2B saved');
+ const initial=structuredClone(versions[0]);
+ await clickReady('Duplica questa versione e modifica');await until(()=>visible('Base verificata v1'),'F2B duplicate');
+ await field('Stadio avanzato 1 filtro 1 destra periodo (barre chiuse)','5');
+ await clickReady('Aggiungi versione alla selezionata');await until(()=>visible('Specifica selezionata v2'),'F2B version');
+ assert.deepEqual(versions[1],initial);
+ assert.equal(JSON.parse(version.spec.parameters.pipeline).stages[0].group.filters[0].right.ref.indicator.period,5);
+ console.log('F2B create, clone, edit EMA3 to EMA5 and append with simulated session PASS');
+ saved=null;version=null;versions=[];run=null;
+ await clickReady('Aggiorna elenco e sessione');await until(()=>visible('Sessione autorizzata'),'F2B fresh session');
+ await clickReady('Esempio 4h → 1h → 15m → 5m');await until(()=>visible('Ogni stadio è un filtro obbligatorio'),'F2 template');
+ await clickReady('Prova filtri avanzati su esempio sintetico');await until(()=>visible('Filtro 4 · fast — 1 completati'),'F2 funnel');
+ assert.equal(saved,null);console.log('F2 DOM + Python preview PASS');
+ await clickReady('Vista completa · avanzate');await chooseTemplate('mtf-ema-rsi-volume');await until(async()=>!await visible('Funnel per filtro'),'return to legacy');
  const advancedFile=join(temp,'advanced-personal-fixture.json');await writeFile(advancedFile,JSON.stringify({...advancedFixtures.dataset,rights_asserted:false}));await putFile('section[aria-label="Prova avanzata con dati personali"] input[type=file]',advancedFile);await until(()=>visible('advanced-personal-fixture.json'),'advanced file loaded');assert.equal(await click('Valuta storico avanzato senza salvare'),false);
  await field('Dichiaro di avere diritto a usare questi dati; nessun dato raw o risultato viene conservato.',true);assert.ok(await clickReady('Valuta storico avanzato senza salvare'));await until(()=>visible('Storico avanzato dichiarato · non salvato'),'advanced manual trace');assert.equal(saved,null);assert.equal(calls.filter(x=>x.path===root+'/advanced-preview').length,1);assert.equal(run,null);
  await field('Modalità flusso avanzato','then');await field('Stadio avanzato 2 transizione','within');await field('Stadio avanzato 2 finestra barre','4');await field('Stadio avanzato 2 limite minuti (facoltativo)','90');await field('Stadio avanzato 1 filtro 1 sinistra periodo (barre chiuse)','40');await field('Stadio avanzato 1 filtro 1 soglia (percent)','0.5');await field('Nome della strategia','Synthetic G04 advanced');

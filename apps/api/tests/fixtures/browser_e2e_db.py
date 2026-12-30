@@ -75,6 +75,10 @@ def seed():
 def verify(payload):
     a,b,pipeline,advanced1,advanced2,daily,fx,quant=[UUID(payload[k]) for k in ('owner_a','owner_b','pipeline','advanced1','advanced2','daily','fx','quant')]
     with connection() as conn:
+        m10i,m10p,m10op1,m10op2=[UUID(payload[k]) for k in ('m10_instrument','m10_policy','m10_op1','m10_op2')]
+        assert conn.execute('SELECT owner_id,id,label FROM trade_x.manual_instrument').fetchall()==[(a,m10i,'G10 synthetic manual alert')]
+        rows=conn.execute('SELECT owner_id,policy_id,revision,operation_id,instrument_id,enabled,anchor_date::text,cadence_unit,cadence_every,timezone,wall_time FROM trade_x.manual_alert_policy_revision ORDER BY revision').fetchall()
+        assert rows==[(a,m10p,1,m10op1,m10i,True,'2026-01-07','week',2,'Europe/Rome','10:15'),(a,m10p,2,m10op2,m10i,False,'2026-01-07','week',2,'Europe/Rome','10:15')]
         assert conn.execute("SELECT count(*) FROM trade_x.app_user WHERE issuer=%s",(GOOGLE_ISSUER,)).fetchone()[0]==1
         assert conn.execute("SELECT id,name,revision,active_version_id FROM trade_x.strategy WHERE owner_id=%s",(b,)).fetchall()==[(UUID(payload['foreign_strategy']),'Disposable foreign protected metadata',1,None)]
         assert conn.execute('SELECT count(*) FROM trade_x.strategy_version WHERE owner_id=%s',(b,)).fetchone()[0]==0

@@ -131,6 +131,12 @@ function routePolicy(method: string, segments: readonly string[]): RoutePolicy |
     if (segments.length===4 && method==='POST' && UUID.test(segments[2]) && segments[3]==='disposition') return {query:'none',idempotency:false};
     return null;
   }
+  if(segments[1]==='manual-alert-policies')return segments.length===2&&['GET','POST'].includes(method)?{query:'none',idempotency:false}:null;
+  if (segments[1] === 'manual-instruments') {
+    if (segments.length === 2 && ['GET','POST'].includes(method)) return {query:'none',idempotency:false};
+    if (segments.length === 4 && UUID.test(segments[2]) && ((method === 'POST' && ['observations','alert-preview'].includes(segments[3])) || (method === 'GET' && segments[3] === 'snapshot'))) return {query:'none',idempotency:false};
+    return null;
+  }
   if (!UUID.test(segments[1] ?? '')) return null;
   if (segments.length === 2) return method === 'GET' ? {query: 'none', idempotency: false} : null;
   if (segments.length === 3) {

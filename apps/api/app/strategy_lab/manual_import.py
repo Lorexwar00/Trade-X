@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from app.csv_preview import _decimal_text,_timestamp
+from app.strategy_lab.timestamp_input import parse_timestamp
 from app.strategy_lab.core import Bar,Rule,StrategyVersion
 from app.strategy_lab.evaluation import dataset_snapshot_hash
 from app.strategy_lab.filter_pipeline_version import parse_version_parameters,MAX_RUN_BARS,MAX_RUN_DECISIONS,MAX_RUN_WORK,manual_source
@@ -55,6 +56,7 @@ class DatasetManifest:
     rights_asserted:bool
     as_of:datetime
     coverage:dict
+    out_of_order_rows:int=0
     def document(self)->dict:
         # The owner is bound into the digest but not echoed to clients.
         doc={'schema':'dataset-manifest-v1','version_hash':self.version_hash,'source_kind':self.source_kind,
@@ -62,7 +64,7 @@ class DatasetManifest:
             'calendar_digest':self.calendar_digest,'symbol':self.symbol,'market':self.market,'interval_seconds':self.interval_seconds,
             'bar_count':self.bar_count,'missing_expected_bars':self.missing_expected_bars,'present_decisions':self.present_decisions,'available_decisions':self.coverage['available_decisions'],
             'rights_scope':'caller_assertion_not_provider_license','rights_to_use_and_store_results_asserted':self.rights_asserted,
-            'as_of':utc(self.as_of).isoformat(),'dataset_coverage':self.coverage,'calendar_verified':False,'provider_verified':False,
+            'as_of':utc(self.as_of).isoformat(),'dataset_coverage':self.coverage,'out_of_order_rows':self.out_of_order_rows,'calendar_verified':False,'provider_verified':False,
             'as_observed':False,'raw_persisted':False,'forward_checkpoint':False}
         return {**doc,'manifest_digest':content_digest({**doc,'owner_id':str(self.owner_id)})}
 
@@ -76,7 +78,10 @@ def _safe_text(value,field,limit=160):
 def _instant(value,zone:ZoneInfo|None,field,row=None):
     if type(value) is not str or not re.fullmatch(r'\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?',value):
         raise DryRunError(field,'invalid_timestamp',row)
-    try:return datetime.fromisoformat(_timestamp(value,zone).replace('Z','+00:00'))
+    try:
+        if value.endswith('Z') or re.search(r'[+-][0-9]{2}:[0-9]{2}$',value):
+            return parse_timestamp(value.replace(' ','T',1))
+        return datetime.fromisoformat(_timestamp(value,zone).replace('Z','+00:00'))
     except (ValueError,OverflowError) as exc:
         code=str(exc);raise DryRunError(field,code if code.startswith('timestamp_') or code=='timezone_data_unavailable' else 'invalid_timestamp',row) from None
 
@@ -94,7 +99,7 @@ def _price(value,separator,field,row):
 def _volume(value,row):
     if value in ('',None):return None
     if type(value) is int:n=value
-    elif type(value) is str and re.fullmatch(r'[0-9]{1,18}',value):n=int(value)
+    elif type(value) is str and re.fullmatch(r'[0-9]{1,19}',value):n=int(value)
     else:raise DryRunError('volume','integer_or_missing_required',row)
     if not 0<=n<=10**18:raise DryRunError('volume','volume_limit',row)
     return n
@@ -182,16 +187,20 @@ def dry_run(owner:UUID,version:StrategyVersion,payload:dict,*,now:datetime|None=
     mapping=payload['mapping']
     if type(mapping) is not dict or not _REQUIRED_FIELDS<=set(mapping)<=_FIELDS or any(type(v) is not str for v in mapping.values()) or len(set(mapping.values()))!=len(mapping) or any(v not in headers for v in mapping.values()):
         raise DryRunError('mapping','invalid_column_mapping')
-    bars=[];seen=set()
+    bars=[];seen=set();latest_start=None;out_of_order_rows=0
     for i,source in enumerate(raw,start_row):
         budget.charge(len(mapping))
         row={k:source[v] for k,v in mapping.items()}
         if row['symbol']!=pipeline.symbol:raise DryRunError('symbol','pinned_symbol_mismatch',i)
-        a=_instant(row['start'],zone,'start',i);b=a+step
+        a=_instant(row['start'],zone,'start',i)
+        try:b=a+step;available=b+timedelta(seconds=delay)
+        except OverflowError:raise DryRunError('start','timestamp_out_of_range',i) from None
         if 'end' in row and _instant(row['end'],zone,'end',i)!=b:raise DryRunError('end','pinned_interval_mismatch',i)
         if a not in grid_set:raise DryRunError('start','not_in_declared_session_grid',i)
         if a in seen:raise DryRunError('start','duplicate_bar',i)
-        seen.add(a);available=b+timedelta(seconds=delay)
+        if latest_start is not None and a<latest_start:out_of_order_rows+=1
+        latest_start=a if latest_start is None else max(a,latest_start)
+        seen.add(a)
         if available>retrieved:raise DryRunError('start','bar_not_available_at_retrieval',i)
         try:
             bars.append(Bar(pipeline.symbol,a,b,available,*(_price(row[k],payload['decimal_separator'],k,i) for k in ('open','high','low','close')),None if legacy and pipeline.volume_unit!='quantity' else _volume(row.get('volume'),i)))
@@ -220,9 +229,10 @@ def dry_run(owner:UUID,version:StrategyVersion,payload:dict,*,now:datetime|None=
         'market':simulation.market,'source_kind':payload['source_kind'],'source_description':description,'rights_to_use_and_store_results':True}
     manual_source(manifest,simulation)
     if legacy:manifest.update(legacy_import_schema=LEGACY_SCHEMA,legacy_scope=pipeline.document())
-    dataset=DatasetManifest(owner,version.content_hash,payload['source_kind'],description,source,snap,cal,pipeline.symbol,simulation.market,pipeline.interval_seconds,len(bars),missing,decisions,True,retrieved,coverage)
+    dataset=DatasetManifest(owner,version.content_hash,payload['source_kind'],description,source,snap,cal,pipeline.symbol,simulation.market,pipeline.interval_seconds,len(bars),missing,decisions,True,retrieved,coverage,out_of_order_rows)
     budget.charge(0) # check deadline before returning
     warnings=['calendar_and_availability_caller_declared']
+    if out_of_order_rows:warnings.append('out_of_order_rows_sorted')
     if legacy and pipeline.volume_unit!='quantity':warnings.append('unknown_volume_masked_not_trade_quantity')
     for key in ('leading_missing_decisions','trailing_missing_decisions','internal_missing_decisions','late_decisions'):
         if coverage[key]:warnings.append(key)

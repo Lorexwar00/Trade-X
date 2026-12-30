@@ -7,6 +7,7 @@ import { destinations, navigation, overview, settings, type Destination } from '
 
 export default function PreviewShell() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [expandedGroup, setExpandedGroup] = useState<string | null | undefined>(undefined);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const pathname = usePathname();
@@ -14,7 +15,7 @@ export default function PreviewShell() {
   const previousPath = useRef(pathname);
   const active = destinations.find((destination) => destination.previewPath === pathname) ?? overview;
   const activeGroup = navigation.find((group) => group.destinations.some((destination) => destination.id === active.id));
-  const openGroup = expandedGroup === undefined ? activeGroup?.id ?? null : expandedGroup;
+  const openGroup = sidebarCollapsed ? null : (expandedGroup === undefined ? activeGroup?.id ?? null : expandedGroup);
   const isOverview = active.id === overview.id;
 
   useEffect(() => {
@@ -25,6 +26,14 @@ export default function PreviewShell() {
     setMenuOpen(false);
     requestAnimationFrame(() => headingRef.current?.focus());
   }, [pathname]);
+
+  useEffect(() => {
+    const mobile = window.matchMedia('(max-width: 620px)');
+    const expandOnMobile = () => { if (mobile.matches) setSidebarCollapsed(false); };
+    expandOnMobile();
+    mobile.addEventListener('change', expandOnMobile);
+    return () => mobile.removeEventListener('change', expandOnMobile);
+  }, []);
 
   function navigateTo(destination: Destination) {
     const group = navigation.find((item) => item.destinations.some((entry) => entry.id === destination.id));
@@ -50,11 +59,12 @@ export default function PreviewShell() {
   return (
     <div className="shell">
       <a className="skip-link" href="#main-content">Salta al contenuto</a>
-      <aside className="sidebar">
+      <aside className={`sidebar${sidebarCollapsed ? ' is-collapsed' : ''}`}>
         <div className="brand">
           <span className="logo">X</span>
           <div>TRADE<span>-X</span><small>TRADER WORKSPACE</small></div>
         </div>
+        <button className="sidebar-collapse" type="button" aria-pressed={sidebarCollapsed} aria-label="Barra laterale compatta" title={sidebarCollapsed ? 'Espandi barra laterale' : 'Comprimi barra laterale'} onClick={() => setSidebarCollapsed(value => !value)}><span aria-hidden="true">{sidebarCollapsed ? '»' : '«'}</span></button>
         <p className="side-label">IL TUO SPAZIO</p>
         <button
           className="menu-toggle"
@@ -76,12 +86,14 @@ export default function PreviewShell() {
                 <button
                   className={`nav-group-button${selected ? ' active' : ''}`}
                   type="button"
+                  aria-label={group.label}
+                  title={group.label}
                   aria-expanded={isSingle ? undefined : expanded}
                   aria-controls={isSingle ? undefined : `nav-${group.id}`}
                   aria-current={isSingle && selected ? 'page' : undefined}
-                  onClick={() => isSingle ? navigateTo(group.destinations[0]) : setExpandedGroup(expanded ? null : group.id)}
+                  onClick={() => { if (isSingle) { navigateTo(group.destinations[0]); return; } if (sidebarCollapsed) { setSidebarCollapsed(false); setExpandedGroup(group.id); return; } setExpandedGroup(expanded ? null : group.id); }}
                 >
-                  <span className="nav-icon" aria-hidden="true">{group.icon}</span>{group.label}
+                  <span className="nav-icon" aria-hidden="true">{group.icon}</span><span className="nav-label">{group.label}</span>
                   {!isSingle && <span className="nav-chevron" aria-hidden="true">{expanded ? '⌄' : '›'}</span>}
                 </button>
                 {!isSingle && (

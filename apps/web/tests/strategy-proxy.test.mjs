@@ -513,3 +513,62 @@ test('recurring ORB preview only exact owner-scoped transient POST route, no ide
  const {isTemporaryPreviewPath}=await import('../app/strategy-lab/session-gate.ts');
  assert.equal(isTemporaryPreviewPath('/api/strategy-lab/'+parts.join('/'),'/api/strategy-lab/strategies'),true);
 });
+
+test('manual registry: five explicit routes, session/CSRF gates, no history query or identity forwarding', async () => {
+  const prefix=['strategies','manual-instruments'];
+  const routes=[[prefix,'GET'],[prefix,'POST'],[[...prefix,uuid,'observations'],'POST'],[[...prefix,uuid,'snapshot'],'GET'],[[...prefix,uuid,'alert-preview'],'POST']];
+  for (const [parts,method] of routes){
+    const headers={...(method==='POST'?csrfHeaders:{}),'x-owner-id':uuid};
+    const res=await proxyStrategyRequest(request(parts,{method,headers,...(method==='POST'?{body:'{}'}:{})}),parts,settings,async(url,init)=>{
+      assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));
+      assert.equal(init.headers.get('x-owner-id'),null);
+      assert.equal(init.headers.get('idempotency-key'),null);
+      assert.equal(init.cache,'no-store');
+      return json();
+    });
+    assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+    for (const query of ['?cutoff=2026-07-18T19%3A30%3A00Z','?owner_id='+uuid,'?x=1&x=2']) {
+      const bad=await proxyStrategyRequest(request(parts,{method,headers,query,...(method==='POST'?{body:'{}'}:{})}),parts,settings,expectNoSend);
+      assert.equal(bad.status,400);
+    }
+    const missing=await proxyStrategyRequest(request(parts,{method,headers:{...headers,cookie:''},...(method==='POST'?{body:'{}'}:{})}),parts,settings,expectNoSend);
+    assert.equal(missing.status,401);
+  }
+  for(const parts of [[...prefix,'bad','snapshot'],[...prefix,uuid,'history'],[...prefix,uuid,'alert-preview'],[...prefix,uuid]]){
+    assert.equal((await proxyStrategyRequest(request(parts),parts,settings,expectNoSend)).status,404);
+  }
+  const writes=[prefix,[...prefix,uuid,'observations'],[...prefix,uuid,'alert-preview']];
+  for(const parts of writes){
+    const { [generationHeader]:_gen,...noGeneration }=csrfHeaders;
+    assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:noGeneration,body:'{}'}),parts,settings,expectNoSend)).status,409);
+    const {'x-csrf-token':_csrf,...noCsrf}=csrfHeaders;
+    assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:noCsrf,body:'{}'}),parts,settings,expectNoSend)).status,403);
+    assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:{...csrfHeaders,origin:'https://outside.example'},body:'{}'}),parts,settings,expectNoSend)).status,403);
+  }
+});
+
+test('manual alert policies: exact GET/POST, durable write CSRF and no caller owner/query', async () => {
+  const parts=['strategies','manual-alert-policies'];
+  const {isTemporaryPreviewPath}=await import('../app/strategy-lab/session-gate.ts');
+  assert.equal(isTemporaryPreviewPath('/api/strategy-lab/'+parts.join('/')),false);
+  for(const method of ['GET','POST']) {
+    const headers={...(method==='POST'?csrfHeaders:{}),'x-owner-id':uuid};
+    const options={method,headers,...(method==='POST'?{body:'{}'}:{})};
+    const res=await proxyStrategyRequest(request(parts,options),parts,settings,async(url,init)=>{
+      assert.equal(String(url),settings.upstream+'/api/v1/me/'+parts.join('/'));
+      assert.equal(init.headers.get('x-owner-id'),null);assert.equal(init.headers.get('idempotency-key'),null);
+      assert.equal(init.cache,'no-store');return json();
+    });
+    assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');
+    assert.equal((await proxyStrategyRequest(request(parts,{...options,query:'?owner_id='+uuid}),parts,settings,expectNoSend)).status,400);
+    assert.equal((await proxyStrategyRequest(request(parts,{...options,headers:{...headers,cookie:''}}),parts,settings,expectNoSend)).status,401);
+  }
+  for(const path of [[...parts,uuid],[...parts,'ack'],[...parts,'dispatch']]){
+    assert.equal((await proxyStrategyRequest(request(path),path,settings,expectNoSend)).status,404);
+  }
+  for(const [headers,status] of [[{...csrfHeaders,'x-csrf-token':'bad'},403],[{...csrfHeaders,origin:'https://outside.example'},403]]) {
+    assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers,body:'{}'}),parts,settings,expectNoSend)).status,status);
+  }
+  const { [generationHeader]:_gen,...noGeneration }=csrfHeaders;
+  assert.equal((await proxyStrategyRequest(request(parts,{method:'POST',headers:noGeneration,body:'{}'}),parts,settings,expectNoSend)).status,409);
+});

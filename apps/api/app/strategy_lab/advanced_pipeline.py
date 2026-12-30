@@ -13,8 +13,10 @@ from bisect import bisect_right,bisect_left
 import json,re
 from typing import Sequence
 from app.strategy_lab.core import Bar,_utc
+from app.strategy_lab.snapshot_input import SnapshotRequirement
+from app.strategy_lab.manual_filter import ManualCondition,ManualInputs,ManualTrace
 from app.strategy_lab.filter_pipeline import Verdict,_shape,_array,_parse_decimal,_decimal_text,_unique_pairs,_bad_constant
-from app.strategy_lab.advanced_indicators import Indicator,Reading,parse_indicator,read_bars,read_quote,catalog as indicator_catalog
+from app.strategy_lab.advanced_indicators import STRUCTURE,WORKFLOW_KEYS,Indicator,Reading,parse_indicator,read_bars,read_quote,catalog as indicator_catalog
 from app.strategy_lab.trade_evidence import Tape,TRADE_METRICS,metric as tape_metric
 from app.strategy_lab.depth_evidence import Depth,DEPTH_METRIC,metric as depth_metric
 from app.strategy_lab.quantitative import theil_sen_regression,residual_zscore
@@ -29,6 +31,39 @@ MAX_REPEAT=16;MAX_WINDOW=32
 _ID=re.compile(r'[a-z][a-z0-9_]{0,15}');_SYMBOL=re.compile(r'[A-Z0-9][A-Z0-9._:/-]{0,31}');_TOKEN=re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,31}');_CURRENCY=re.compile(r'[A-Z]{3}')
 OPS=('gt','ge','lt','le','eq','between','cross_up','cross_down')
 CROSS=('cross_up','cross_down')
+DELTA=('delta_gt','delta_lt')
+EVENT_VALUES={'eq':[0,1],'gt':[0],'ge':[1],'lt':[1],'le':[0]}
+
+def workflow_policy(key):
+    if key not in WORKFLOW_KEYS:raise ValueError('metric not enabled in workflow')
+    if key in STRUCTURE or key.startswith('confirmed_swing_'):
+        return {'family':'event','threshold':list(EVENT_VALUES),'values':EVENT_VALUES,
+                'series':[],'previous_event':[]}
+    family=('macd' if key.startswith('macd_') else 'range' if key=='atr' else
+            'oscillator' if key=='rsi_wilder' else 'level')
+    return {'family':family,'threshold':list(OPS+DELTA),
+            'series':[op for op in OPS if op!='between'],
+            'previous_event':[op for op in OPS if op!='between' and op not in CROSS]}
+
+def _validate_workflow_condition(f):
+    policy=workflow_policy(f.left.indicator.metric)
+    family=policy['family']
+    if f.operator not in policy[f.right_kind]:
+        raise ValueError('operator unavailable for workflow output')
+    if f.right:
+        if workflow_policy(f.right.indicator.metric)['family']!=family:
+            raise ValueError('different comparison families')
+        if f.right_kind=='series' and f.left==f.right:
+            raise ValueError('identical operands at same cutoff')
+    elif family=='event':
+        if f.threshold not in EVENT_VALUES[f.operator]:
+            raise ValueError('binary event requires meaningful zero or one comparison')
+    elif f.operator in DELTA:
+        if family=='oscillator' and not -100<=f.threshold<=100:
+            raise ValueError('oscillator delta outside bounds')
+    elif family in ('level','range') and f.threshold<0:
+        raise ValueError('negative price level or range')
+
 
 @dataclass(frozen=True,slots=True)
 class Stream:
@@ -50,10 +85,10 @@ class Ref:
 class Condition:
     left:Ref;operator:str;right_kind:str;threshold:D|None=None;upper:D|None=None;right:Ref|None=None;negate:bool=False
     def __post_init__(self):
-        if type(self.left) is not Ref or type(self.operator) is not str or self.operator not in OPS or type(self.negate) is not bool:raise ValueError('typed comparison required')
+        if type(self.left) is not Ref or type(self.operator) is not str or self.operator not in OPS+DELTA or type(self.negate) is not bool:raise ValueError('typed comparison required')
         if self.right_kind=='threshold':
             if self.right is not None or not _bounded_decimal(self.threshold):raise ValueError('bounded threshold required')
-            if self.left.indicator.unit=='oscillator_points' and not D(0)<=self.threshold<=D(100):raise ValueError('oscillator threshold out of range')
+            if self.operator not in DELTA and self.left.indicator.unit=='oscillator_points' and not D(0)<=self.threshold<=D(100):raise ValueError('oscillator threshold out of range')
             if self.operator=='between':
                 if not _bounded_decimal(self.upper) or self.upper<=self.threshold or self.left.indicator.unit=='oscillator_points' and self.upper>D(100):raise ValueError('invalid range')
             elif self.upper is not None:raise ValueError('upper only with between')
@@ -90,7 +125,7 @@ class Group:
 class Stage:
     group:Group;transition:str='start';repeat:int=1;window_bars:int=1;kind:str='positive';max_elapsed_minutes:int|None=None
     def __post_init__(self):
-        if type(self.group) is not Group or self.transition not in ('start','strict_next','within') or self.kind not in ('positive','not_within') or type(self.repeat) is not int or type(self.window_bars) is not int or not 1<=self.repeat<=MAX_REPEAT or not self.repeat<=self.window_bars<=MAX_WINDOW:raise ValueError('bounded pattern stage required')
+        if type(self.group) is not Group or self.transition not in ('start','strict_next','within') or self.kind not in ('positive','not_within','long_retest') or type(self.repeat) is not int or type(self.window_bars) is not int or not 1<=self.repeat<=MAX_REPEAT or not self.repeat<=self.window_bars<=MAX_WINDOW:raise ValueError('bounded pattern stage required')
         if self.transition in ('start','strict_next') and self.window_bars!=self.repeat:raise ValueError('strict stage window must equal consecutive repeat count')
         if self.max_elapsed_minutes is not None and (self.transition=='start' or type(self.max_elapsed_minutes) is not int or not 1<=self.max_elapsed_minutes<=1440):raise ValueError('elapsed-minute bound requires a subsequent stage')
         if self.kind=='not_within' and self.window_bars!=self.repeat:raise ValueError('negative absence requires every decision in whole window')
@@ -100,14 +135,16 @@ class Stage:
 class AdvancedSpec:
     primary:str;streams:tuple[Stream,...];mode:str;stages:tuple[Stage,...];reset:Group|None=None
     def __post_init__(self):
-        if type(self.primary) is not str or self.mode not in ('same_close','then') or type(self.streams) is not tuple or not 1<=len(self.streams)<=MAX_STREAMS or any(type(s) is not Stream for s in self.streams) or type(self.stages) is not tuple or not 1<=len(self.stages)<=MAX_STAGES or any(type(s) is not Stage for s in self.stages):raise ValueError('bounded advanced pipeline required')
+        if type(self.primary) is not str or self.mode not in ('same_close','then','workflow_v1') or type(self.streams) is not tuple or not 1<=len(self.streams)<=MAX_STREAMS or any(type(s) is not Stream for s in self.streams) or type(self.stages) is not tuple or not 1<=len(self.stages)<=MAX_STAGES or any(type(s) is not Stage for s in self.stages):raise ValueError('bounded advanced pipeline required')
         streams={s.id:s for s in self.streams}
         if len(streams)!=len(self.streams) or self.primary not in streams:raise ValueError('duplicate or absent primary stream')
         if self.mode=='same_close' and (self.reset is not None or any(s.transition!='start' or s.repeat!=1 or s.window_bars!=1 or s.kind!='positive' or s.max_elapsed_minutes is not None for s in self.stages)):raise ValueError('same-close never has temporal state')
-        if self.mode=='then' and (self.stages[0].transition!='start' or any(s.transition=='start' for s in self.stages[1:])):raise ValueError('THEN needs explicit transition after first stage')
+        if self.mode!='same_close' and (self.stages[0].transition!='start' or any(s.transition=='start' for s in self.stages[1:])):raise ValueError('THEN needs explicit transition after first stage')
         if self.reset is not None and type(self.reset) is not Group:raise ValueError('typed reset group required')
         def check(g,prior):
             for f in g.filters:
+                if self.mode!='workflow_v1' and f.operator in DELTA:
+                    raise ValueError('delta requires workflow')
                 if f.left.stream not in streams or f.right is not None and f.right.stream not in streams:raise ValueError('unknown stream reference')
                 for r in (f.left,f.right):
                     if r is not None and r.indicator.benchmark_stream is not None:
@@ -119,8 +156,42 @@ class AdvancedSpec:
                     l,r=streams[f.left.stream],streams[f.right.stream];unit=f.left.indicator.unit
                     if unit in ('price','price_per_second') and l.currency!=r.currency:raise ValueError('different price currencies; explicit conversion not supported')
                     if unit=='volume' and (l.symbol,l.mic,l.feed,l.interval_seconds,l.bar_mode)!=(r.symbol,r.mic,r.feed,r.interval_seconds,r.bar_mode):raise ValueError('absolute volume units/interval not comparable across streams')
-        for idx,s in enumerate(self.stages):check(s.group,self.mode=='then' and idx>0)
+        for idx,s in enumerate(self.stages):check(s.group,self.mode!='same_close' and idx>0)
         if self.reset is not None:check(self.reset,False)
+        if self.mode!='workflow_v1' and any(x.kind=='long_retest' for x in self.stages):
+            raise ValueError('retest requires workflow mode')
+        if self.mode=='workflow_v1':
+            base=streams[self.primary]
+            if any(x.bar_mode!='fixed' or x.interval_seconds%base.interval_seconds for x in self.streams):
+                raise ValueError('workflow requires fixed multiples of primary')
+            if self.reset and streams[self.reset.filters[0].left.stream].interval_seconds!=base.interval_seconds:
+                raise ValueError('reset uses primary timeframe')
+            previous=None
+            for stage in self.stages + ((Stage(self.reset),) if self.reset else ()):
+                key=stage.group.filters[0].left.stream
+                if stage.group.mode not in ('all','any') or stage.kind=='not_within':
+                    raise ValueError('only positive AND/OR groups')
+                if stage.kind=='long_retest':
+                    if previous is None or key!=self.primary or not any(
+                        f.right_kind=='previous_event' for f in stage.group.filters):
+                        raise ValueError('long retest requires primary and previous event')
+                    # A retest must actually touch the zone and reclaim its top.
+                    legs={(f.left.indicator.metric,f.operator) for f in stage.group.filters
+                          if not f.negate and f.left.stream==self.primary and
+                          f.right_kind=='previous_event' and f.right.indicator.metric=='high'}
+                    if stage.group.mode!='all' or not (('low','le') in legs or ('low','lt') in legs) or ('close','gt') not in legs:
+                        raise ValueError('long retest requires AND, low <= old high and close > old high')
+                    origin=streams[previous]
+                    if (origin.symbol,origin.mic,origin.feed,origin.currency)!=(base.symbol,base.mic,base.feed,base.currency):
+                        raise ValueError('zone requires identical instrument')
+                for f in stage.group.filters:
+                    _validate_workflow_condition(f)
+                    if streams[f.left.stream].interval_seconds!=streams[key].interval_seconds or any(r and r.indicator.metric not in WORKFLOW_KEYS for r in (f.left,f.right)):
+                        raise ValueError('one stage interval and verified bar metrics required')
+                    if f.right and (f.right.stream!=previous if f.right_kind=='previous_event' else
+                                    streams[f.right.stream].interval_seconds!=streams[key].interval_seconds):
+                        raise ValueError('reference must use stage interval or previous snapshot')
+                previous=key
     def document(self):return {'schema':SCHEMA,'primary':self.primary,'streams':[s.document() for s in self.streams],'mode':self.mode,'stages':[s.document() for s in self.stages],'reset':None if self.reset is None else self.reset.document()}
     def canonical_json(self):return json.dumps(self.document(),sort_keys=True,separators=(',',':'),ensure_ascii=True)
 
@@ -282,20 +353,30 @@ class FilterTrace:
 
 @dataclass(frozen=True,slots=True)
 class GroupTrace:
-    verdict:Verdict;filters:tuple[FilterTrace,...]
+    verdict:Verdict;filters:tuple[FilterTrace,...];manual:tuple[ManualTrace,...]=()
+
+@dataclass(frozen=True,slots=True)
+class ZoneSnapshot:
+    stream:str
+    at:datetime
+    known_at:datetime
+    expires:datetime|None
+    high:D
+    low:D
 
 @dataclass(frozen=True,slots=True)
 class DecisionTrace:
-    cutoff:datetime;verdict:Verdict;stage_index:int|None;groups:tuple[GroupTrace,...];state:str;reason:str;match_start:datetime|None=None;previous_event:datetime|None=None;streak:int=0;expiry_bar:int|None=None;reset:GroupTrace|None=None
+    cutoff:datetime;verdict:Verdict;stage_index:int|None;groups:tuple[GroupTrace,...];state:str;reason:str;match_start:datetime|None=None;previous_event:datetime|None=None;streak:int=0;expiry_bar:int|None=None;reset:GroupTrace|None=None;zone:ZoneSnapshot|None=None
 
 class _Reader:
     def __init__(self,spec:AdvancedSpec,evidence:Evidence):
+        self.strict=spec.mode=='workflow_v1'
         self.evidence_kind=evidence.kind;allowed={s.id:s for s in spec.streams};self.data={s.stream.id:s for s in evidence.streams}
         if any(allowed.get(k)!=v.stream for k,v in self.data.items()) or spec.primary not in self.data:raise ValueError('evidence stream scope differs from immutable spec or primary calendar absent')
         self.spans={k:_spans(v.sessions,v.stream.interval_seconds,v.stream.bar_mode) for k,v in self.data.items()};self.grids={k:tuple(end for _,end in spans) for k,spans in self.spans.items()};self.rows={k:{b.bar_end:b for b in v.bars} for k,v in self.data.items()};self.starts={k:tuple(s.opens for s in v.sessions) for k,v in self.data.items()};self.quote_events={k:tuple(q.event_at for q in v.quotes) for k,v in self.data.items()};self.depth_events={k:tuple(x.event_at for x in v.depth.snapshots) if v.depth is not None else () for k,v in self.data.items()};self.cache={};self.work=0;self.cache_enabled=True
     def charge(self,n):
         self.work+=n
-        if self.work>MAX_WORK:raise ValueError('advanced pipeline work budget exceeded; partition window')
+        if self.work>MAX_WORK:raise ValueError('advanced pipeline work budget exceeded; no partial result')
     def session(self,k,cutoff):
         data=self.data[k];idx=bisect_left(self.starts[k],cutoff)-1
         return data.sessions[idx] if idx>=0 and data.sessions[idx].opens<cutoff<=data.sessions[idx].closes else None
@@ -368,10 +449,11 @@ class _Reader:
                         rows.append(b)
                     rows.reverse()
                     if not rows:obs=ret(missing or 'expected_bar_unavailable',end)
-                    elif len(rows)<i.minimum_bars and missing:obs=ret('warmup_'+missing,end,len(rows))
+                    elif (self.strict or len(rows)<i.minimum_bars) and missing:obs=ret('warmup_'+missing,end,len(rows))
                     elif i.metric=='session_bar_vwap_proxy' and len(rows)!=n:obs=ret('incomplete_session_from_open',end,len(rows))
                     else:
                         self.charge(len(rows)*(3 if i.required_history>i.minimum_bars else 1)+(i.period*i.period if i.metric=='theil_sen_time_slope' else 0))
+                        if i.metric in STRUCTURE:self.charge(len(rows)*(2*i.period+1))
                         obs=Observation(ref,cutoff,end,read_bars(i,rows,complete_session=i.metric=='session_bar_vwap_proxy' and len(rows)==n),rows[-1].bar_end,max(b.available_at for b in rows))
         if self.cache_enabled and len(self.cache)<8192:self.cache[key]=obs
         return obs
@@ -385,7 +467,11 @@ def _matches(op,left,right,upper=None,prev=None,prev_right=None):
     if op=='eq':return left==right
     if op=='between':return right<=left<=upper
     if op=='cross_up':return prev<=prev_right and left>right
-    return prev>=prev_right and left<right
+    if op=='cross_down':return prev>=prev_right and left<right
+    if op in DELTA:
+        with localcontext(_decimal_context()):
+            return left-prev>right if op=='delta_gt' else left-prev<right
+    raise ValueError('unknown comparison')
 
 
 def _condition(f:Condition,reader:_Reader,cutoff,prior,previous_event)->FilterTrace:
@@ -398,7 +484,7 @@ def _condition(f:Condition,reader:_Reader,cutoff,prior,previous_event)->FilterTr
         right=reader.read(f.right,when);rv=right.reading.value
         if rv is None:return FilterTrace(f,Verdict.UNKNOWN,left,right,reason=right.reading.reason)
     pv=pr=None
-    if f.operator in CROSS:
+    if f.operator in CROSS+DELTA:
         if prior is None:return FilterTrace(f,Verdict.UNKNOWN,left,right,reason='previous_decision_unavailable')
         p_left=reader.read(f.left,prior);pv=p_left.reading.value;pr=f.threshold
         if f.right is not None:p_right=reader.read(f.right,prior);pr=p_right.reading.value
@@ -409,6 +495,12 @@ def _condition(f:Condition,reader:_Reader,cutoff,prior,previous_event)->FilterTr
 
 
 def _group(g:Group,reader,cutoff,prior,previous_event)->GroupTrace:
+    if reader.strict:
+        checks=tuple(_condition(f,reader,cutoff,prior,previous_event) for f in g.filters)
+        if any(t.verdict is Verdict.UNKNOWN for t in checks):
+            return GroupTrace(Verdict.UNKNOWN,checks)
+        ok=(all if g.mode=='all' else any)(t.verdict is Verdict.PASS for t in checks)
+        return GroupTrace(Verdict.PASS if ok else Verdict.FAIL,checks)
     required=len(g.filters) if g.mode=='all' else 1 if g.mode=='any' else g.k
     passed=failed=0;traces=[];verdict=None
     for f in g.filters:
@@ -423,22 +515,68 @@ def _group(g:Group,reader,cutoff,prior,previous_event)->GroupTrace:
 def _skip(s:Stage):return GroupTrace(Verdict.SKIPPED,tuple(FilterTrace(f,Verdict.SKIPPED,reason='stage_not_reached') for f in s.group.filters))
 
 
-def evaluate(spec:AdvancedSpec,evidence:Evidence,*,requested_start:datetime,requested_end:datetime,cache_enabled:bool=True)->dict:
+def evaluate(spec:AdvancedSpec,evidence:Evidence,*,requested_start:datetime,requested_end:datetime,cache_enabled:bool=True,preview_replay:bool=False,
+             requirements:tuple[SnapshotRequirement,...]=(),manual_conditions:tuple[ManualCondition,...]=(),manual_inputs:ManualInputs|None=None)->dict:
     if type(spec) is not AdvancedSpec or type(evidence) is not Evidence:raise ValueError('typed immutable spec/evidence required')
     start,end=_utc(requested_start),_utc(requested_end)
     if not start<end:raise ValueError('invalid decision window')
     if type(cache_enabled) is not bool:raise ValueError('explicit request-local cache option')
     reader=_Reader(spec,evidence);reader.cache_enabled=cache_enabled;grid=reader.grids[spec.primary];primary=Ref(spec.primary,Indicator('close',1));indices=tuple(k for k,t in enumerate(grid) if start<=t<end)
-    if not 1<=len(indices)<=MAX_DECISIONS:raise ValueError('decision grid is empty or over limit')
+    # Only the F2 preview opts in. Capital and legacy requests keep their original bound.
+    if type(preview_replay) is not bool:raise ValueError('explicit preview policy required')
+    budget=256 if preview_replay and spec.mode=='workflow_v1' else MAX_DECISIONS
+    if not 1<=len(indices)<=budget:
+        raise ValueError(f'decision grid is empty or over limit ({len(indices)}/{budget}); no partial result')
+    strict=reader.strict
+    if type(requirements) is not tuple or len(requirements)>MAX_STAGES*MAX_FILTERS or any(
+        type(pin) is not SnapshotRequirement or pin.stage_index>=len(spec.stages) for pin in requirements
+    ) or (requirements and not strict):
+        raise ValueError('bounded workflow snapshot requirements expected')
+    if type(manual_conditions) is not tuple or len(manual_conditions)>MAX_STAGES*MAX_FILTERS or any(
+        type(c) is not ManualCondition or c.stage_index>=len(spec.stages) for c in manual_conditions
+    ) or any(sum(c.stage_index==i for c in manual_conditions)>MAX_FILTERS for i in range(len(spec.stages))) or (
+        manual_conditions and (not strict or type(manual_inputs) is not ManualInputs)
+    ) or (manual_inputs is not None and not manual_conditions):
+        raise ValueError('bounded workflow manual conditions and evidence required')
+    manual_checks=[]
+    def check_stage(index,cutoff,prior,previous):
+        group=spec.stages[index].group
+        for pin in requirements:
+            if pin.stage_index!=index:continue
+            reason=pin.blocked_reason(cutoff)
+            if reason:
+                return GroupTrace(Verdict.UNKNOWN,tuple(
+                    FilterTrace(f,Verdict.UNKNOWN,reason=reason) for f in group.filters))
+        manual=[]
+        for c in manual_conditions:
+            if c.stage_index!=index:continue
+            reader.charge(1+len(manual_inputs.observations)*12)
+            result=manual_inputs.evaluate(c,cutoff);manual.append(result)
+            manual_checks.append((cutoff,result))
+            if result.verdict is not Verdict.PASS:
+                return GroupTrace(result.verdict,tuple(
+                    FilterTrace(f,Verdict.SKIPPED,reason=result.reason) for f in group.filters),tuple(manual))
+        return replace(_group(group,reader,cutoff,prior,previous),manual=tuple(manual))
+    clocks=[stage.group.filters[0].left.stream for stage in spec.stages]
+    if strict and any(v.sessions!=reader.data[spec.primary].sessions for v in evidence.streams):
+        raise ValueError('workflow requires identical UTC sessions')
+    zone=None
     traces=[];stage_idx=0;streak=0;match_start=None;previous_event=None;deadline=None
     def reset_state():
+        nonlocal zone
+        zone=None
         nonlocal stage_idx,streak,match_start,previous_event,deadline
         stage_idx=streak=0;match_start=previous_event=deadline=None
     for ordinal,j in enumerate(indices):
         cutoff=grid[j];prior=grid[j-1] if j else None;pr=reader.read(primary,cutoff)
         if prior is not None and reader.read(primary,prior).reading.value is None:prior=None
+        if strict and match_start and reader.session(spec.primary,cutoff)!=reader.session(spec.primary,match_start):
+            traces.append(DecisionTrace(cutoff,Verdict.FAIL,stage_idx,tuple(_skip(x) for x in spec.stages),'idle','session_reset',zone=zone))
+            reset_state()
+            continue
         if pr.reading.value is None:
-            reset_state();traces.append(DecisionTrace(cutoff,Verdict.UNKNOWN,None,tuple(_skip(s) for s in spec.stages),'idle',pr.reading.reason or 'primary_unavailable'));continue
+            lost=stage_idx if strict else None
+            reset_state();traces.append(DecisionTrace(cutoff,Verdict.UNKNOWN,lost,tuple(_skip(s) for s in spec.stages),'idle',pr.reading.reason or 'primary_unavailable'));continue
         if spec.mode=='same_close':
             groups=[];v=Verdict.PASS
             for s in spec.stages:
@@ -449,30 +587,74 @@ def evaluate(spec:AdvancedSpec,evidence:Evidence,*,requested_start:datetime,requ
         if spec.reset is not None:
             reset_group=_group(spec.reset,reader,cutoff,prior,None)
             if reset_group.verdict is not Verdict.FAIL:
-                reset_state();traces.append(DecisionTrace(cutoff,Verdict.UNKNOWN if reset_group.verdict is Verdict.UNKNOWN else Verdict.FAIL,None,tuple(_skip(s) for s in spec.stages),'idle','reset_unknown' if reset_group.verdict is Verdict.UNKNOWN else 'explicit_reset',reset=reset_group));continue
+                lost=stage_idx if strict else None
+                reset_state();traces.append(DecisionTrace(cutoff,Verdict.UNKNOWN if reset_group.verdict is Verdict.UNKNOWN else Verdict.FAIL,lost,tuple(_skip(s) for s in spec.stages),'idle','reset_unknown' if reset_group.verdict is Verdict.UNKNOWN else 'explicit_reset',reset=reset_group));continue
+        clock=reader.grids.get(clocks[stage_idx],())
+        pos=bisect_left(clock,cutoff)
+        if strict and stage_idx:
+            bias_grid=reader.grids[clocks[0]]
+            index=bisect_right(bias_grid,cutoff)-1
+            guard=check_stage(0,cutoff,bias_grid[index-1] if index>0 else None,None)
+            if guard.verdict is not Verdict.PASS:
+                traces.append(DecisionTrace(cutoff,guard.verdict,stage_idx,(guard,)+tuple(_skip(x) for x in spec.stages[1:]),'idle','bias_invalidated',zone=zone))
+                reset_state()
+                continue
         elapsed=spec.stages[stage_idx].max_elapsed_minutes
-        if deadline is not None and (ordinal>deadline or elapsed is not None and previous_event is not None and cutoff>previous_event+timedelta(minutes=elapsed)):
+        if deadline is not None and ((pos if strict else ordinal)>deadline or elapsed is not None and previous_event is not None and cutoff>previous_event+timedelta(minutes=elapsed)):
             # No implicit restart on the expiry decision; next cutoff starts a
             # fresh non-overlapping match. Never count future or absent events.
-            reset_state();traces.append(DecisionTrace(cutoff,Verdict.FAIL,None,tuple(_skip(s) for s in spec.stages),'idle','sequence_expired',reset=reset_group));continue
-        s=spec.stages[stage_idx];group=_group(s.group,reader,cutoff,prior,previous_event);evaluated=stage_idx;groups=tuple(group if k==evaluated else _skip(stage) for k,stage in enumerate(spec.stages))
+            expired=stage_idx if strict else None
+            reset_state();traces.append(DecisionTrace(cutoff,Verdict.FAIL,expired,tuple(_skip(s) for s in spec.stages),'idle','sequence_expired',reset=reset_group));continue
+        if strict and spec.stages[stage_idx].kind=='long_retest' and pr.reading.value<zone.low:
+            traces.append(DecisionTrace(cutoff,Verdict.FAIL,stage_idx,tuple(_skip(x) for x in spec.stages),'idle','zone_invalidated',zone=zone))
+            reset_state()
+            continue
+        if strict and clock:
+            if pos>=len(clock) or clock[pos]!=cutoff:
+                traces.append(DecisionTrace(cutoff,Verdict.FAIL,stage_idx,tuple(_skip(x) for x in spec.stages),'waiting','await_stage_close',zone=zone))
+                continue
+            prior=clock[pos-1] if pos else None
+        s=spec.stages[stage_idx];group=check_stage(stage_idx,cutoff,prior,previous_event);evaluated=stage_idx;groups=tuple(group if k==evaluated else _skip(stage) for k,stage in enumerate(spec.stages))
         if group.verdict is Verdict.UNKNOWN:
             reset_state();traces.append(DecisionTrace(cutoff,Verdict.UNKNOWN,evaluated,groups,'idle','sequence_unknown_reset',reset=reset_group));continue
+        # A failed mandatory manual guard is never inverted by a negative technical stage.
+        if any(m.verdict is Verdict.FAIL for m in group.manual):
+            traces.append(DecisionTrace(cutoff,Verdict.FAIL,evaluated,groups,'idle','manual_guard_failed',zone=zone))
+            reset_state();continue
         good=group.verdict is (Verdict.FAIL if s.kind=='not_within' else Verdict.PASS)
+        if strict and deadline==pos and (not good or streak+1<s.repeat):
+            traces.append(DecisionTrace(cutoff,Verdict.FAIL,evaluated,groups,'idle','sequence_expired',zone=zone))
+            reset_state()
+            continue
         if not good:
             if s.kind=='not_within' or s.transition=='strict_next' or stage_idx==0:reset_state()
             else:streak=0
-            traces.append(DecisionTrace(cutoff,Verdict.FAIL,evaluated,groups,'waiting' if stage_idx else 'idle','condition_failed',match_start,previous_event,streak,deadline,reset_group));continue
+            traces.append(DecisionTrace(cutoff,Verdict.FAIL,evaluated,groups,'waiting' if stage_idx else 'idle','condition_failed',match_start,previous_event,streak,deadline,reset_group,zone));continue
         if match_start is None:match_start=cutoff
         streak+=1
         if streak<s.repeat:
-            traces.append(DecisionTrace(cutoff,Verdict.FAIL,evaluated,groups,'waiting','consecutive_observations_pending',match_start,previous_event,streak,deadline,reset_group));continue
+            traces.append(DecisionTrace(cutoff,Verdict.FAIL,evaluated,groups,'waiting','consecutive_observations_pending',match_start,previous_event,streak,deadline,reset_group,zone));continue
         if evaluated==len(spec.stages)-1:
-            traces.append(DecisionTrace(cutoff,Verdict.PASS,evaluated,groups,'matched','sequence_complete',match_start,previous_event,streak,deadline,reset_group));reset_state();continue
-        previous_event=cutoff;stage_idx+=1;streak=0;deadline=ordinal+spec.stages[stage_idx].window_bars
-        traces.append(DecisionTrace(cutoff,Verdict.FAIL,evaluated,groups,'waiting','stage_matched_next_decision_only',match_start,previous_event,streak,deadline,reset_group))
-    return {'schema':'advanced-signal-trace-v1','mode':spec.mode,'source_kind':evidence.kind,'synthetic':evidence.kind=='synthetic','calendar_verified':False,'provider_verified':False,'as_observed':False,'persisted':False,'simulation_only':True,'coverage_basis':'declared_session_grid_only_not_verified','requested_start':start.isoformat(),'requested_end':end.isoformat(),'expected_decisions':len(indices),'window_outside_declared_calendar':start<reader.data[spec.primary].sessions[0].opens or end>reader.data[spec.primary].sessions[-1].closes+timedelta(microseconds=1),'work':reader.work,'decisions':tuple(traces)}
+            traces.append(DecisionTrace(cutoff,Verdict.PASS,evaluated,groups,'matched','sequence_complete',match_start,previous_event,streak,deadline,reset_group,zone));reset_state();continue
+        if strict:
+            key=clocks[evaluated]
+            bar=reader.rows[key][cutoff]
+            following=spec.stages[evaluated+1]
+            future=reader.grids.get(clocks[evaluated+1],())
+            deadline=bisect_right(future,cutoff)+following.window_bars-1
+            expiry=reader.session(spec.primary,cutoff).closes
+            if deadline<len(future):expiry=min(expiry,future[deadline])
+            if following.max_elapsed_minutes:
+                expiry=min(expiry,cutoff+timedelta(minutes=following.max_elapsed_minutes))
+            zone=ZoneSnapshot(key,cutoff,bar.available_at,expiry,bar.high,bar.low)
+        previous_event=cutoff;stage_idx+=1;streak=0
+        if not strict:deadline=ordinal+spec.stages[stage_idx].window_bars
+        traces.append(DecisionTrace(cutoff,Verdict.FAIL,evaluated,groups,'waiting','stage_matched_next_decision_only',match_start,previous_event,streak,deadline,reset_group,zone))
+    return {'schema':'advanced-signal-trace-v1','mode':spec.mode,'source_kind':evidence.kind,'synthetic':evidence.kind=='synthetic','calendar_verified':False,'provider_verified':False,'as_observed':False,'persisted':False,'simulation_only':True,'coverage_basis':'declared_session_grid_only_not_verified','requested_start':start.isoformat(),'requested_end':end.isoformat(),'expected_decisions':len(indices),'window_outside_declared_calendar':start<reader.data[spec.primary].sessions[0].opens or end>reader.data[spec.primary].sessions[-1].closes+timedelta(microseconds=1),'work':reader.work,'decisions':tuple(traces),**({'manual_checks':tuple(manual_checks)} if manual_conditions else {})}
 
 
 def catalog():
-    doc=indicator_catalog();return {**doc,'schema':SCHEMA,'engine_version':ENGINE,'interval_seconds':list(INTERVALS),'bar_modes':['fixed','session_day'],'daily_policy':'session_day: one bar per declared trading_day from first open through last close; latest completed declared day during active session only; no fallback if unavailable. fixed 86400 means actual 24-hour bar','modes':['same_close','then'],'operators':list(OPS),'group_modes':['all','any','k_of_n'],'right_kinds':['threshold','series','previous_event'],'transitions':['start','strict_next','within'],'stage_kinds':['positive','not_within'],'max_streams':MAX_STREAMS,'max_stages':MAX_STAGES,'max_filters_per_stage':MAX_FILTERS,'max_repeat':MAX_REPEAT,'max_window':MAX_WINDOW,'max_elapsed_minutes':1440,'max_decisions':MAX_DECISIONS,'max_work':MAX_WORK,'overlap_policy':'one_active_nonoverlapping_no_restart_on_expiry_cutoff','unknown_is_not_false':True}
+    doc=indicator_catalog()
+    for key in sorted(WORKFLOW_KEYS):
+        doc['metrics'][key]['workflow_policy']=workflow_policy(key)
+    return {**doc,'schema':SCHEMA,'engine_version':ENGINE,'interval_seconds':list(INTERVALS),'bar_modes':['fixed','session_day'],'daily_policy':'session_day: one bar per declared trading_day from first open through last close; latest completed declared day during active session only; no fallback if unavailable. fixed 86400 means actual 24-hour bar','modes':['same_close','then','workflow_v1'],'operators':list(OPS),'group_modes':['all','any','k_of_n'],'right_kinds':['threshold','series','previous_event'],'transitions':['start','strict_next','within'],'stage_kinds':['positive','not_within','long_retest'],'max_streams':MAX_STREAMS,'max_stages':MAX_STAGES,'max_filters_per_stage':MAX_FILTERS,'max_repeat':MAX_REPEAT,'max_window':MAX_WINDOW,'max_elapsed_minutes':1440,'max_decisions':MAX_DECISIONS,'max_work':MAX_WORK,'overlap_policy':'one_active_nonoverlapping_no_restart_on_expiry_cutoff','unknown_is_not_false':True}

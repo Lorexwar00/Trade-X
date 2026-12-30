@@ -1,0 +1,25 @@
+import {strictTradingDay} from './strict-instant.ts';
+import {explicitInstant,type Obj,type Instrument,type Cadence} from './manual-registry-model.ts';
+import {prepareAlertDraft,type AlertDraft} from './manual-alert-model.ts';
+export type SavedAlertPolicy={policy_id:string;operation_id:string;instrument_id:string;revision:number;enabled:boolean;anchor_date:string;cadence_unit:Cadence;cadence_every:number;timezone:string;wall_time:string;recorded_at:string};
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const flags=['policy_storage_enabled','scheduler_enabled','occurrences_enabled','acknowledgements_enabled','dispatch_enabled','actual_alerts_enabled'];
+const keys=['policy_id','operation_id','instrument_id','revision','enabled','anchor_date','cadence_unit','cadence_every','timezone','wall_time','recorded_at'];
+function fail():never{throw Error('Configurazione alert o ricevuta non valida.');}
+function record(v:unknown):Obj{if(typeof v!=='object'||!v||Array.isArray(v))return fail();return v as Obj;}
+function exact(o:Obj,k:readonly string[]){if(Object.keys(o).length!==k.length||k.some(x=>!Object.hasOwn(o,x)))fail();}
+function uuid(v:unknown):string{if(typeof v!=='string'||!UUID.test(v))return fail();return v;}
+function integer(v:unknown,min:number,max:number):number{if(typeof v!=='number'||!Number.isSafeInteger(v)||v<min||v>max)return fail();return v;}
+function checkFlags(v:Obj,kind:'policy'|'policies'){exact(v,[kind,...flags]);if(v.policy_storage_enabled!==true||flags.slice(1).some(k=>v[k]!==false))fail();}
+export function readPolicyRow(raw:unknown):SavedAlertPolicy{const p=record(raw);exact(p,keys);const revision=integer(p.revision,1,65);if(typeof p.enabled!=='boolean'||revision===65&&p.enabled||typeof p.cadence_unit!=='string'||!['day','week','month','year'].includes(p.cadence_unit)||typeof p.timezone!=='string'||!p.timezone||p.timezone.length>64||p.timezone.trim()!==p.timezone||/[\x00-\x1f\x7f]/.test(p.timezone)||typeof p.wall_time!=='string'||!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(p.wall_time))return fail();const anchor=strictTradingDay(p.anchor_date);if(['month','year'].includes(p.cadence_unit)&&Number(anchor.slice(8,10))>28)return fail();return {policy_id:uuid(p.policy_id),operation_id:uuid(p.operation_id),instrument_id:uuid(p.instrument_id),revision,enabled:p.enabled,anchor_date:anchor,cadence_unit:p.cadence_unit as Cadence,cadence_every:integer(p.cadence_every,1,366),timezone:p.timezone,wall_time:p.wall_time,recorded_at:explicitInstant(p.recorded_at)};}
+export function readPolicies(v:Obj):SavedAlertPolicy[]{checkFlags(v,'policies');if(!Array.isArray(v.policies)||v.policies.length>32)return fail();const rows=v.policies.map(readPolicyRow);if(new Set(rows.map(p=>p.policy_id)).size!==rows.length||new Set(rows.map(p=>p.operation_id)).size!==rows.length)return fail();return rows;}
+export function policyDraft(p:SavedAlertPolicy):AlertDraft{return {target_id:p.instrument_id,anchor_date:p.anchor_date,cadence_unit:p.cadence_unit,cadence_every:p.cadence_every,timezone:p.timezone,wall_time:p.wall_time};}
+export function preparePolicySave(d:AlertDraft,rows:readonly Instrument[],base:SavedAlertPolicy|null,enabled:boolean,policyId:string,operationId:string):Obj{
+ if(typeof enabled!=='boolean'||base&&base.policy_id!==policyId||base&&base.instrument_id!==d.target_id)return fail();
+ const rev=base?integer(base.revision,1,65):0;
+ if(rev>=65||rev===64&&(!base?.enabled||enabled||JSON.stringify(policyDraft(base))!==JSON.stringify({target_id:d.target_id,anchor_date:d.anchor_date,cadence_unit:d.cadence_unit,cadence_every:d.cadence_every,timezone:d.timezone,wall_time:d.wall_time})))throw Error('Limite revisioni: resta consentita solo la disattivazione invariata della politica abilitata.');
+ return {policy_id:uuid(policyId),operation_id:uuid(operationId),expected_revision:rev,enabled,schedule:prepareAlertDraft(d,rows)};
+}
+export function policyMatchesAttempt(p:SavedAlertPolicy,body:Obj):boolean{try{if(typeof body.expected_revision!=='number'||!Number.isSafeInteger(body.expected_revision)||body.expected_revision<0||body.expected_revision>64)return false;const schedule=record(body.schedule),d=record(schedule.draft);return p.policy_id===body.policy_id&&p.operation_id===body.operation_id&&p.instrument_id===d.target_id&&p.revision===body.expected_revision+1&&p.enabled===body.enabled&&p.anchor_date===schedule.anchor_date&&p.cadence_unit===d.cadence_unit&&p.cadence_every===d.cadence_every&&p.timezone===d.timezone&&p.wall_time===d.wall_time;}catch{return false;}}
+export function readPolicyReceipt(v:Obj,body:Obj):SavedAlertPolicy{checkFlags(v,'policy');const row=readPolicyRow(v.policy);if(!policyMatchesAttempt(row,body))throw Error('Ricevuta politica non corrispondente; verifica il registro.');return row;}
+export function alertAttemptAllows(pinned:string|null,path:string,root:string,payload:Obj|undefined):boolean{return pinned===null||payload===undefined||path===root+'/manual-alert-policies'&&JSON.stringify(payload)===pinned;}
