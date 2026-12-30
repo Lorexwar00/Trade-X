@@ -1058,10 +1058,18 @@ dialog h2 {
     height: 45px;
     gap: 0;
     justify-content: space-between;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .bar nav::-webkit-scrollbar {
+    display: none;
   }
   .bar nav button {
     font-size: 12.5px;
     gap: 4px;
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding-inline: 6px;
   }
   .bar nav button .icon,
   .bar nav small {
