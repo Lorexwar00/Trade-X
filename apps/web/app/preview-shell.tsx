@@ -128,7 +128,8 @@ export default function PreviewShell() {
                   <h2 id="overview-title">Inizia dal tuo metodo.</h2>
                   <p>Trade-X organizzerà contesto, operazioni e risultati in uno spazio personale di analisi. Questa anteprima pubblica non carica, conserva o mostra dati finanziari.</p>
                   <div className="actions">
-                    <button className="primary" type="button" onClick={() => navigateTo(settings[0])}>Apri il profilo →</button>
+                    <a className="primary" href="/lab/index.html">Apri Strategy Lab →</a>
+                    <button className="secondary" type="button" onClick={() => navigateTo(settings[0])}>Apri il profilo</button>
                     <button className="secondary" type="button" onClick={() => navigateTo(navigation.find((group) => group.id === 'trading')!.destinations[0])}>Apri i conti</button>
                   </div>
                 </section>
@@ -148,8 +149,9 @@ export default function PreviewShell() {
             <section className="panel empty" aria-labelledby="empty-title">
               <div className="empty-icon" aria-hidden="true">◇</div>
               <span className="status-badge">{active.status ?? 'Anteprima senza dati'}</span>
-              <h2 id="empty-title">{active.status === 'In attesa dei dati' ? 'Nessun dato disponibile' : 'Sezione in preparazione'}</h2>
+              <h2 id="empty-title">{['strategy.list', 'market.datasets'].includes(active.id) ? 'Apri il laboratorio locale' : active.status === 'In attesa dei dati' ? 'Nessun dato disponibile' : 'Sezione in preparazione'}</h2>
               <p>{active.description}</p>
+              {['strategy.list', 'market.datasets'].includes(active.id) && <a className="primary" href="/lab/index.html">Apri Strategy Lab →</a>}{' '}
               <button className="secondary" type="button" onClick={() => navigateTo(overview)}>Torna alla panoramica</button>
             </section>
           )}

@@ -6,3 +6,6 @@ __pycache__/
 .env*
 !.env.example
 coverage/
+apps/web/build/
+apps/web/next-env.d.ts
+*.tsbuildinfo

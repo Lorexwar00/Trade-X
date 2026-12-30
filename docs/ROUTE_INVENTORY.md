@@ -17,6 +17,7 @@ Area secondaria **Impostazioni**: Profilo, Connessioni, Notifiche e Privacy. Su 
 
 ## Regole globali
 
+- Il laboratorio statico `/lab/index.html` (sorgenti in `apps/web/public/lab/`) non è una route canonica V1: lavora solo in locale sul browser, non chiama API e non contiene dati personali. La radice `/` lo apre; l'anteprima resta su `/preview/*`.
 - La preview di sviluppo può esporre le schermate statiche sotto `/preview/*` per revisione navigabile. Queste URL non sono route canoniche V1, non chiamano API, non contengono dati personali/finanziari e non sostituiscono `/app/*`. In assenza di sessione server verificata, `/app` e tutte le sottoroute devono restare non accessibili.
 - Le schermate `/access/*` non mostrano dati finanziari/account. Nel rollout iniziale il signup resta chiuso e un invito valido avvia il provider; `/access/registrati` è predisposta ma disponibile soltanto quando la modalità server-side è `open` e i relativi gate sono PASS.
 - Tutte le schermate `/app/*` richiedono sessione valida e controllo server-side owner-scoped, anche su deep link, job ID e export.

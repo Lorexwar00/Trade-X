@@ -1,0 +1,28 @@
+TRADE-X   /   STRATEGY LAB
+Per Lorenzo
+
+Estrai tutta la cartella e apri Inizia-qui.html su computer.
+Per entrare nel laboratorio puoi anche aprire direttamente Trade-X.html.
+Il file è autonomo. Non occorrono account, chiavi o collegamenti ai mercati.
+
+Prima prova
+1. Premi Genera strategie. Il confronto usa le prime 350 sedute sintetiche.
+2. Scegli una regola e annota perché ti interessa. In Stress costi controlla il risultato con commissioni e slippage doppi.
+3. Salva una versione. Apri Verifica per misurare la regola sulle altre 150 sedute.
+4. In Archivio puoi riaprire la versione e consultare il registro delle verifiche sulla serie corrente.
+
+Nella cartella esempi trovi prezzi giornalieri inventati e una versione JSON. Puoi provare il CSV in Dati con calendario lun–ven, o aprire il JSON da Archivio. I due esempi sono indipendenti. Nessuna cifra è una previsione o una raccomandazione di investimento.
+
+Conserva una copia delle versioni in JSON. Se apri il file con un altro browser, lo sposti o cancelli i dati del browser, potresti perdere la cronologia locale. Evita dati personali o estratti conto.
+
+Per lo sviluppo
+I sorgenti sono in progetto. Inizia da progetto/README.md. La revisione tecnica e le prove sono in progetto/docs/REVISIONE_LAB.md. Il sito originale resta raggiungibile in /preview quando avvii la versione Next.js.
+
+Il file trade-x.bundle è facoltativo. Contiene i commit del ramo prodotto/trade-x dalla base 8f1309d alla versione 8312f74. Se preferisci integrarli nel tuo clone Git originale, controlla di avere la base e una cartella di lavoro pulita, poi indica il percorso del file estratto nei comandi seguenti.
+
+git bundle verify "/percorso/trade-x.bundle"
+git fetch "/percorso/trade-x.bundle" refs/heads/prodotto/trade-x:refs/heads/prodotto/trade-x
+git switch prodotto/trade-x
+git diff --stat 8f1309d...prodotto/trade-x
+
+Nessuna pubblicazione o modifica automatica del ramo principale.

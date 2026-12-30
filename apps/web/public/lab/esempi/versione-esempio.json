@@ -1,0 +1,33 @@
+{
+  "format": "trade-x-lab/1",
+  "engine": "tx-lab-spot-1.0.0",
+  "config": {
+    "kind": "ema",
+    "fast": 10,
+    "slow": 30,
+    "period": 14,
+    "lower": 30,
+    "upper": 70,
+    "capital": 10000,
+    "feeBps": 5,
+    "slipBps": 3,
+    "allocation": 100,
+    "calendar": "weekdays"
+  },
+  "rules": "strategy \"EMA\" {\n  param fast: int = 10 range 2..250\n  param slow: int = 30 range 2..250\n  series quick: series<decimal> = EMA(close, fast)\n  series baseline: series<decimal> = EMA(close, slow)\n\n  on_bar {\n    if crosses_above(quick, baseline) { target long }\n    else if crosses_below(quick, baseline) { target flat }\n    else { hold }\n  }\n}",
+  "ratio": 70,
+  "currency": "EUR",
+  "dataset": "trend",
+  "source": "Trend crescente",
+  "fingerprint": "68551ad396d7ef99a43f7656724f761f2e13e6c66ec1d2e35da442b11203374c",
+  "count": 500,
+  "calendar": "weekdays",
+  "first": "2024-01-08",
+  "last": "2025-12-05",
+  "splitDate": "2025-05-12",
+  "name": "Incrocio EMA · Esempio",
+  "version": 1,
+  "notes": "Controllare se il risultato dipende da pochi cicli e quanto cambia con costi doppi. Verificare anche la durata delle fasi in liquidità.",
+  "saved": "2026-12-30T10:54:21.723Z",
+  "consulted": false
+}

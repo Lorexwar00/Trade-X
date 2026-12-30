@@ -31,7 +31,7 @@ export const navigation: NavigationGroup[] = [
     id: 'markets', label: 'Mercati', icon: '⌁', destinations: [
       { id: 'market.watchlist', label: 'Watchlist', description: 'Strumenti inseriti manualmente; nessuna quotazione live in questa anteprima.', previewPath: '/preview/mercati' },
       { id: 'market.instrument', label: 'Strumenti e grafici', description: 'Grafici disponibili solo con dataset e diritti verificati.', previewPath: '/preview/mercati/strumenti', status: 'Richiede dati autorizzati' },
-      { id: 'market.datasets', label: 'Dataset', description: 'Importazione OHLCV non disponibile in questa anteprima.', previewPath: '/preview/mercati/dataset', status: 'Non disponibile' },
+      { id: 'market.datasets', label: 'Dataset', description: 'Il laboratorio legge un CSV giornaliero OHLCV in memoria. Gli archivi condivisi restano in preparazione.', previewPath: '/preview/mercati/dataset', status: 'CSV locale disponibile' },
     ],
   },
   {
@@ -52,7 +52,7 @@ export const navigation: NavigationGroup[] = [
     id: 'analysis', label: 'Analisi', icon: '↗', destinations: [
       { id: 'performance.overview', label: 'Performance', description: 'Le metriche appariranno solo con dati sufficienti e verificabili.', previewPath: '/preview/analisi/performance', status: 'In attesa dei dati' },
       { id: 'risk.overview', label: 'Rischio', description: 'Misure e soglie configurabili non sono attive in questa anteprima.', previewPath: '/preview/analisi/rischio', status: 'Non disponibile' },
-      { id: 'strategy.list', label: 'Strategy Lab', description: 'DSL, backtest e forward test non sono eseguibili in questa anteprima.', previewPath: '/preview/analisi/strategie', status: 'Non disponibile' },
+      { id: 'strategy.list', label: 'Strategy Lab', description: 'Genera strategie e confronta simulazioni locali con dati sintetici o un CSV giornaliero.', previewPath: '/preview/analisi/strategie', status: 'Laboratorio disponibile' },
       { id: 'reports.list', label: 'Report', description: 'Report ed export non disponibili in questa anteprima.', previewPath: '/preview/analisi/report', status: 'Non disponibile' },
     ],
   },
