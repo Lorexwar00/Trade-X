@@ -1,0 +1,190 @@
+/* Trade-X · Configurazione Tokyo sweep (EURUSD, entrata M1) sul motore causale.
+ * Regole: /mnt/project-files/pine/strategia-2-tokyo-sweep-regole.md (versione 2).
+ * Parametri provvisori marcati in DEFAULTS. Nessun accesso a rete o storage. */
+(function () {
+  'use strict';
+  const I = (typeof require !== 'undefined') ? require('./intraday.js') : window.TradeXIntraday;
+  const C = (typeof require !== 'undefined') ? require('./cascade.js') : window.TradeXCascade;
+
+  const PIP = 0.0001;
+  const DEFAULTS = {
+    sweepType: 'both',        // 'A' rottura e recupero, 'B' tocco senza rottura, 'both'
+    thirdMin: 0.667,           // quota minima della chiusura nel terzo (proposta da confermare)
+    touchPips: 3,              // ampiezza fascia tipo B (proposta da confermare)
+    zoneHigh: 0.75, zoneLow: 0.786,
+    emaPeriods: [9, 21, 50],   // segnaposto: Lorenzo deve confermare le medie
+    maxPerDay: 1,
+    requireBias: true,         // long solo con bias H4 rialzista, short solo con ribassista
+    boxSession: { name: 'Tokyo', start: '23:00', end: '05:00', offsetHours: 0 },        // fissa in UTC
+    refSession: { name: 'New York', start: '14:30', end: '21:00', offsetHours: 0 }      // provvisoria: orario invernale, DST da gestire
+  };
+
+  // Livelli di sessione per giorno, ordinati per fine sessione.
+  function levelsOf(m1, def) {
+    return I.sessionLevels(m1, I.sessionDef(def.name, def.start, def.end, def.offsetHours))
+      .sort((a, b) => a.availableFrom - b.availableFrom);
+  }
+
+  // Ultimo elemento con availableFrom <= at (lista ordinata): ricerca binaria.
+  function lastBefore(list, at) {
+    let lo = 0, hi = list.length - 1, best = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid].availableFrom <= at) { best = list[mid]; lo = mid + 1; } else hi = mid - 1;
+    }
+    return best;
+  }
+
+  // Scansione causale. m1: barre M1 chiuse (t, o, h, l, c, closeAt). Restituisce i segnali per direzione.
+  function scan(m1, opts) {
+    const p = Object.assign({}, DEFAULTS, opts || {});
+    const m5 = I.aggregate(m1, 5);
+    const h4 = I.aggregate(m1, 240);
+    const closes = m1.map(b => b.c);
+    const emas = p.emaPeriods.map(n => C.ema(closes, n));
+    const boxLevels = levelsOf(m1, p.boxSession);
+    const refLevels = levelsOf(m1, p.refSession);
+    const signals = [];
+    const stats = { setups: 0, choc1: 0, choc2: 0, zone: 0, touched: 0, invalidated: 0, emaOk: 0, rejectedRL: 0 };
+
+    let h4Count = 0, bias = null, m5Idx = 0;
+    // Pivot H4 calcolati una volta sola. La conferma di ogni pivot dipende solo dalle barre già chiuse,
+    // quindi si leggono in ordine di conferma con un puntatore: nessun ricalcolo a ogni chiusura.
+    const h4Pivots = C.confirmedPivots(h4, 2, 2).sort((a, b) => a.confirmAt - b.confirmAt);
+    let ph = 0, lastH4High = null, lastH4Low = null;
+    let setup = null;            // { dir, box, sweep, sweepIdx, choc1, choc2, zone, touched, day }
+    let day = null, dayTrades = 0;
+
+    for (let i = 0; i < m1.length; i++) {
+      const bar = m1[i];
+      const at = bar.closeAt;
+
+      // H4: bias da chiusura oltre l'ultimo massimo/minimo confermato (pivot 2+2).
+      while (h4Count < h4.length && h4[h4Count].closeAt <= at) {
+        const hb = h4[h4Count];
+        while (ph < h4Pivots.length && h4Pivots[ph].confirmAt <= at) {
+          if (h4Pivots[ph].kind === 'high') lastH4High = h4Pivots[ph];
+          else lastH4Low = h4Pivots[ph];
+          ph++;
+        }
+        if (lastH4High && hb.c > lastH4High.price) bias = 'long';
+        else if (lastH4Low && hb.c < lastH4Low.price) bias = 'short';
+        h4Count++;
+      }
+
+      // Giorno di trading: cambia con la box.
+      const box = lastBefore(boxLevels, at);
+      if (box && box.startAt !== day) { day = box.startAt; dayTrades = 0; setup = null; }
+      if (!box || dayTrades >= p.maxPerDay) continue;
+
+      // Trova lo sweep dopo la box, su M5 chiusi (ricerca incrementale).
+      while (m5Idx < m5.length && m5[m5Idx].closeAt <= at) m5Idx++;
+      const lastM5 = m5Idx > 0 ? m5[m5Idx - 1] : null;
+      if (!setup && lastM5 && lastM5.closeAt > box.availableFrom && lastM5.closeAt === at) {
+        const found = findSweep(lastM5, box, bias, p);
+        if (found) { stats.setups++; setup = { dir: found.dir, box: box, sweep: found, sweepIdx: m5Idx - 1, choc1: null, choc2: null, zone: null, touched: false }; }
+      }
+      if (!setup) continue;
+
+      // Invalidazione: rottura del minimo (massimo) di manipolazione prima dell'entrata.
+      if (setup.dir === 'long' && bar.l < setup.sweep.low) { stats.invalidated++; setup = null; continue; }
+      if (setup.dir === 'short' && bar.h > setup.sweep.high) { stats.invalidated++; setup = null; continue; }
+
+      // Choc 1 e 2 su M5, dopo lo sweep.
+      if (lastM5 && lastM5.closeAt === at && !setup.zone) {
+        advanceChoc(setup, m5, m5Idx - 1, p, stats);
+      }
+
+      // Zona di ingresso e trigger su M1.
+      if (setup.zone && !setup.touched) {
+        if (setup.dir === 'long' ? bar.l <= setup.zone.top : bar.h >= setup.zone.top) { setup.touched = true; stats.touched++; }
+      }
+      if (setup.touched) {
+        const emaOk = emas.every(e => (setup.dir === 'long' ? closes[i] > e[i] : closes[i] < e[i]));
+        if (emaOk) {
+          stats.emaOk++;
+          const ref = referenceFor(refLevels, at);
+          const target = ref ? (setup.dir === 'long' ? ref.high : ref.low) : null;
+          const entry = closes[i];
+          const rightSide = target === null || (setup.dir === 'long' ? target > entry : target < entry);
+          if (!rightSide) stats.rejectedRL++;
+          if (rightSide) {
+            signals.push({ t: at, dir: setup.dir, entry: entry, stop: setup.sweep.dir === 'long' ? setup.sweep.low : setup.sweep.high,
+              target: target, zone: setup.zone, sweepType: setup.sweep.type, box: { high: setup.box.high, low: setup.box.low } });
+            dayTrades++;
+          }
+          setup = null;
+        }
+      }
+    }
+    signals.stats = stats;
+    return signals;
+  }
+
+  function referenceFor(levels, at) {
+    return lastBefore(levels, at);
+  }
+
+  // Sweep su una barra M5 chiusa dopo la box. Restituisce { dir, type, low, high } o null.
+  function findSweep(b, box, bias, p) {
+    const range = b.h - b.l;
+    if (range <= 0) return null;
+    const upperThird = (b.c - b.l) / range >= p.thirdMin;
+    const lowerThird = (b.h - b.c) / range >= p.thirdMin;
+    const out = [];
+    // Long: sweep del minimo di box. Short: sweep del massimo di box.
+    const longOk = !p.requireBias || bias === 'long';
+    const shortOk = !p.requireBias || bias === 'short';
+    if (longOk && (p.sweepType === 'A' || p.sweepType === 'both')) {
+      if (b.l < box.low && b.c > box.low && upperThird) out.push({ dir: 'long', type: 'A', low: b.l, high: b.h });
+    }
+    if (longOk && (p.sweepType === 'B' || p.sweepType === 'both')) {
+      const band = box.low + p.touchPips * PIP;
+      if (b.l >= box.low && b.l <= band && b.c > band) out.push({ dir: 'long', type: 'B', low: b.l, high: b.h });
+    }
+    if (shortOk && (p.sweepType === 'A' || p.sweepType === 'both')) {
+      if (b.h > box.high && b.c < box.high && lowerThird) out.push({ dir: 'short', type: 'A', low: b.l, high: b.h });
+    }
+    if (shortOk && (p.sweepType === 'B' || p.sweepType === 'both')) {
+      const band = box.high - p.touchPips * PIP;
+      if (b.h <= box.high && b.h >= band && b.c < band) out.push({ dir: 'short', type: 'B', low: b.l, high: b.h });
+    }
+    return out[0] || null;
+  }
+
+  // Choc 1 e 2 su M5 dopo lo sweep. idx = indice dell'ultima barra M5 chiusa.
+  function advanceChoc(setup, m5, idx, p, stats) {
+    const from = setup.sweepIdx;
+    const win = m5.slice(from, idx + 1);
+    const at = m5[idx].closeAt;
+    const piv = C.confirmedPivots(win, 2, 2).filter(x => x.confirmAt <= at);
+    const b = m5[idx];
+    const long = setup.dir === 'long';
+    if (!setup.choc1) {
+      const ref = piv.filter(x => x.kind === (long ? 'high' : 'low')).pop();
+      if (ref && (long ? b.c > ref.price : b.c < ref.price)) {
+        setup.choc1 = { t: b.closeAt, level: ref.price, idx: idx };
+        stats.choc1++;
+      }
+      return;
+    }
+    const choc1Open = m5[setup.choc1.idx].t;
+    const after = piv.filter(x => x.kind === (long ? 'high' : 'low') && x.t > choc1Open);
+    const ref2 = after.pop();
+    if (ref2 && (long ? b.c > ref2.price : b.c < ref2.price)) {
+      setup.choc2 = { t: b.closeAt, level: ref2.price, idx: idx };
+      stats.choc2++; stats.zone++;
+      const seg = m5.slice(from, idx + 1);
+      const extreme = long ? Math.max(...seg.map(x => x.h)) : Math.min(...seg.map(x => x.l));
+      const base = long ? setup.sweep.low : setup.sweep.high;
+      const range = Math.abs(extreme - base);
+      const zoneA = long ? extreme - p.zoneHigh * range : extreme + p.zoneHigh * range;
+      const zoneB = long ? extreme - p.zoneLow * range : extreme + p.zoneLow * range;
+      setup.zone = { top: long ? Math.max(zoneA, zoneB) : Math.min(zoneA, zoneB), bottom: long ? Math.min(zoneA, zoneB) : Math.max(zoneA, zoneB), extreme: extreme, base: base };
+    }
+  }
+
+  const api = { DEFAULTS, scan, findSweep, lastBefore };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof window !== 'undefined') window.TradeXTokyoSweep = api;
+})();

@@ -38,7 +38,7 @@
       if (!(h >= Math.max(o, c) && l <= Math.min(o, c) && h >= l)) throw new Error('Riga ' + lineNo + ': OHLC incoerente');
       if (t <= prev) throw new Error('Riga ' + lineNo + ': orario non crescente o duplicato');
       prev = t;
-      bars.push({ t: t, o: o, h: h, l: l, c: c, v: v });
+      bars.push({ t: t, closeAt: t + MIN, o: o, h: h, l: l, c: c, v: v });
     });
     return bars;
   }
@@ -97,9 +97,11 @@
       const startMs = day * DAY_MIN * MIN + def.offsetMs + def.start * MIN;
       const endMs = startMs + def.duration * MIN;
       let hi = null, lo = null;
-      for (let i = 0; i < bars.length; i++) {
+      // Ricerca binaria del primo indice con t >= inizio: evita di scandire tutto l'array ogni giorno.
+      let lo_i = 0, hi_i = bars.length;
+      while (lo_i < hi_i) { const mid = (lo_i + hi_i) >> 1; if (bars[mid].t < startMs) lo_i = mid + 1; else hi_i = mid; }
+      for (let i = lo_i; i < bars.length; i++) {
         const b = bars[i];
-        if (b.t < startMs) continue;
         if (b.t >= endMs) break;
         if (!hi || b.h > hi.price) hi = { price: b.h, t: b.t };
         if (!lo || b.l < lo.price) lo = { price: b.l, t: b.t };
