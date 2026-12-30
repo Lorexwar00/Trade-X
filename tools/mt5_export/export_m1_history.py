@@ -69,18 +69,25 @@ def chunks(start: date, end: date, days: int):
         current = nxt
 
 
-def bars_to_rows(raw_bars, rule: str = "eu"):
-    """Trasforma le righe MT5 (tempo, open, high, low, close, tick_volume) in righe CSV UTC, ordinate e senza duplicati."""
-    rows, seen = [], set()
+def bars_to_rows(raw_bars, rule: str = "eu", window_start=None, window_end=None):
+    """Trasforma le righe MT5 in righe CSV UTC, ordinate, senza duplicati e dentro la finestra richiesta.
+
+    Ritorna (righe, scartate): le barre fuori dalla finestra [window_start, window_end)
+    vengono scartate e contate, perché il terminale può restituire dati di altre date.
+    """
+    rows, seen, dropped = [], set(), 0
     for bar in raw_bars:
         t = int(bar["time"])
         if t in seen:
             continue
         seen.add(t)
         utc = server_to_utc(t, rule)
+        if window_start is not None and not (window_start <= utc < window_end):
+            dropped += 1
+            continue
         rows.append([utc.strftime("%Y-%m-%dT%H:%M:%SZ"), bar["open"], bar["high"], bar["low"], bar["close"], int(bar["tick_volume"])])
     rows.sort(key=lambda r: r[0])
-    return rows
+    return rows, dropped
 
 
 def export(args) -> int:
@@ -109,15 +116,21 @@ def export(args) -> int:
         if info is None or not info.visible:
             print("Simbolo non visibile in Market Watch: abilitalo a mano nel terminale, poi riprova.", file=sys.stderr)
             return 1
-        rows, blocks = [], 0
+        rows, blocks, dropped = [], 0, 0
         for start_utc, end_utc in chunks(start, end, args.chunk_days):
             raw = mt5.copy_rates_range(args.symbol, mt5.TIMEFRAME_M1, start_utc, end_utc)
             blocks += 1
             if raw is None:
                 print("Errore di lettura nel blocco " + start_utc.isoformat() + ": " + str(mt5.last_error()), file=sys.stderr)
                 return 1
-            rows.extend(bars_to_rows(raw, args.server_rule))
+            block_rows, block_dropped = bars_to_rows(raw, args.server_rule, start_utc, end_utc)
+            rows.extend(block_rows)
+            dropped += block_dropped
         rows = sorted({r[0]: r for r in rows}.values(), key=lambda r: r[0])
+        if not rows:
+            print("Nessuna barra M1 nel periodo richiesto. Scarica la cronologia di " + args.symbol +
+                  " in MT5 (Strumenti → Centro cronologia) e riprova. Nessun file scritto.", file=sys.stderr)
+            return 1
         with csv_path.open("w", newline="", encoding="utf-8") as fh:
             writer = csv.writer(fh)
             writer.writerow(CSV_COLUMNS)
@@ -127,6 +140,7 @@ def export(args) -> int:
             "schema": SCHEMA, "symbol": args.symbol, "timeframe": "M1", "rows": len(rows),
             "first_utc": rows[0][0] if rows else None, "last_utc": rows[-1][0] if rows else None,
             "server_rule": args.server_rule, "chunk_days": args.chunk_days, "blocks": blocks,
+            "bars_dropped_outside_window": dropped,
             "sha256": digest, "digits": info.digits, "terminal_read_only": True,
             "exported_at_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
