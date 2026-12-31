@@ -333,7 +333,8 @@
       profitFactor: loss > 0 ? win / loss : null, maxDrawdownR: maxDD, byReason: byReason };
   }
 
-  const api = { DEFAULTS, REF_SESSIONS, rlPivotSignal, scan, findSweep, lastBefore, nextForcedClose, localMinutes, simulate, summarize };
+  // Helper condivisi con il costruttore a blocchi (composer.js).
+  const api = { DEFAULTS, REF_SESSIONS, rlPivotSignal, scan, findSweep, advanceChoc, lastBefore, levelsOf, nextForcedClose, localMinutes, hhmmToMin, simulate, summarize };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.TradeXTokyoSweep = api;
 })();

@@ -1477,3 +1477,17 @@ dialog h2 {
 .ib-picker { display: grid; gap: 12px; }
 .ib-sessions input[type='text'], .ib-sessions select { padding: 4px 5px; font-size: 12px; }
 .ib-sessions input[type='checkbox'] { width: 16px; height: 16px; margin: 0; }
+.cmp-tools-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.cmp-tools-row button, .cmp-import { font-size: 12px; padding: 5px 9px; }
+.cmp-import { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; border: 1px solid rgba(127, 127, 127, 0.4); border-radius: 8px; }
+.cmp-import input { max-width: 150px; font-size: 11px; }
+.cmp-list { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 8px; }
+.cmp-block { border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 10px; padding: 8px 10px; }
+.cmp-head { display: flex; align-items: center; gap: 8px; }
+.cmp-head b { flex: 1; }
+.cmp-head small { opacity: 0.6; }
+.cmp-tools { display: inline-flex; gap: 2px; }
+.cmp-help { font-size: 12px; opacity: 0.75; margin: 4px 0 6px; line-height: 1.4; }
+.cmp-add { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.cmp-add select { flex: 1; }
+.ib-stage td.l, .ib-stage th.l { text-align: left; }
