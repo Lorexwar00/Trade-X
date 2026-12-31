@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trade-X · Sessioni e livelli (prova locale)</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; color: #1d1d1f; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  #chart { border: 1px solid #ddd; border-radius: 6px; background: #fff; }
+  #msg { color: #a33; min-height: 1.2em; }
+  .legend span { margin-right: 12px; }
+</style>
+</head>
+<body>
+<h3>Sessioni e livelli · prova locale</h3>
+<p>Il file M1 resta nel browser: non viene inviato né salvato. Formati: CSV o CSV compresso .gz (time_utc,open,high,low,close,volume).</p>
+<div class="row">
+  <input type="file" id="file" accept=".csv,.gz,.txt">
+  <label>Giorno (UTC) <input type="date" id="day" value="2023-03-02"></label>
+  <label>Timeframe <select id="tf"><option value="1">M1</option><option value="5" selected>M5</option><option value="15">M15</option></select></label>
+  <button id="go">Mostra</button>
+</div>
+<div id="msg"></div>
+<div id="chart"></div>
+<p class="legend"><span>▮ box Tokyo (blu) e New York (ambra), sfocate</span><span style="color:#c9a227">— massimo di sessione</span><span style="color:#8b5cf6">— minimo di sessione</span><span>linea tratteggiata = attiva; continua = toccata</span></p>
+<script src="intraday.js"></script>
+<script src="cascade.js"></script>
+<script src="chart-intraday.js"></script>
+<script>
+(function () {
+  'use strict';
+  const I = window.TradeXIntraday, Ch = window.TradeXChart;
+  let m1 = null;
+  const msg = (t) => { document.getElementById('msg').textContent = t || ''; };
+
+  async function readText(file) {
+    if (file.name.endsWith('.gz')) {
+      const ds = new DecompressionStream('gzip');
+      const buf = await new Response(file.stream().pipeThrough(ds)).text();
+      return buf;
+    }
+    return file.text();
+  }
+
+  document.getElementById('file').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    msg('Lettura in corso…');
+    try {
+      m1 = I.parseM1(await readText(f));
+      msg('File letto: ' + m1.length.toLocaleString('it-IT') + ' barre M1.');
+      draw();
+    } catch (err) { msg(String(err.message || err)); }
+  });
+
+  function draw() {
+    if (!m1) { msg('Scegli prima un file.'); return; }
+    const day = document.getElementById('day').value;
+    const tf = Number(document.getElementById('tf').value);
+    const from = Date.parse(day + 'T00:00:00Z');
+    const to = from + 24 * 60 * 60000;
+    const dayBars = m1.filter((b) => b.t >= from - 6 * 3600000 && b.t < to);
+    const bars = tf === 1 ? dayBars.filter((b) => b.t >= from) : I.aggregate(dayBars.filter((b) => b.t >= from), tf).filter((b) => b.t >= from);
+    const tokyo = I.sessionDef('Tokyo', '23:00', '05:00', 0);
+    const ny = I.sessionDef('New York', '09:30', '16:00', 'America/New_York');
+    const lv = [];
+    const boxes = [];
+    [[tokyo, '#6b8fd6'], [ny, '#d6a86b']].forEach(([def, color]) => {
+      I.sessionLevels(m1, def).filter((l) => l.availableFrom >= from - 36 * 3600000 && l.startAt < to).forEach((l) => {
+        boxes.push({ name: def.name, startAt: l.startAt, endAt: l.availableFrom, high: l.high, low: l.low, color: color });
+        const hiTouch = I.touchTime({ availableFrom: l.availableFrom, high: l.high }, 'high', m1.filter((b) => b.t >= l.availableFrom && b.t < to));
+        const loTouch = I.touchTime({ availableFrom: l.availableFrom, low: l.low }, 'low', m1.filter((b) => b.t >= l.availableFrom && b.t < to));
+        lv.push({ session: def.name, kind: 'high', price: l.high, from: l.availableFrom, touchAt: hiTouch });
+        lv.push({ session: def.name, kind: 'low', price: l.low, from: l.availableFrom, touchAt: loTouch });
+      });
+    });
+    const svg = Ch.svgIntraday({ bars: bars, boxes: boxes, levels: lv, from: from, to: to, barMs: tf * 60000, width: 960, height: 440 });
+    document.getElementById('chart').innerHTML = svg;
+    msg(bars.length + ' candele M' + tf + ' per ' + day + '.');
+  }
+
+  document.getElementById('go').addEventListener('click', draw);
+})();
+</script>
+</body>
+</html>
