@@ -148,7 +148,7 @@ test('Segnali pivot RL: rottura, rimbalzo e sweep, long e short', () => {
   assert.equal(ts.rlPivotSignal('Rimbalzo', 'short', ref, bar(1.0995, 1.0999, 1.0990, 1.0992), bar(1, 1, 1, 1), tol), true);
 });
 
-test('Ruolo Pivot: nessun target, quindi nessun filtro R minimo; i timeframe sono parametri', () => {
+test('Ruolo Pivot: nessun target, quindi nessun filtro R minimo; i timeframe sono parametri', { skip: !require('fs').existsSync('/mnt/project-files/trade-x/histdata-out/merged/EURUSD_M1_2023_2025_utc.csv.gz') && 'dati M1 non presenti' }, () => {
   const fs = require('fs'), zlib = require('zlib');
   const I = require('../apps/web/public/lab/intraday.js');
   const txt = zlib.gunzipSync(fs.readFileSync('/mnt/project-files/trade-x/histdata-out/merged/EURUSD_M1_2023_2025_utc.csv.gz')).toString('utf8');
