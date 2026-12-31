@@ -12,6 +12,7 @@
   const I = (typeof require !== 'undefined') ? require('./intraday.js') : window.TradeXIntraday;
   const C = (typeof require !== 'undefined') ? require('./cascade.js') : window.TradeXCascade;
   const TS = (typeof require !== 'undefined') ? require('./tokyo-sweep.js') : window.TradeXTokyoSweep;
+  const E = (typeof require !== 'undefined') ? require('./engine.js') : window.TXEngine;
 
   const PIP = 0.0001;
   const ZONE_CODE = { 'Asia/Tokyo': 9, UTC: 0 };
@@ -83,6 +84,23 @@
       help: 'Il target è l’RL, dalla parte giusta del prezzo. Il setup apre solo se la distanza è almeno R minimo volte lo stop.',
       fields: [{ k: 'minR', label: 'R minimo (0 = nessuno)', type: 'number', default: 3, min: 0, step: 0.5 }],
     },
+    regola: {
+      label: 'Regola giornaliera', kind: 'giornaliera',
+      help: 'Regola vecchia del Lab (SMA, EMA, RSI o breakout) su barre D1 ricavate dal M1 in UTC. Da sola nella strategia: esegue il motore giornaliero, con capitale, costi e allocazione.',
+      fields: [
+        { k: 'model', label: 'Modello', type: 'select', default: 'ema', options: { sma: 'SMA (incrocio)', ema: 'EMA (incrocio)', rsi: 'RSI (soglie)', breakout: 'Breakout (massimo/minimo)' } },
+        { k: 'fast', label: 'Periodo breve (SMA, EMA) o di uscita (breakout)', type: 'number', default: 10, min: 2, max: 250, step: 1 },
+        { k: 'slow', label: 'Periodo lungo (SMA, EMA) o di ingresso (breakout)', type: 'number', default: 30, min: 2, max: 250, step: 1 },
+        { k: 'period', label: 'Periodo RSI', type: 'number', default: 14, min: 2, max: 250, step: 1 },
+        { k: 'lower', label: 'Soglia RSI inferiore', type: 'number', default: 30, min: 0, max: 100, step: 1 },
+        { k: 'upper', label: 'Soglia RSI superiore', type: 'number', default: 70, min: 0, max: 100, step: 1 },
+        { k: 'capital', label: 'Capitale', type: 'number', default: 10000, min: 100, max: 10000000, step: 100 },
+        { k: 'allocation', label: 'Allocazione (%)', type: 'number', default: 100, min: 1, max: 100, step: 1 },
+        { k: 'feeBps', label: 'Commissione (punti base)', type: 'number', default: 0, min: 0, max: 200, step: 1 },
+        { k: 'slipBps', label: 'Slippage (punti base)', type: 'number', default: 0, min: 0, max: 200, step: 1 },
+        { k: 'calendar', label: 'Calendario', type: 'select', default: 'weekdays', options: { weekdays: 'Lun–ven', daily: '7 su 7' } },
+      ],
+    },
   };
   const ORDER_TYPES = Object.keys(TYPES);
 
@@ -127,8 +145,45 @@
   const isStage = (b) => TYPES[b.type].kind === 'stadio';
 
   // Controlla la strategia e la traduce in un piano eseguibile. Lancia errori in italiano.
+  // Regola giornaliera: il blocco è da solo nella strategia. Non passa dal motore intraday.
+  const isDaily = (strategy) => (strategy.blocks || []).some((b) => b.type === 'regola');
+
+  function compileDaily(strategy) {
+    const blocks = strategy.blocks || [];
+    if (blocks.length !== 1) throw Error('La regola giornaliera va usata da sola: crea una strategia separata per gli altri blocchi.');
+    const p = { ...defaultParams('regola'), ...blocks[0].params };
+    const cfg = {
+      kind: p.model, calendar: p.calendar,
+      capital: Number(p.capital), allocation: Number(p.allocation), feeBps: Number(p.feeBps), slipBps: Number(p.slipBps),
+    };
+    if (p.model === 'rsi') {
+      Object.assign(cfg, { period: Number(p.period), lower: Number(p.lower), upper: Number(p.upper) });
+    } else {
+      Object.assign(cfg, { fast: Number(p.fast), slow: Number(p.slow) });
+    }
+    return { cfg, label: TYPES.regola.fields[0].options[p.model] || p.model };
+  }
+
+  // Barre D1 UTC nel formato del motore giornaliero, ricavate dal M1. Con calendario lun–ven i giorni del fine
+  // settimana non entrano: l'apertura domenicale del forex resta nel primo giorno utile, non in una barra a sé.
+  function dailyBars(m1, calendar) {
+    return I.aggregate(m1, 1440)
+      .map((b) => ({ date: new Date(b.t).toISOString().slice(0, 10), open: b.o, high: b.h, low: b.l, close: b.c, day: new Date(b.t).getUTCDay() }))
+      .filter((b) => calendar !== 'weekdays' || (b.day !== 0 && b.day !== 6))
+      .map(({ day, ...bar }) => bar);
+  }
+
+  // Esegue la regola giornaliera sul file M1. Restituisce il risultato del motore e le barre usate.
+  function runDaily(strategy, m1) {
+    const { cfg, label } = compileDaily(strategy);
+    const bars = dailyBars(m1, cfg.calendar);
+    const result = E.run(bars, cfg);
+    return { label, cfg, bars: bars.length, result };
+  }
+
   function compile(strategy) {
     const blocks = strategy.blocks || [];
+    if (isDaily(strategy)) throw Error('La regola giornaliera non si combina con gli altri blocchi.');
     blocks.forEach((b) => { if (!TYPES[b.type]) throw Error('Blocco sconosciuto: ' + b.type); });
     const boxes = blocks.filter((b) => b.type === 'box');
     if (boxes.length !== 1) throw Error('Serve esattamente un blocco Box di sessione.');
@@ -349,7 +404,7 @@
     return JSON.stringify({ format: 'trade-x-strategy/1', name: strategy.name, blocks: strategy.blocks, settings: strategy.settings }, null, 2);
   }
 
-  const api = { TYPES, ORDER_TYPES, SESSION_OPTIONS, SETTINGS_DEFAULT, emptyStrategy, tokyoSweep, block, defaultParams, compile, run, parseList, normalize, toJSON };
+  const api = { TYPES, ORDER_TYPES, SESSION_OPTIONS, SETTINGS_DEFAULT, emptyStrategy, tokyoSweep, block, defaultParams, compile, run, isDaily, compileDaily, dailyBars, runDaily, parseList, normalize, toJSON };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.TradeXComposer = api;
 })();

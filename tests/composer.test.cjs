@@ -57,3 +57,41 @@ test('Filtri: contatori per stadio disponibili', { skip: !haveData && 'file 2023
   assert.equal(s.stats.stages.length, 4);
   assert.ok(s.stats.setups >= 0);
 });
+
+// Regola giornaliera: il costruttore deve dare gli stessi risultati del motore giornaliero sulle stesse barre.
+const E = require('../apps/web/public/lab/engine.js');
+const D = require('../apps/web/public/lab/data.js');
+
+test('Regola giornaliera: stessi risultati del motore giornaliero sulle stesse barre', () => {
+  const bars = D.demo('trend');
+  // Una barra M1 per giorno con OHLC identici: l’aggregazione D1 restituisce le stesse barre.
+  const m1 = bars.map((b) => ({ t: Date.parse(b.date + 'T00:00:00Z'), o: b.open, h: b.high, l: b.low, c: b.close }));
+  const params = { model: 'ema', fast: 10, slow: 30, capital: 10000, allocation: 100, feeBps: 5, slipBps: 3, calendar: 'weekdays' };
+  const strategy = { format: 'trade-x-strategy/1', name: 'EMA', blocks: [K.block('regola', params)], settings: {} };
+  assert.equal(K.isDaily(strategy), true);
+  const out = K.runDaily(strategy, m1);
+  const ref = E.run(bars, { kind: 'ema', fast: 10, slow: 30, capital: 10000, allocation: 100, feeBps: 5, slipBps: 3, calendar: 'weekdays', start: 0, end: bars.length });
+  assert.deepEqual(out.result.metrics, ref.metrics);
+  assert.deepEqual(out.result.curve, ref.curve);
+  assert.equal(out.bars, bars.length);
+});
+
+test('Regola giornaliera: RSI e breakout passano dal motore; il fine settimana non crea barre', () => {
+  const bars = D.demo('range');
+  const m1 = bars.map((b) => ({ t: Date.parse(b.date + 'T00:00:00Z'), o: b.open, h: b.high, l: b.low, c: b.close }));
+  // Domenica 2024-01-14 con una sola barra M1 in apertura: non deve diventare una barra giornaliera nel calendario lun–ven.
+  m1.push({ t: Date.parse('2024-01-14T22:00:00Z'), o: 1.1, h: 1.1, l: 1.1, c: 1.1 });
+  const rsi = { format: 'trade-x-strategy/1', name: 'RSI', blocks: [K.block('regola', { model: 'rsi', period: 14, lower: 30, upper: 70, calendar: 'weekdays' })], settings: {} };
+  const brk = { format: 'trade-x-strategy/1', name: 'Breakout', blocks: [K.block('regola', { model: 'breakout', fast: 5, slow: 20, calendar: 'weekdays' })], settings: {} };
+  for (const s of [rsi, brk]) {
+    const out = K.runDaily(s, m1);
+    assert.equal(out.result.status === 'succeeded' || out.result.status === 'succeeded_with_warnings', true);
+    assert.equal(out.bars, bars.length);
+  }
+});
+
+test('Regola giornaliera: non si combina con altri blocchi', () => {
+  const strategy = { format: 'trade-x-strategy/1', name: 'Mista', blocks: [K.block('regola', {}), K.block('box', {})], settings: {} };
+  assert.throws(() => K.compile(strategy), /non si combina|da sola/);
+  assert.throws(() => K.runDaily(strategy, []), /da sola/);
+});
