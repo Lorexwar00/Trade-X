@@ -10,7 +10,7 @@ const css = read('lab.css').replace(/url\(["']?inter\.woff2["']?\)/, 'url(data:f
 const html = read('index.html')
   .replace('<link rel="stylesheet" href="lab.css">', () => '<style>' + css + '</style>')
   .replace(
-    /<script src="([a-z]+\.js)"><\/script>/g,
+    /<script src="([a-z-]+\.js)"><\/script>/g,
     (_, file) => '<script>\n' + read(file).replace(/<\/script/gi, '<\\/script') + '\n</script>'
   )
   .replace(
