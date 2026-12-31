@@ -414,6 +414,10 @@
   }
   async function runIntraday(file, strategy) {
     const m1 = IN.parseM1(await readText(file));
+    if (CMP.isDaily(strategy)) {
+      const daily = CMP.runDaily(strategy, m1);
+      return { file: file.name, bars: m1.length, strategy, daily, dailyBars: daily.bars };
+    }
     const signals = CMP.run(strategy, m1);
     const trades = TS.simulate(signals, m1, { costPips: strategy.settings.costPips });
     return { file: file.name, bars: m1.length, strategy, summary: TS.summarize(trades), trades, stats: signals.stats, plan: signals.plan };
@@ -426,10 +430,27 @@
       <button class="primary" type="submit">${ico('play')}Avvia backtest</button>
     </form>`);
   }
+  function dailyResults() {
+    const d = intraday.daily, m = d.result.metrics;
+    const pct = (x) => (x === null || x === undefined ? '—' : num(x, 2) + '%');
+    return `<section class="panel">
+      <div class="line"><h2>${ico('chart')}Risultati · ${h(intraday.strategy.name)}</h2></div>
+      <p class="ib-note">${h(intraday.file)} · ${intraday.bars.toLocaleString('it-IT')} barre M1 → ${intraday.dailyBars.toLocaleString('it-IT')} barre D1 UTC · regola ${h(d.label)} · motore ${h(d.result.version)}</p>
+      <div class="ib-stats">
+        ${stat('Rendimento', pct(m.returnPct), 'buy & hold ' + pct(m.benchmarkPct), 'chart', color(m.returnPct))}
+        ${stat('Calo massimo', pct(m.maxDrawdownPct), 'sul valore a mercato', 'down', 'neg')}
+        ${stat('Cicli', m.cycles, m.wins + ' in utile', 'swap')}
+        ${stat('Profit factor', m.profitFactor === null ? 'Nessuna perdita' : num(m.profitFactor), 'expectancy ' + (m.expectancy === null ? '—' : num(m.expectancy, 2)), 'bolt')}
+        ${stat('Commissioni', num(m.fees, 2), 'capitale ' + num(d.cfg.capital, 2), 'clock')}
+        ${stat('Stato', h(d.result.status), 'avvisi ' + d.result.skipped.length, 'chart')}
+      </div>
+    </section>`;
+  }
   function intradayResults() {
     if (!intraday) {
       return `<section class="panel"><h2>${ico('chart')}Nessun risultato</h2><p>1. Componi i blocchi a sinistra. 2. Premi “Scegli file e esegui backtest”. 3. Scegli il file M1.</p></section>`;
     }
+    if (intraday.daily) return dailyResults();
     const s = intraday.summary, st = intraday.stats, plan = intraday.plan;
     const reasons = Object.entries(s.byReason).map(([k, n]) => h(k) + ' ' + n).join(' · ') || '—';
     const stageRows = plan.stages
@@ -1025,7 +1046,7 @@
     try {
       if (id === 'setup' && mode === 'intraday') {
         const v = CMP.normalize(readComposer(form));
-        CMP.compile(v);
+        if (CMP.isDaily(v)) CMP.compileDaily(v); else CMP.compile(v);
         cmp = v;
         openIntradayPicker(v);
       }
