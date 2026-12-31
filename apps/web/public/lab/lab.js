@@ -101,7 +101,7 @@
   // Costruttore a blocchi (M1): strategia in lavorazione, strategie salvate, file scelto e ultimo risultato.
   // Il file M1 resta nel browser: non viene inviato né salvato.
   const CMP_INIT = window.TradeXComposer;
-  let mode = 'daily',
+  let mode = 'intraday',
     cmp = CMP_INIT.tokyoSweep({ minR: 3 }),
     intraday = null,
     pendingIntraday = null,
@@ -264,7 +264,7 @@
   const KIND_LABEL = { contesto: 'contesto', origine: 'origine', filtro: 'filtro al bias', stadio: 'stadio' };
   const TYPE_LIST = CMP.ORDER_TYPES.map((t) => [t, CMP.TYPES[t].label]);
   const SESSION_LIST = Object.fromEntries(Object.keys(CMP.SESSION_OPTIONS).map((k) => [k, k]));
-  const STRUCT_TF = { 5: 'M5', 10: 'M10', 15: 'M15', 30: 'M30', 60: 'H1' };
+  const STRUCT_TF = { 5: 'M5', 10: 'M10', 15: 'M15', 30: 'M30', 60: 'H1', 240: 'H4', 1440: 'D1' };
   const slug = (s) => String(s || 'strategia').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'strategia';
 
   // Legge il modulo così com'è (valori grezzi): serve prima di ogni azione, per non perdere modifiche.
@@ -324,7 +324,6 @@
     const s = cmp.settings;
     return `<form id="setup" class="panel setup">
     <div class="line"><h2>${ico('layers')}Strategia</h2></div>
-    ${modeField()}
     <label>Nome<input name="sname" type="text" value="${h(cmp.name)}"></label>
     <div class="cmp-tools-row">
       <button type="button" data-cmp="new">Nuova vuota</button>
@@ -429,7 +428,7 @@
   }
   function intradayResults() {
     if (!intraday) {
-      return `<section class="panel"><h2>${ico('chart')}Nessun risultato</h2><p>Componi la strategia a sinistra, poi premi “Scegli file e esegui backtest”. Si apre la finestra per scegliere il file M1.</p></section>`;
+      return `<section class="panel"><h2>${ico('chart')}Nessun risultato</h2><p>1. Componi i blocchi a sinistra. 2. Premi “Scegli file e esegui backtest”. 3. Scegli il file M1.</p></section>`;
     }
     const s = intraday.summary, st = intraday.stats, plan = intraday.plan;
     const reasons = Object.entries(s.byReason).map(([k, n]) => h(k) + ' ' + n).join(' · ') || '—';
@@ -463,18 +462,18 @@
   function ibCatalog() {
     const tfs = CAT.TIMEFRAMES.map((t) => h(t.id)).join(' · ');
     const items = CAT.INDICATORS.map((x) => `<dt>${h(x.name)} <small>${h(x.kind)}</small></dt><dd>${h(x.description)}</dd>`).join('');
-    return `<section class="panel ib-catalog"><h2>${ico('layers')}Timeframe e indicatori</h2><p>Timeframe ricavati dal M1: ${tfs}</p><dl>${items}</dl></section>`;
+    return `<details class="panel ib-catalog"><summary>Aiuto: timeframe e indicatori</summary><p>Timeframe ricavati dal M1: ${tfs}</p><dl>${items}</dl></details>`;
   }
   function intradayPage() {
     return (
-      title('Strategy Lab', '<span class="tag">Costruttore a blocchi</span>EURUSD M1 · file locale<span class="sep">/</span>' + h(cmp.name), '') +
+      title('Strategy Lab', '<span class="tag">Costruttore</span>EURUSD M1 · file locale<span class="sep">/</span>' + h(cmp.name), button('legacy', 'Regole giornaliere (vecchio Lab)', 'chart', 'ghost')) +
       `<div class="layout">${controls()}<div class="workspace">${intradayResults()}${ibCatalog()}</div></div>`
     );
   }
   function controlsDaily() {
     return `<form id="setup" class="panel setup">
     <div class="line"><h2>${ico('sliders')}Configurazione</h2>${mini('restore', 'reset', 'Ripristina parametri')}</div>
-    ${modeField()}
+    ${button('builder', 'Torna al costruttore', 'layers', 'link')}
     <label>Serie storica<select id="dataset">${select({ ...R.presets, ...(dataset === 'csv' ? { csv: source } : {}) }, dataset)}<option value="new">Importa CSV…</option></select></label>
     <div class="subline"><span>${sourceType()} · 1 giorno</span>${button('data', 'Dettagli', '', 'link')}</div>
     <div class="division"></div>
@@ -875,6 +874,8 @@
     });
   }
   async function action(key) {
+    if (key === 'legacy') { mode = 'daily'; return render(); }
+    if (key === 'builder') { mode = 'intraday'; return render(); }
     if (['lab', 'archive', 'compare', 'data'].includes(key)) return move(key);
     if (['verify', 'save', 'export'].includes(key) && $('#dirty') && !$('#dirty').hidden) {
       applyForm();

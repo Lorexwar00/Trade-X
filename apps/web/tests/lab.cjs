@@ -69,6 +69,8 @@ async function exercise(browser, viewport) {
   }
   try {
     await page.goto(url.href);
+    // Il costruttore è la vista principale: il percorso giornaliero si apre dal link dedicato.
+    await page.locator('[data-act="legacy"]').click();
     await waitChart(350);
     await checkLayout('Laboratorio');
     assert(await page.evaluate(async () => {
@@ -153,6 +155,7 @@ async function exercise(browser, viewport) {
     await submit('#save-version');
     await el('#modal').waitFor({ state: 'hidden' });
     await page.reload();
+    await page.locator('[data-act="legacy"]').click();
     await waitChart(350);
     await act('archive');
     await checkLayout('Archivio');
